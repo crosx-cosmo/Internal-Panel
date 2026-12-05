@@ -708,7 +708,7 @@ export function TemplateView({ subSection }: TemplateViewProps) {
                           <div className="font-semibold text-slate-900 dark:text-white">
                             {f.label}
                           </div>
-                          <div className="font-mono text-[11px] text-blue-600 dark:text-blue-400">
+                          <div className="font-mono text-[11px] text-[#D92D10] dark:text-[#FB7A24]">
                             {f.key}
                           </div>
                         </div>

@@ -1,25 +1,46 @@
 'use client';
 
-import React, { useMemo } from 'react';
+import React, { useState, useMemo } from 'react';
 import type { ColumnDef } from '@tanstack/react-table';
 import {
   FileSpreadsheet,
-  MousePointerClick,
   Repeat,
   CheckCircle2,
   Clock,
+  AlertTriangle,
+  XCircle,
+  RefreshCw,
+  Eye,
+  Shield,
 } from 'lucide-react';
 import { useCrosXStore } from '@/lib/store-context';
 import type {
   SubmissionRecord,
-  ClickRecord,
   ConversionRecord,
 } from '@/lib/mock-data';
-import { formatCurrency } from '@/lib/crosx-logic';
-import { DataTable } from '@/components/shared/data-table';
+import {
+  formatCurrency,
+  maskEmailAddress,
+  maskIpAddress,
+  evaluateSubmissionLifecycle,
+  filterConfirmedConversionLedger,
+  SUBMISSION_CONFIRMATION_WINDOW_DAYS,
+  type ConversionTrackingStatus,
+} from '@/lib/crosx-logic';
+import { DataTable, type ExportColumnConfig } from '@/components/shared/data-table';
 import { StatusIndicator } from '@/components/shared/status-indicator';
 import { Checkbox } from '@/components/ui/controls';
 import { Card } from '@/components/ui/card';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+  DialogFooter,
+} from '@/components/ui/dialog';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 
@@ -39,6 +60,20 @@ export function ReportsView({ reportType }: ReportsViewProps) {
     setActiveSection,
   } = useCrosXStore();
 
+  // Ensure any legacy 'click' reportType falls back cleanly to 'submission'
+  const activeTab: 'submission' | 'conversion' =
+    reportType === 'conversion' ? 'conversion' : 'submission';
+
+  const [maskPii, setMaskPii] = useState(false);
+  const [inspectingSubmission, setInspectingSubmission] =
+    useState<SubmissionRecord | null>(null);
+
+  // Confirmed conversions only for the primary Conversion Attribution Ledger
+  const confirmedConversions = useMemo(
+    () => filterConfirmedConversionLedger(conversions),
+    [conversions]
+  );
+
   const campaignOptions = useMemo(
     () =>
       campaigns.map((c) => ({
@@ -56,28 +91,21 @@ export function ReportsView({ reportType }: ReportsViewProps) {
     { label: 'pub_social_pulse', value: 'pub_social_pulse' },
   ];
 
-  // Submission Columns
+  // Lookup map from clickId -> ClickRecord for IP fallback resolution
+  const clickByToken = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const clk of clicks) {
+      if (clk.clickId && clk.ipAddress) {
+        map.set(clk.clickId, clk.ipAddress);
+      }
+    }
+    return map;
+  }, [clicks]);
+
+  // Submission Columns — 9-column order (Sub ID, Click ID, and Status removed from primary table; preserved in detail modal)
   const submissionColumns = useMemo<ColumnDef<SubmissionRecord>[]>(
     () => [
-      {
-        id: 'select',
-        header: ({ table }) => (
-          <Checkbox
-            aria-label="Select all submissions"
-            checked={table.getIsAllPageRowsSelected()}
-            onCheckedChange={(val) => table.toggleAllPageRowsSelected(!!val)}
-          />
-        ),
-        cell: ({ row }) => (
-          <Checkbox
-            aria-label={`Select submission ${row.original.id}`}
-            checked={row.getIsSelected()}
-            onCheckedChange={(val) => row.toggleSelected(!!val)}
-          />
-        ),
-        enableSorting: false,
-        enableHiding: false,
-      },
+      // 1. Submission ID
       {
         accessorKey: 'id',
         header: 'Submission ID',
@@ -87,6 +115,7 @@ export function ReportsView({ reportType }: ReportsViewProps) {
           </span>
         ),
       },
+      // 2. Campaign
       {
         accessorKey: 'campaignId',
         header: 'Campaign',
@@ -96,156 +125,134 @@ export function ReportsView({ reportType }: ReportsViewProps) {
               {row.original.campaignName}
             </div>
             <div className="font-mono text-[11px] text-slate-400">
-              {row.original.campaignId}
+              {row.original.campaignId} · {row.original.offerId || row.original.campaignId}
             </div>
           </div>
         ),
       },
+      // 3. User Data
       {
-        accessorKey: 'source',
-        header: 'Source / SubID',
-        cell: ({ row }) => (
-          <div className="font-mono text-xs">
-            <div className="text-slate-700 dark:text-slate-200">{row.original.source}</div>
-            <div className="text-[11px] text-slate-400">{row.original.subId}</div>
-          </div>
-        ),
+        id: 'userData',
+        header: 'User Data',
+        accessorFn: (row) => `${row.leadEmail} ${row.payloadSummary}`,
+        cell: ({ row }) => {
+          const rec = row.original;
+          const entries = rec.userData ? Object.entries(rec.userData) : [];
+          const displayEmail = maskEmailAddress(rec.leadEmail, maskPii);
+          return (
+            <div className="flex items-center justify-between gap-2 max-w-[250px]">
+              <div className="min-w-0">
+                <div className="truncate font-mono text-xs text-slate-800 dark:text-slate-200">
+                  {displayEmail}
+                </div>
+                <div className="truncate font-mono text-[10px] text-slate-400">
+                  {entries.length > 0
+                    ? `${entries.length} schema fields · ${rec.payloadSummary}`
+                    : rec.payloadSummary}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInspectingSubmission(rec)}
+                aria-label={`Inspect user data for ${rec.id}`}
+                className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full border border-black/[0.06] bg-slate-50 px-2.5 text-[11px] font-medium text-slate-600 hover:border-[#E03609] hover:text-[#D92D10] dark:border-white/[0.08] dark:bg-slate-800/70 dark:text-slate-300 cursor-pointer"
+              >
+                <Eye className="h-3 w-3" />
+                <span>Inspect</span>
+              </button>
+            </div>
+          );
+        },
       },
+      // 4. Referral Data (preserved as historical attribution metadata)
       {
-        accessorKey: 'leadEmail',
-        header: 'Lead Identifier',
+        id: 'referralData',
+        header: 'Referral Data',
+        accessorFn: (row) => row.referralId || 'No referral',
+        cell: ({ row }) => {
+          const rec = row.original;
+          if (!rec.referralId || rec.referralStatus === 'none') {
+            return (
+              <span className="text-xs text-slate-400 dark:text-slate-500">
+                No referral
+              </span>
+            );
+          }
+          return (
+            <div>
+              <div className="flex items-center gap-1.5">
+                <span className="font-mono text-xs font-semibold text-slate-800 dark:text-slate-200">
+                  {rec.referralId}
+                </span>
+                <Badge
+                  variant={
+                    rec.referralStatus === 'approved'
+                      ? 'success'
+                      : rec.referralStatus === 'rejected'
+                      ? 'danger'
+                      : 'warning'
+                  }
+                >
+                  {rec.referralStatus}
+                </Badge>
+              </div>
+              {rec.referrerName && (
+                <div className="truncate text-[10px] text-slate-400">
+                  {rec.referrerName}
+                </div>
+              )}
+            </div>
+          );
+        },
+      },
+      // 5. Template ID
+      {
+        accessorKey: 'templateId',
+        header: 'Template ID',
         cell: ({ row }) => (
           <div>
-            <div className="font-mono text-slate-700 dark:text-slate-300">
-              {row.original.leadEmail}
-            </div>
-            <div className="text-[11px] text-slate-400">
-              {row.original.country} · {row.original.device}
-            </div>
+            <span className="font-mono text-xs font-semibold text-slate-900 dark:text-white">
+              {row.original.templateId || '—'}
+            </span>
+            {row.original.templateName && (
+              <div className="truncate max-w-[140px] text-[10px] text-slate-400">
+                {row.original.templateName}
+              </div>
+            )}
           </div>
         ),
       },
+      // 6. OS
       {
-        accessorKey: 'payloadSummary',
-        header: 'Schema Attributes',
+        accessorKey: 'os',
+        header: 'OS',
         cell: ({ row }) => (
-          <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
-            {row.original.payloadSummary}
+          <span className="text-xs text-slate-700 dark:text-slate-300">
+            {row.original.os || '—'}
           </span>
         ),
       },
-      {
-        accessorKey: 'status',
-        header: 'Status',
-        cell: ({ row }) => <StatusIndicator status={row.original.status} />,
-      },
-      {
-        accessorKey: 'timestamp',
-        header: 'Timestamp (UTC)',
-        cell: ({ row }) => (
-          <span className="font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
-            {row.original.timestamp.replace('T', ' ').replace('Z', '')}
-          </span>
-        ),
-      },
-    ],
-    []
-  );
-
-  // Click Columns
-  const clickColumns = useMemo<ColumnDef<ClickRecord>[]>(
-    () => [
-      {
-        id: 'select',
-        header: ({ table }) => (
-          <Checkbox
-            aria-label="Select all clicks"
-            checked={table.getIsAllPageRowsSelected()}
-            onCheckedChange={(val) => table.toggleAllPageRowsSelected(!!val)}
-          />
-        ),
-        cell: ({ row }) => (
-          <Checkbox
-            aria-label={`Select click ${row.original.clickId}`}
-            checked={row.getIsSelected()}
-            onCheckedChange={(val) => row.toggleSelected(!!val)}
-          />
-        ),
-        enableSorting: false,
-        enableHiding: false,
-      },
-      {
-        accessorKey: 'clickId',
-        header: 'Click Token',
-        cell: ({ row }) => (
-          <div>
-            <div className="font-mono font-semibold text-blue-600 dark:text-blue-400">
-              {row.original.clickId}
-            </div>
-            <div className="font-mono text-[11px] text-slate-400">
-              {row.original.id}
-            </div>
-          </div>
-        ),
-      },
-      {
-        accessorKey: 'campaignId',
-        header: 'Campaign',
-        cell: ({ row }) => (
-          <div>
-            <div className="font-medium text-slate-900 dark:text-slate-100">
-              {row.original.campaignName}
-            </div>
-            <div className="font-mono text-[11px] text-slate-400">
-              {row.original.campaignId}
-            </div>
-          </div>
-        ),
-      },
-      {
-        accessorKey: 'source',
-        header: 'Publisher Source',
-        cell: ({ row }) => (
-          <span className="font-mono text-slate-700 dark:text-slate-300">
-            {row.original.source}
-          </span>
-        ),
-      },
-      {
-        accessorKey: 'ipAddress',
-        header: 'Client IP & Geo',
-        cell: ({ row }) => (
-          <div>
-            <div className="font-mono text-slate-700 dark:text-slate-300">
-              {row.original.ipAddress}
-            </div>
-            <div className="text-[11px] text-slate-400">{row.original.country}</div>
-          </div>
-        ),
-      },
+      // 7. Device
       {
         accessorKey: 'device',
-        header: 'Device / OS',
+        header: 'Device',
         cell: ({ row }) => (
-          <span className="text-slate-600 dark:text-slate-300">
-            {row.original.device} · {row.original.os}
+          <span className="text-xs text-slate-700 dark:text-slate-300">
+            {row.original.device || '—'}
           </span>
         ),
       },
+      // 8. IP
       {
-        accessorKey: 'latencyMs',
-        header: 'Redirect Latency',
+        accessorKey: 'ipAddress',
+        header: 'IP',
         cell: ({ row }) => (
-          <span className="font-mono tabular-nums text-slate-600 dark:text-slate-300">
-            {row.original.latencyMs}ms
+          <span className="font-mono text-xs tabular-nums text-slate-700 dark:text-slate-300">
+            {maskIpAddress(row.original.ipAddress, maskPii)}
           </span>
         ),
       },
-      {
-        accessorKey: 'status',
-        header: 'Traffic Quality',
-        cell: ({ row }) => <StatusIndicator status={row.original.status} />,
-      },
+      // 9. Timestamp (UTC)
       {
         accessorKey: 'timestamp',
         header: 'Timestamp (UTC)',
@@ -256,10 +263,84 @@ export function ReportsView({ reportType }: ReportsViewProps) {
         ),
       },
     ],
+    [maskPii]
+  );
+
+  // Submission CSV Export Columns (Exact 9-column order matching primary Submission table)
+  const submissionExportColumns = useMemo<ExportColumnConfig<Record<string, unknown>>[]>(
+    () => [
+      { header: 'Submission ID', getValue: (r) => String(r.id ?? '') },
+      { header: 'Campaign', getValue: (r) => `${String(r.campaignName ?? '')} (${String(r.campaignId ?? '')})` },
+      { header: 'User Data', getValue: (r) => `${String(r.leadEmail ?? '')} | ${String(r.payloadSummary ?? '')}` },
+      {
+        header: 'Referral Data',
+        getValue: (r) =>
+          r.referralId ? `${String(r.referralId)} (${String(r.referralStatus ?? 'pending')})` : 'No referral',
+      },
+      { header: 'Template ID', getValue: (r) => String(r.templateId ?? '—') },
+      { header: 'OS', getValue: (r) => String(r.os ?? '—') },
+      { header: 'Device', getValue: (r) => String(r.device ?? '—') },
+      { header: 'IP', getValue: (r) => String(r.ipAddress ?? '—') },
+      { header: 'Timestamp (UTC)', getValue: (r) => String(r.timestamp ?? '') },
+    ],
     []
   );
 
-  // Conversion Columns
+  // Helper to render Tracking status pill in Conversion Ledger
+  const renderTrackingBadge = (rec: ConversionRecord) => {
+    const status: ConversionTrackingStatus =
+      rec.trackingStatus || (rec.postbackFired ? 'Delivered' : 'Queued');
+    const methodLabel = rec.trackingMethod || 'S2S';
+
+    if (status === 'Delivered' || status === 'Dispatched') {
+      return (
+        <div className="flex items-center gap-1.5">
+          <span className="inline-flex items-center gap-1 font-mono text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+            <CheckCircle2 className="h-3 w-3" /> {status}
+          </span>
+          <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+            {methodLabel}
+          </span>
+        </div>
+      );
+    }
+    if (status === 'Queued' || status === 'Retrying') {
+      return (
+        <div className="flex items-center gap-1.5">
+          <span className="inline-flex items-center gap-1 font-mono text-[11px] font-medium text-amber-600 dark:text-amber-400">
+            {status === 'Retrying' ? (
+              <RefreshCw className="h-3 w-3" />
+            ) : (
+              <Clock className="h-3 w-3" />
+            )}{' '}
+            {status}
+          </span>
+          <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+            {methodLabel}
+          </span>
+        </div>
+      );
+    }
+    if (status === 'Failed') {
+      return (
+        <div className="flex items-center gap-1.5">
+          <span className="inline-flex items-center gap-1 font-mono text-[11px] font-medium text-red-600 dark:text-red-400">
+            <XCircle className="h-3 w-3" /> Failed
+          </span>
+          <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+            {methodLabel}
+          </span>
+        </div>
+      );
+    }
+    return (
+      <span className="inline-flex items-center gap-1 font-mono text-[11px] text-slate-400">
+        <AlertTriangle className="h-3 w-3" /> Not Configured
+      </span>
+    );
+  };
+
+  // Conversion Columns — Exact 10-column order (Confirmed conversions only; Click ID after Campaign, Tracking, IP, NO Revenue column)
   const conversionColumns = useMemo<ColumnDef<ConversionRecord>[]>(
     () => [
       {
@@ -281,20 +362,17 @@ export function ReportsView({ reportType }: ReportsViewProps) {
         enableSorting: false,
         enableHiding: false,
       },
+      // 1. Conversion ID
       {
         accessorKey: 'conversionId',
-        header: 'Conversion / Click ID',
+        header: 'Conversion ID',
         cell: ({ row }) => (
-          <div>
-            <div className="font-mono font-semibold text-slate-900 dark:text-white">
-              {row.original.conversionId}
-            </div>
-            <div className="font-mono text-[11px] text-slate-400">
-              click: {row.original.clickId}
-            </div>
-          </div>
+          <span className="font-mono font-semibold text-slate-900 dark:text-white">
+            {row.original.conversionId}
+          </span>
         ),
       },
+      // 2. Campaign
       {
         accessorKey: 'campaignId',
         header: 'Campaign',
@@ -304,20 +382,45 @@ export function ReportsView({ reportType }: ReportsViewProps) {
               {row.original.campaignName}
             </div>
             <div className="font-mono text-[11px] text-slate-400">
-              {row.original.campaignId}
+              {row.original.campaignId} · {row.original.offerId || row.original.campaignId}
             </div>
           </div>
         ),
       },
+      // 3. Click ID (placed immediately after Campaign)
+      {
+        accessorKey: 'clickId',
+        header: 'Click ID',
+        cell: ({ row }) => {
+          const cid = row.original.clickId;
+          const hasClick = cid && cid !== '—' && cid.trim().length > 0;
+          return hasClick ? (
+            <span className="font-mono text-xs font-medium text-[#D92D10] dark:text-[#FB7A24]">
+              {cid}
+            </span>
+          ) : (
+            <span className="font-mono text-xs text-slate-400">—</span>
+          );
+        },
+      },
+      // 4. Source / Publisher
       {
         accessorKey: 'source',
         header: 'Source',
         cell: ({ row }) => (
-          <span className="font-mono text-slate-700 dark:text-slate-300">
-            {row.original.source}
-          </span>
+          <div>
+            <div className="font-mono text-xs text-slate-700 dark:text-slate-300">
+              {row.original.source}
+            </div>
+            {row.original.subId && (
+              <div className="font-mono text-[10px] text-slate-400">
+                sub: {row.original.subId}
+              </div>
+            )}
+          </div>
         ),
       },
+      // 5. Conversion Event
       {
         accessorKey: 'eventType',
         header: 'Conversion Event',
@@ -327,6 +430,7 @@ export function ReportsView({ reportType }: ReportsViewProps) {
           </span>
         ),
       },
+      // 6. Payout (INR)
       {
         accessorKey: 'payout',
         header: 'Payout (INR)',
@@ -334,7 +438,7 @@ export function ReportsView({ reportType }: ReportsViewProps) {
           const rec = row.original;
           return (
             <div>
-              <div className="font-mono tabular-nums text-slate-700 dark:text-slate-300">
+              <div className="font-mono font-semibold tabular-nums text-slate-900 dark:text-white">
                 {formatCurrency(rec.payout, rec.sourceCurrency, settings.exchangeRates)}
               </div>
               {rec.sourceCurrency !== 'INR' && (
@@ -346,44 +450,37 @@ export function ReportsView({ reportType }: ReportsViewProps) {
           );
         },
       },
+      // 7. Tracking (renamed from S2S Callback)
       {
-        accessorKey: 'revenue',
-        header: 'Revenue (INR)',
+        accessorKey: 'trackingStatus',
+        header: 'Tracking',
+        cell: ({ row }) => renderTrackingBadge(row.original),
+      },
+      // 8. IP (replaces Revenue column)
+      {
+        id: 'ipAddress',
+        header: 'IP',
+        accessorFn: (row) =>
+          row.ipAddress || clickByToken.get(row.clickId) || '—',
         cell: ({ row }) => {
-          const rec = row.original;
+          const resolvedIp =
+            row.original.ipAddress ||
+            clickByToken.get(row.original.clickId) ||
+            '—';
           return (
-            <div>
-              <div className="font-mono font-semibold tabular-nums text-slate-900 dark:text-white">
-                {formatCurrency(rec.revenue, rec.sourceCurrency, settings.exchangeRates)}
-              </div>
-              {rec.sourceCurrency !== 'INR' && (
-                <div className="font-mono text-[10px] text-slate-400 tabular-nums">
-                  {rec.sourceCurrency} {rec.revenue} @ ₹{rec.exchangeRateToInr}
-                </div>
-              )}
-            </div>
+            <span className="font-mono text-xs tabular-nums text-slate-700 dark:text-slate-300">
+              {maskIpAddress(resolvedIp, maskPii)}
+            </span>
           );
         },
       },
-      {
-        accessorKey: 'postbackFired',
-        header: 'S2S Callback',
-        cell: ({ row }) =>
-          row.original.postbackFired ? (
-            <span className="inline-flex items-center gap-1 font-mono text-[11px] text-emerald-600 dark:text-emerald-400">
-              <CheckCircle2 className="h-3 w-3" /> Dispatched
-            </span>
-          ) : (
-            <span className="inline-flex items-center gap-1 font-mono text-[11px] text-amber-600 dark:text-amber-400">
-              <Clock className="h-3 w-3" /> Queued
-            </span>
-          ),
-      },
+      // 9. Status
       {
         accessorKey: 'status',
         header: 'Status',
         cell: ({ row }) => <StatusIndicator status={row.original.status} />,
       },
+      // 10. Timestamp (UTC)
       {
         accessorKey: 'timestamp',
         header: 'Timestamp (UTC)',
@@ -394,74 +491,132 @@ export function ReportsView({ reportType }: ReportsViewProps) {
         ),
       },
     ],
-    [settings.exchangeRates]
+    [settings.exchangeRates, clickByToken, maskPii]
+  );
+
+  // Conversion CSV Export Columns (Excludes Revenue, includes Click ID, Tracking, IP)
+  const conversionExportColumns = useMemo<ExportColumnConfig<Record<string, unknown>>[]>(
+    () => [
+      { header: 'Conversion ID', getValue: (r) => String(r.conversionId ?? '') },
+      { header: 'Campaign', getValue: (r) => `${String(r.campaignName ?? '')} (${String(r.campaignId ?? '')})` },
+      { header: 'Click ID', getValue: (r) => String(r.clickId ?? '—') },
+      { header: 'Source', getValue: (r) => String(r.source ?? '') },
+      { header: 'Conversion Event', getValue: (r) => String(r.eventType ?? '') },
+      {
+        header: 'Payout (INR)',
+        getValue: (r) =>
+          formatCurrency(
+            Number(r.payout ?? 0),
+            String(r.sourceCurrency ?? 'INR'),
+            settings.exchangeRates
+          ),
+      },
+      {
+        header: 'Tracking',
+        getValue: (r) =>
+          `${String(r.trackingStatus ?? (r.postbackFired ? 'Delivered' : 'Queued'))} (${String(r.trackingMethod ?? 'S2S')})`,
+      },
+      {
+        header: 'IP',
+        getValue: (r) =>
+          String(r.ipAddress || clickByToken.get(String(r.clickId ?? '')) || '—'),
+      },
+      { header: 'Status', getValue: (r) => String(r.status ?? '') },
+      { header: 'Timestamp (UTC)', getValue: (r) => String(r.timestamp ?? '') },
+    ],
+    [settings.exchangeRates, clickByToken]
+  );
+
+  // Lifecycle stats for Submission Telemetry contextual strip
+  const submissionLifecycleStats = useMemo(() => {
+    let confirmedCount = 0;
+    let awaitingCount = 0;
+    let expiredCount = 0;
+    for (const sub of submissions) {
+      const ev = evaluateSubmissionLifecycle(sub, confirmedConversions);
+      if (ev.isConfirmedConversion) confirmedCount++;
+      else if (ev.isExpired) expiredCount++;
+      else awaitingCount++;
+    }
+    return { confirmedCount, awaitingCount, expiredCount };
+  }, [submissions, confirmedConversions]);
+
+  const inspectedLifecycle = useMemo(
+    () =>
+      inspectingSubmission
+        ? evaluateSubmissionLifecycle(inspectingSubmission, confirmedConversions)
+        : null,
+    [inspectingSubmission, confirmedConversions]
   );
 
   return (
     <div className="space-y-6">
-      {/* Header + Report Type Switcher */}
+      {/* Header + Report Type Switcher (Submission & Conversion only) */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 className="text-xl font-bold tracking-tight text-slate-900 dark:text-white">
-            {reportType === 'submission' && 'Submission Telemetry Report'}
-            {reportType === 'click' && 'Real-Time Click Stream Report'}
-            {reportType === 'conversion' && 'Conversion Attribution Ledger (INR)'}
+            {activeTab === 'submission'
+              ? 'Submission Telemetry Report'
+              : 'Conversion Attribution Ledger (INR)'}
           </h1>
           <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-            Unified reporting engine with multi-facet filtering, INR-standardized financials, S2S status verification, and CSV export.
+            {activeTab === 'submission'
+              ? `Schema-validated user submissions with Sub ID attribution, Template ID binding, device/IP context, and ${SUBMISSION_CONFIRMATION_WINDOW_DAYS}-day conversion confirmation window.`
+              : 'Confirmed conversion ledger with Click ID attribution, INR-standardized payouts, multi-method tracking status, and verified client IP.'}
           </p>
         </div>
 
-        <div
-          role="tablist"
-          aria-label="Report module switcher"
-          className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-1 dark:border-slate-800 dark:bg-[#090D16]"
-        >
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            role="tab"
-            aria-selected={reportType === 'submission'}
-            onClick={() => setActiveSection('reports-submission')}
+            onClick={() => setMaskPii((prev) => !prev)}
             className={cn(
-              'inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer',
-              reportType === 'submission'
-                ? 'bg-white text-slate-900 shadow-2xs dark:bg-slate-800 dark:text-white'
-                : 'text-slate-600 hover:text-slate-900 dark:text-slate-400'
+              'inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors cursor-pointer',
+              maskPii
+                ? 'border-[#E03609]/40 bg-[#E03609]/10 text-[#B9160A] dark:text-[#FDBA74]'
+                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-800 dark:bg-[#0F1623] dark:text-slate-300'
             )}
           >
-            <FileSpreadsheet className="h-3.5 w-3.5" />
-            <span>Submission</span>
+            <Shield className="h-3.5 w-3.5" />
+            <span>{maskPii ? 'PII / IP Masked' : 'Mask PII / IP'}</span>
           </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={reportType === 'click'}
-            onClick={() => setActiveSection('reports-click')}
-            className={cn(
-              'inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer',
-              reportType === 'click'
-                ? 'bg-white text-slate-900 shadow-2xs dark:bg-slate-800 dark:text-white'
-                : 'text-slate-600 hover:text-slate-900 dark:text-slate-400'
-            )}
+
+          <div
+            role="tablist"
+            aria-label="Report module switcher"
+            className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-1 dark:border-slate-800 dark:bg-[#090D16]"
           >
-            <MousePointerClick className="h-3.5 w-3.5" />
-            <span>Click</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={reportType === 'conversion'}
-            onClick={() => setActiveSection('reports-conversion')}
-            className={cn(
-              'inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer',
-              reportType === 'conversion'
-                ? 'bg-white text-slate-900 shadow-2xs dark:bg-slate-800 dark:text-white'
-                : 'text-slate-600 hover:text-slate-900 dark:text-slate-400'
-            )}
-          >
-            <Repeat className="h-3.5 w-3.5" />
-            <span>Conversion</span>
-          </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'submission'}
+              onClick={() => setActiveSection('reports-submission')}
+              className={cn(
+                'inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer',
+                activeTab === 'submission'
+                  ? 'bg-white text-slate-900 shadow-2xs dark:bg-slate-800 dark:text-white'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400'
+              )}
+            >
+              <FileSpreadsheet className="h-3.5 w-3.5" />
+              <span>Submission</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'conversion'}
+              onClick={() => setActiveSection('reports-conversion')}
+              className={cn(
+                'inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer',
+                activeTab === 'conversion'
+                  ? 'bg-white text-slate-900 shadow-2xs dark:bg-slate-800 dark:text-white'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400'
+              )}
+            >
+              <Repeat className="h-3.5 w-3.5" />
+              <span>Conversion</span>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -469,148 +624,111 @@ export function ReportsView({ reportType }: ReportsViewProps) {
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
         <Card className="p-4">
           <div className="text-xs text-slate-500 dark:text-slate-400">
-            Total Stream Records
+            {activeTab === 'submission'
+              ? 'Total Stored Submissions'
+              : 'Confirmed Conversion Records'}
           </div>
           <div className="mt-1 font-mono text-xl font-bold tabular-nums text-slate-900 dark:text-white">
-            {reportType === 'submission'
-              ? submissions.length
-              : reportType === 'click'
-              ? clicks.length
-              : conversions.length}
+            {activeTab === 'submission' ? submissions.length : confirmedConversions.length}
           </div>
           <div className="mt-0.5 text-[11px] text-slate-400">
-            Indexed in real-time partition shard
+            {activeTab === 'submission'
+              ? `${submissionLifecycleStats.confirmedCount} confirmed · ${submissionLifecycleStats.awaitingCount} within 15d window · ${submissionLifecycleStats.expiredCount} expired`
+              : `${confirmedConversions.filter((c) => c.trackingStatus === 'Delivered' || c.trackingStatus === 'Dispatched').length} with verified callback delivery`}
           </div>
         </Card>
         <Card className="p-4">
           <div className="text-xs text-slate-500 dark:text-slate-400">
-            Verified / Approved Ratio
+            {activeTab === 'submission'
+              ? '15-Day Confirmation Rate'
+              : 'Confirmed Approval Rate'}
           </div>
           <div className="mt-1 font-mono text-xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
-            {reportType === 'submission'
+            {activeTab === 'submission'
               ? `${Math.round(
-                  (submissions.filter((s) => s.status === 'verified').length /
+                  (submissionLifecycleStats.confirmedCount /
                     Math.max(1, submissions.length)) *
                     100
                 )}%`
-              : reportType === 'click'
-              ? `${Math.round(
-                  (clicks.filter((c) => c.status === 'unique').length /
-                    Math.max(1, clicks.length)) *
-                    100
-                )}%`
               : `${Math.round(
-                  (conversions.filter((c) => c.status === 'approved').length /
-                    Math.max(1, conversions.length)) *
+                  (confirmedConversions.filter((c) => c.status === 'approved').length /
+                    Math.max(1, confirmedConversions.length)) *
                     100
                 )}%`}
           </div>
           <div className="mt-0.5 text-[11px] text-slate-400">
-            Passed automated fraud & schema checks
+            {activeTab === 'submission'
+              ? 'Unconfirmed submissions expire automatically after 15 days'
+              : 'Excludes unconfirmed pending or failed attempts'}
           </div>
         </Card>
         <Card className="p-4">
           <div className="text-xs text-slate-500 dark:text-slate-400">
-            S2S Postback Sync Latency
+            Attributed Click Context Coverage
           </div>
           <div className="mt-1 font-mono text-xl font-bold tabular-nums text-slate-900 dark:text-white">
-            16.4ms
+            {activeTab === 'submission'
+              ? `${submissions.filter((s) => s.clickId && s.clickId !== '—').length} / ${submissions.length}`
+              : `${confirmedConversions.filter((c) => c.clickId && c.clickId !== '—').length} / ${confirmedConversions.length}`}
           </div>
           <div className="mt-0.5 text-[11px] text-slate-400">
-            p95 edge-to-partner delivery
+            Linked to verified Click ID & client IP
           </div>
         </Card>
       </div>
 
-      {/* Shared TanStack Table Architecture */}
-      {reportType === 'submission' && (
+      {/* Submission Telemetry Table (No Checkbox Column, 10 Ordered Columns) */}
+      {activeTab === 'submission' && (
         <DataTable
           data={submissions as unknown as Record<string, unknown>[]}
           columns={
             submissionColumns as unknown as ColumnDef<Record<string, unknown>, unknown>[]
           }
-          searchPlaceholder="Search submission ID, email, source, or payload..."
-          searchKeys={['id', 'campaignName', 'source', 'subId', 'leadEmail', 'payloadSummary']}
+          searchPlaceholder="Search submission ID, sub_id, template ID, IP, or email..."
+          searchKeys={[
+            'id',
+            'campaignName',
+            'campaignId',
+            'subId',
+            'leadEmail',
+            'referralId',
+            'templateId',
+            'os',
+            'device',
+            'ipAddress',
+            'payloadSummary',
+          ]}
           dateKey="timestamp"
           exportFilename="crosx-submissions-report.csv"
+          exportColumns={submissionExportColumns}
           facets={[
             { key: 'campaignId', label: 'Campaign', options: campaignOptions },
-            {
-              key: 'status',
-              label: 'Status',
-              options: [
-                { label: 'Verified', value: 'verified' },
-                { label: 'Pending', value: 'pending' },
-                { label: 'Rejected', value: 'rejected' },
-              ],
-            },
-            { key: 'source', label: 'Source', options: sourceOptions },
-          ]}
-          bulkActions={[
-            {
-              label: 'Mark Verified',
-              variant: 'default',
-              onExecute: (rows, clear) => {
-                updateSubmissionStatus(
-                  rows.map((r) => String(r.id)),
-                  'verified'
-                );
-                toast.success(`Verified ${rows.length} submission(s)`);
-                clear();
-              },
-            },
-            {
-              label: 'Reject Selected',
-              variant: 'destructive',
-              onExecute: (rows, clear) => {
-                updateSubmissionStatus(
-                  rows.map((r) => String(r.id)),
-                  'rejected'
-                );
-                toast.success(`Rejected ${rows.length} submission(s)`);
-                clear();
-              },
-            },
-          ]}
-        />
-      )}
-
-      {reportType === 'click' && (
-        <DataTable
-          data={clicks as unknown as Record<string, unknown>[]}
-          columns={
-            clickColumns as unknown as ColumnDef<Record<string, unknown>, unknown>[]
-          }
-          searchPlaceholder="Search click_id, IP address, OS, or source..."
-          searchKeys={['clickId', 'id', 'campaignName', 'source', 'ipAddress', 'country']}
-          dateKey="timestamp"
-          exportFilename="crosx-clicks-report.csv"
-          facets={[
-            { key: 'campaignId', label: 'Campaign', options: campaignOptions },
-            {
-              key: 'status',
-              label: 'Status',
-              options: [
-                { label: 'Unique', value: 'unique' },
-                { label: 'Duplicate', value: 'duplicate' },
-                { label: 'Filtered', value: 'filtered' },
-              ],
-            },
             { key: 'source', label: 'Source', options: sourceOptions },
           ]}
         />
       )}
 
-      {reportType === 'conversion' && (
+      {/* Conversion Attribution Ledger Table (Confirmed Conversions Only, 10 Ordered Columns, No Revenue Column) */}
+      {activeTab === 'conversion' && (
         <DataTable
-          data={conversions as unknown as Record<string, unknown>[]}
+          data={confirmedConversions as unknown as Record<string, unknown>[]}
           columns={
             conversionColumns as unknown as ColumnDef<Record<string, unknown>, unknown>[]
           }
-          searchPlaceholder="Search conversion_id, click_id, event, or source..."
-          searchKeys={['conversionId', 'clickId', 'campaignName', 'source', 'eventType']}
+          searchPlaceholder="Search conversion_id, click_id, event, IP, or source..."
+          searchKeys={[
+            'conversionId',
+            'clickId',
+            'campaignName',
+            'campaignId',
+            'source',
+            'eventType',
+            'trackingStatus',
+            'ipAddress',
+          ]}
           dateKey="timestamp"
           exportFilename="crosx-conversions-report-inr.csv"
+          exportColumns={conversionExportColumns}
           facets={[
             { key: 'campaignId', label: 'Campaign', options: campaignOptions },
             {
@@ -618,25 +736,12 @@ export function ReportsView({ reportType }: ReportsViewProps) {
               label: 'Status',
               options: [
                 { label: 'Approved', value: 'approved' },
-                { label: 'Pending', value: 'pending' },
                 { label: 'Chargeback', value: 'chargeback' },
               ],
             },
             { key: 'source', label: 'Source', options: sourceOptions },
           ]}
           bulkActions={[
-            {
-              label: 'Approve Conversions',
-              variant: 'default',
-              onExecute: (rows, clear) => {
-                updateConversionStatus(
-                  rows.map((r) => String(r.id)),
-                  'approved'
-                );
-                toast.success(`Approved ${rows.length} conversion(s)`);
-                clear();
-              },
-            },
             {
               label: 'Mark Chargeback',
               variant: 'destructive',
@@ -652,6 +757,191 @@ export function ReportsView({ reportType }: ReportsViewProps) {
           ]}
         />
       )}
+
+      {/* Submission User Data & Attribution Detail Modal (Preserves Click ID, Status, and 15-Day Lifecycle) */}
+      <Dialog
+        open={!!inspectingSubmission}
+        onOpenChange={(open) => !open && setInspectingSubmission(null)}
+      >
+        <DialogContent className="max-w-xl">
+          {inspectingSubmission && (
+            <>
+              <DialogHeader>
+                <div className="flex flex-wrap items-center gap-2">
+                  <DialogTitle>
+                    Submission Telemetry · {inspectingSubmission.id}
+                  </DialogTitle>
+                  <Badge variant="info">{inspectingSubmission.templateId}</Badge>
+                  <StatusIndicator status={inspectingSubmission.status} />
+                </div>
+                <DialogDescription>
+                  {inspectingSubmission.campaignName} ({inspectingSubmission.campaignId} ·{' '}
+                  {inspectingSubmission.offerId})
+                </DialogDescription>
+              </DialogHeader>
+
+              <div className="space-y-4 text-xs">
+                {inspectedLifecycle && (
+                  <div
+                    data-testid="submission-lifecycle-banner"
+                    className={cn(
+                      'flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2.5',
+                      inspectedLifecycle.isConfirmedConversion
+                        ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300'
+                        : inspectedLifecycle.isExpired
+                        ? 'border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-300'
+                        : 'border-[#E03609]/30 bg-[#E03609]/10 text-[#9E0E06] dark:text-[#FDBA74]'
+                    )}
+                  >
+                    <div>
+                      <div className="font-semibold">
+                        15-Day Conversion Lifecycle: {inspectedLifecycle.label}
+                      </div>
+                      <div className="mt-0.5 font-mono text-[11px] opacity-85">
+                        {inspectedLifecycle.matchedConversionId
+                          ? `Linked Confirmed Conversion: ${inspectedLifecycle.matchedConversionId}`
+                          : `Confirmation Window Expires: ${inspectedLifecycle.expiresAt.replace('T', ' ').replace('Z', '')} UTC`}
+                      </div>
+                    </div>
+                    <Badge
+                      variant={
+                        inspectedLifecycle.isConfirmedConversion
+                          ? 'success'
+                          : inspectedLifecycle.isExpired
+                          ? 'warning'
+                          : 'info'
+                      }
+                    >
+                      {inspectedLifecycle.lifecycleState}
+                    </Badge>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 gap-3 rounded-lg border border-slate-200 bg-slate-50/70 p-3 sm:grid-cols-3 dark:border-slate-800 dark:bg-[#090D16]">
+                  <div>
+                    <div className="text-[10px] font-semibold uppercase text-slate-400">
+                      Click ID (Preserved)
+                    </div>
+                    <div className="mt-0.5 font-mono font-semibold text-[#D92D10] dark:text-[#FB7A24]">
+                      {inspectingSubmission.clickId || '—'}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] font-semibold uppercase text-slate-400">
+                      Sub ID & Source
+                    </div>
+                    <div className="mt-0.5 font-mono text-slate-800 dark:text-slate-200">
+                      {inspectingSubmission.subId || '—'} ({inspectingSubmission.source})
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] font-semibold uppercase text-slate-400">
+                      Referral Attribution
+                    </div>
+                    <div className="mt-0.5 font-mono text-slate-800 dark:text-slate-200">
+                      {inspectingSubmission.referralId
+                        ? `${inspectingSubmission.referralId} (${inspectingSubmission.referralStatus})`
+                        : 'No referral'}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] font-semibold uppercase text-slate-400">
+                      OS & Device
+                    </div>
+                    <div className="mt-0.5 text-slate-800 dark:text-slate-200">
+                      {inspectingSubmission.os || '—'} · {inspectingSubmission.device || '—'}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] font-semibold uppercase text-slate-400">
+                      Client IP
+                    </div>
+                    <div className="mt-0.5 font-mono text-slate-800 dark:text-slate-200">
+                      {maskIpAddress(inspectingSubmission.ipAddress, maskPii)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] font-semibold uppercase text-slate-400">
+                      Timestamp (UTC)
+                    </div>
+                    <div className="mt-0.5 font-mono text-slate-800 dark:text-slate-200">
+                      {inspectingSubmission.timestamp.replace('T', ' ').replace('Z', '')}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-slate-700 dark:text-slate-300">
+                      Submitted User Data ({inspectingSubmission.templateId} ·{' '}
+                      {inspectingSubmission.templateName})
+                    </span>
+                    <span className="font-mono text-[11px] text-slate-400">
+                      {maskEmailAddress(inspectingSubmission.leadEmail, maskPii)}
+                    </span>
+                  </div>
+                  <div className="divide-y divide-slate-200 rounded-lg border border-slate-200 bg-white dark:divide-slate-800 dark:border-slate-800 dark:bg-[#0F1623]">
+                    {Object.entries(inspectingSubmission.userData || {}).map(
+                      ([key, val]) => (
+                        <div
+                          key={key}
+                          className="flex items-center justify-between px-3 py-2 text-xs"
+                        >
+                          <span className="font-mono text-slate-500 dark:text-slate-400">
+                            {key}
+                          </span>
+                          <span className="font-mono font-medium text-slate-900 dark:text-white">
+                            {key.includes('email')
+                              ? maskEmailAddress(String(val), maskPii)
+                              : String(val)}
+                          </span>
+                        </div>
+                      )
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <DialogFooter className="flex-wrap gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    updateSubmissionStatus([inspectingSubmission.id], 'verified');
+                    setInspectingSubmission({
+                      ...inspectingSubmission,
+                      status: 'verified',
+                    });
+                    toast.success(`Submission ${inspectingSubmission.id} marked Verified`);
+                  }}
+                >
+                  Mark Verified
+                </Button>
+                <Button
+                  variant="destructive"
+                  size="sm"
+                  onClick={() => {
+                    updateSubmissionStatus([inspectingSubmission.id], 'rejected');
+                    setInspectingSubmission({
+                      ...inspectingSubmission,
+                      status: 'rejected',
+                    });
+                    toast.success(`Submission ${inspectingSubmission.id} marked Rejected`);
+                  }}
+                >
+                  Reject Submission
+                </Button>
+                <Button
+                  size="sm"
+                  onClick={() => setInspectingSubmission(null)}
+                >
+                  Done
+                </Button>
+              </DialogFooter>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

@@ -29,6 +29,7 @@ interface GeminiInsightResult {
   keyFindings: string[];
   recommendedActions: string[];
   modelUsed: string;
+  executionMode?: 'live_ai' | 'deterministic_preview';
   generatedAt: string;
 }
 
@@ -124,15 +125,15 @@ export function GeminiAiOperationsPanel({
   };
 
   return (
-    <Card className="border-slate-200 dark:border-slate-800">
-      <CardHeader className={cn('pb-3', compact && 'p-4 pb-3')}>
+    <Card className="border-black/[0.04] dark:border-white/10">
+      <CardHeader className={cn('pb-3', compact && 'p-5 pb-3')}>
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex items-start gap-2.5">
-            <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-blue-200 bg-blue-50 text-blue-600 dark:border-blue-900/60 dark:bg-blue-950/50 dark:text-blue-400">
+          <div className="flex items-start gap-3">
+            <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[#FDBA74]/60 bg-[#FFF3E6] text-[#D92D10] dark:border-[#E03609]/40 dark:bg-[#E03609]/20 dark:text-[#FB7A24]">
               <Cpu className="h-4 w-4" />
             </div>
             <div>
-              <CardTitle className="text-sm font-semibold text-slate-900 dark:text-white">
+              <CardTitle className="text-sm font-semibold text-[#111111] dark:text-white">
                 Gemini AI Studio — Operations & Attribution Intelligence
               </CardTitle>
               <CardDescription className="text-xs">
@@ -148,7 +149,7 @@ export function GeminiAiOperationsPanel({
               variant={focusArea === 'referral_audit' && insight ? 'default' : 'outline'}
               disabled={loading}
               onClick={() => runAnalysis('referral_audit', '')}
-              className="h-7 px-2.5 text-xs"
+              className="h-8 px-3 text-xs"
             >
               <RefreshCw className={cn('h-3 w-3', loading && focusArea === 'referral_audit' && 'animate-spin')} />
               <span>Audit Referrals & UPI</span>
@@ -159,7 +160,7 @@ export function GeminiAiOperationsPanel({
               variant={focusArea === 'tracker_diagnostics' && insight ? 'default' : 'outline'}
               disabled={loading}
               onClick={() => runAnalysis('tracker_diagnostics', '')}
-              className="h-7 px-2.5 text-xs"
+              className="h-8 px-3 text-xs"
             >
               <RefreshCw className={cn('h-3 w-3', loading && focusArea === 'tracker_diagnostics' && 'animate-spin')} />
               <span>Analyze Trackers</span>
@@ -170,7 +171,7 @@ export function GeminiAiOperationsPanel({
               variant={focusArea === 'campaign_economics' && insight ? 'default' : 'outline'}
               disabled={loading}
               onClick={() => runAnalysis('campaign_economics', '')}
-              className="h-7 px-2.5 text-xs"
+              className="h-8 px-3 text-xs"
             >
               <RefreshCw className={cn('h-3 w-3', loading && focusArea === 'campaign_economics' && 'animate-spin')} />
               <span>INR Margin Brief</span>
@@ -179,20 +180,20 @@ export function GeminiAiOperationsPanel({
         </div>
       </CardHeader>
 
-      <CardContent className={cn('space-y-4', compact && 'p-4 pt-0')}>
+      <CardContent className={cn('space-y-4', compact && 'p-5 pt-0')}>
         <form onSubmit={handleCustomSubmit} className="flex items-center gap-2">
           <Input
             aria-label="Ask Gemini AI about referrals, trackers, or campaign margins"
             placeholder="Ask Gemini AI about Same-UPI collisions, pending INR referral payouts, or S2S latency..."
             value={customPrompt}
             onChange={(e) => setCustomPrompt(e.target.value)}
-            className="h-8 text-xs"
+            className="h-9 rounded-full text-xs"
           />
           <Button
             type="submit"
             size="sm"
             disabled={loading}
-            className="h-8 px-3 text-xs shrink-0"
+            className="h-9 px-4 text-xs shrink-0"
           >
             <Send className="h-3.5 w-3.5" />
             <span>Run Query</span>
@@ -200,36 +201,38 @@ export function GeminiAiOperationsPanel({
         </form>
 
         {insight && (
-          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3 dark:border-slate-800 dark:bg-[#090D16]/90">
-            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between border-b border-slate-200/80 pb-2.5 dark:border-slate-800">
+          <div className="rounded-[22px] border border-[#EDE8E0] bg-[#FAF7F2] p-4 space-y-3 dark:border-neutral-800 dark:bg-[#14100E]">
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between border-b border-[#EDE8E0] pb-2.5 dark:border-neutral-800">
               <div className="flex items-center gap-2">
                 {insight.statusAssessment === 'attention_required' ? (
-                  <AlertTriangle className="h-4 w-4 text-amber-500 shrink-0" />
+                  <AlertTriangle className="h-4 w-4 text-[#D95B16] shrink-0" />
                 ) : (
-                  <CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0" />
+                  <CheckCircle2 className="h-4 w-4 text-[#10B981] shrink-0" />
                 )}
-                <h3 className="text-xs font-bold text-slate-900 dark:text-white">
+                <h3 className="text-xs font-bold text-[#111111] dark:text-white">
                   {insight.title}
                 </h3>
               </div>
-              <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                Model: {insight.modelUsed} · INR Ledger Grounded
+              <span className="font-mono text-[11px] text-[#71717A] dark:text-neutral-400">
+                {insight.executionMode === 'live_ai'
+                  ? `Live Model: ${insight.modelUsed} · INR Ledger Grounded`
+                  : 'Preview Mode: Deterministic Telemetry Rules (No Live AI Key)'}
               </span>
             </div>
 
-            <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+            <p className="text-xs leading-relaxed text-[#52525B] dark:text-neutral-300">
               {insight.summary}
             </p>
 
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 pt-1">
               <div className="space-y-1.5">
-                <div className="text-[11px] font-semibold text-slate-900 dark:text-slate-200">
+                <div className="text-[11px] font-semibold text-[#111111] dark:text-neutral-200">
                   Key Quantitative Findings
                 </div>
-                <ul className="space-y-1 text-xs text-slate-600 dark:text-slate-400">
+                <ul className="space-y-1 text-xs text-[#52525B] dark:text-neutral-400">
                   {insight.keyFindings.map((finding, idx) => (
                     <li key={idx} className="flex items-start gap-2">
-                      <span className="font-mono text-[11px] font-semibold text-blue-600 dark:text-blue-400 shrink-0">
+                      <span className="font-mono text-[11px] font-semibold text-[#D92D10] dark:text-[#FB7A24] shrink-0">
                         0{idx + 1}.
                       </span>
                       <span>{finding}</span>
@@ -239,13 +242,13 @@ export function GeminiAiOperationsPanel({
               </div>
 
               <div className="space-y-1.5">
-                <div className="text-[11px] font-semibold text-slate-900 dark:text-slate-200">
+                <div className="text-[11px] font-semibold text-[#111111] dark:text-neutral-200">
                   Recommended Operator Actions
                 </div>
-                <ul className="space-y-1 text-xs text-slate-600 dark:text-slate-400">
+                <ul className="space-y-1 text-xs text-[#52525B] dark:text-neutral-400">
                   {insight.recommendedActions.map((act, idx) => (
                     <li key={idx} className="flex items-start gap-2">
-                      <ArrowUpRight className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                      <ArrowUpRight className="h-3.5 w-3.5 text-[#10B981] shrink-0 mt-0.5" />
                       <span>{act}</span>
                     </li>
                   ))}

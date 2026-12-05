@@ -12,6 +12,16 @@ import {
   Play,
   Trash2,
   Sliders,
+  Link2,
+  ExternalLink,
+  CheckCircle2,
+  AlertTriangle,
+  FileCode2,
+  MousePointerClick,
+  Users,
+  Send,
+  ArrowLeft,
+  Sparkles,
 } from 'lucide-react';
 import { useCrosXStore } from '@/lib/store-context';
 import {
@@ -22,6 +32,10 @@ import {
   getCampaignAdvertiserPayoutInINR,
   getCampaignReferralPayoutInINR,
   calculateProfitMargins,
+  buildCampaignPermanentLinks,
+  buildDefaultTemplatePreviewValues,
+  validateTemplatePreviewSubmission,
+  getSelectOptionsForTemplateField,
   type CampaignRecord,
 } from '@/lib/crosx-logic';
 import { DataTable } from '@/components/shared/data-table';
@@ -30,6 +44,7 @@ import { Button } from '@/components/ui/button';
 import { Input, Label } from '@/components/ui/input';
 import { ThemedSelect } from '@/components/ui/themed-select';
 import { Badge } from '@/components/ui/badge';
+import { Card } from '@/components/ui/card';
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -47,6 +62,7 @@ import {
   DialogFooter,
 } from '@/components/ui/dialog';
 import { toast } from 'sonner';
+import { cn } from '@/lib/utils';
 
 const EDIT_STATUS_OPTIONS = [
   { label: 'Active', value: 'active' },
@@ -58,17 +74,319 @@ const EDIT_STATUS_OPTIONS = [
 export function CampaignListView() {
   const {
     campaigns,
+    templates,
+    submissions,
+    clicks,
+    conversions,
+    referrals,
     settings,
     updateCampaign,
     duplicateCampaign,
     deleteCampaign,
+    recordTrackedClick,
+    addSubmission,
+    dispatchUnifiedPostback,
     setActiveSection,
     setEditingWizardCampaignId,
   } = useCrosXStore();
 
-  const [viewingCampaign, setViewingCampaign] = useState<CampaignRecord | null>(null);
+  const [viewingCampaignId, setViewingCampaignId] = useState<string | null>(null);
+  const [fullPageCampaignId, setFullPageCampaignId] = useState<string | null>(null);
   const [editingCampaign, setEditingCampaign] = useState<CampaignRecord | null>(null);
   const [deletingCampaign, setDeletingCampaign] = useState<CampaignRecord | null>(null);
+
+  // Referrer Identity input for Referral Link generation
+  const [authorizedReferrerId, setAuthorizedReferrerId] = useState('PRT-204');
+
+  // End-to-End Tracking & Live User Submission Modal State
+  const [submissionModalCampaignId, setSubmissionModalCampaignId] = useState<string | null>(null);
+  const [activeClickContextId, setActiveClickContextId] = useState<string>('cx_clk_9948210a');
+  const [activeSubIdContext, setActiveSubIdContext] = useState<string>('ns_in_search_88');
+  const [activeReferralContextId, setActiveReferralContextId] = useState<string>('');
+  const [submissionFormValues, setSubmissionFormValues] = useState<Record<string, string | boolean>>({});
+  const [submissionErrors, setSubmissionErrors] = useState<string[]>([]);
+
+  const viewingCampaign = useMemo(
+    () => campaigns.find((c) => c.id === viewingCampaignId) ?? null,
+    [campaigns, viewingCampaignId]
+  );
+
+  const fullPageCampaign = useMemo(
+    () => campaigns.find((c) => c.id === fullPageCampaignId) ?? null,
+    [campaigns, fullPageCampaignId]
+  );
+
+  const submissionModalCampaign = useMemo(
+    () => campaigns.find((c) => c.id === submissionModalCampaignId) ?? null,
+    [campaigns, submissionModalCampaignId]
+  );
+
+  const openLiveSubmissionModal = (campaign: CampaignRecord, prefilledClickId?: string) => {
+    const boundTpl = templates.find((t) => t.id === campaign.templateId);
+    if (!boundTpl) {
+      toast.error(
+        `Campaign ${campaign.id} has no valid bound Template ID (${campaign.templateId || 'None'}).`
+      );
+      return;
+    }
+    const latestCampaignClick = clicks.find((c) => c.campaignId === campaign.id);
+    setActiveClickContextId(
+      prefilledClickId || latestCampaignClick?.clickId || 'cx_clk_9948210a'
+    );
+    setActiveSubIdContext(latestCampaignClick?.subId || 'ns_in_search_88');
+    const latestCampaignRef = referrals.find(
+      (r) => r.campaignId === campaign.id && r.status !== 'rejected'
+    );
+    setActiveReferralContextId(latestCampaignRef?.id || '');
+    setSubmissionFormValues(buildDefaultTemplatePreviewValues(boundTpl.fields, true));
+    setSubmissionErrors([]);
+    setSubmissionModalCampaignId(campaign.id);
+  };
+
+  const handleTriggerTrackedClick = (campaign: CampaignRecord) => {
+    if (!campaign.clickTrackingEnabled) {
+      toast.error(`Click tracking is disabled for campaign ${campaign.id}`);
+      return;
+    }
+    const clk = recordTrackedClick({
+      campaignId: campaign.id,
+      subId: 'ops_verified_sub_01',
+      source: 'pub_aff_northstar',
+      os: 'macOS 15',
+      device: 'Desktop',
+      ipAddress: '103.21.244.14',
+    });
+    setActiveClickContextId(clk.clickId);
+    setActiveSubIdContext(clk.subId || 'direct_trk');
+    toast.success(
+      `Tracked Click ${clk.clickId} recorded (${clk.latencyMs}ms) · Attribution context ready for User Submission`
+    );
+  };
+
+  const handleLiveUserSubmissionSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!submissionModalCampaign) return;
+    const boundTpl = templates.find((t) => t.id === submissionModalCampaign.templateId);
+    if (!boundTpl) {
+      setSubmissionErrors(['No valid template bound to this campaign.']);
+      return;
+    }
+
+    const validation = validateTemplatePreviewSubmission(
+      boundTpl.fields,
+      submissionFormValues
+    );
+    if (!validation.valid) {
+      const errs: string[] = [];
+      if (validation.missingFields.length > 0) {
+        errs.push(`Missing required fields: ${validation.missingFields.join(', ')}`);
+      }
+      if (validation.invalidEmailFields.length > 0) {
+        errs.push(`Invalid email format: ${validation.invalidEmailFields.join(', ')}`);
+      }
+      setSubmissionErrors(errs);
+      return;
+    }
+
+    const emailField = boundTpl.fields.find((f) => f.type === 'email');
+    const resolvedEmail = emailField
+      ? String(validation.normalizedValues[emailField.key] || 'operator@crosx.io')
+      : String(
+          Object.values(validation.normalizedValues).find(
+            (v) => typeof v === 'string' && v.includes('@')
+          ) || 'verified.lead@crosx.io'
+        );
+
+    const record = addSubmission({
+      campaignId: submissionModalCampaign.id,
+      clickId: activeClickContextId.trim() || '—',
+      subId: activeSubIdContext.trim() || 'direct_intake',
+      source: 'pub_aff_northstar',
+      leadEmail: resolvedEmail,
+      userData: validation.normalizedValues,
+      referralId: activeReferralContextId.trim() || null,
+      os: 'macOS 15',
+      device: 'Desktop',
+      ipAddress: '103.21.244.14',
+    });
+
+    toast.success(
+      `Submission ${record.id} validated against ${boundTpl.id} and recorded in Submission Telemetry`
+    );
+    setSubmissionModalCampaignId(null);
+  };
+
+  const renderPermanentLinksPanel = (campaign: CampaignRecord) => {
+    const boundTemplate = templates.find((t) => t.id === campaign.templateId);
+    const origin = 'https://admin.as.crosx.in';
+    const links = buildCampaignPermanentLinks(campaign, {
+      templateExists: Boolean(boundTemplate),
+      templateName: boundTemplate?.name ?? null,
+      referrerId: authorizedReferrerId,
+      rates: settings.exchangeRates,
+      origin,
+    });
+
+    const rows = [
+      {
+        key: 'main-advertiser',
+        item: links.trackingUrl,
+        actionButton: (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => handleTriggerTrackedClick(campaign)}
+            className="h-7 px-2.5 text-[11px]"
+          >
+            <MousePointerClick className="h-3 w-3" />
+            <span>Test Click Attribution</span>
+          </Button>
+        ),
+      },
+      {
+        key: 'user-submission',
+        item: links.userSubmissionUrl,
+        actionButton: links.userSubmissionUrl.configured ? (
+          <a
+            href={links.userSubmissionUrl.appRoute}
+            className="inline-flex h-7 items-center gap-1.5 rounded-lg bg-[#E03609] px-2.5 text-[11px] font-medium text-white hover:bg-[#B9160A] transition-colors"
+          >
+            <ExternalLink className="h-3 w-3" />
+            <span>Open Campaign Tracker</span>
+          </a>
+        ) : (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              setViewingCampaignId(null);
+              setEditingWizardCampaignId(campaign.id);
+              setActiveSection('campaign-create');
+            }}
+            className="h-7 px-2.5 text-[11px]"
+          >
+            <FileCode2 className="h-3 w-3" />
+            <span>Bind Template in Wizard</span>
+          </Button>
+        ),
+      },
+      {
+        key: 'referral',
+        item: links.referralLink,
+        actionButton: (
+          <a
+            href={links.referralLink.appRoute}
+            className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-medium text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700 transition-colors"
+          >
+            <ExternalLink className="h-3 w-3" />
+            <span>Open Referral Tracker</span>
+          </a>
+        ),
+      },
+    ];
+
+    return (
+      <div
+        data-testid="campaign-permanent-links"
+        className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-[#090D16]/90"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Link2 className="h-4 w-4 text-[#D92D10] dark:text-[#FB7A24]" />
+            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-900 dark:text-white">
+              Campaign Links (Main Advertiser · User Submission · Referral)
+            </h3>
+          </div>
+          <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+            Campaign: {campaign.id} · Offer ID: {campaign.offerId || campaign.id} · Method: {campaign.trackingMethod}
+          </span>
+        </div>
+
+        <div className="space-y-3">
+          {rows.map(({ key, item, actionButton }) => (
+            <div
+              key={key}
+              data-testid={`campaign-link-row-${key}`}
+              className="rounded-lg border border-slate-200 bg-white p-3.5 shadow-2xs dark:border-slate-800 dark:bg-[#0F1623]"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-semibold text-slate-900 dark:text-white">
+                    {item.label}
+                  </span>
+                  <span
+                    className={cn(
+                      'inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10px] font-medium',
+                      item.configured
+                        ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                        : 'bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                    )}
+                  >
+                    {item.configured ? (
+                      <CheckCircle2 className="h-3 w-3" />
+                    ) : (
+                      <AlertTriangle className="h-3 w-3" />
+                    )}
+                    {item.statusLabel}
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {actionButton}
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={!item.url.startsWith('http')}
+                    onClick={() => {
+                      navigator.clipboard?.writeText(item.url);
+                      toast.success(`Copied ${item.shortLabel} to clipboard`);
+                    }}
+                    className="h-7 px-2.5 text-[11px]"
+                  >
+                    <Copy className="h-3 w-3" />
+                    <span>Copy Link</span>
+                  </Button>
+                </div>
+              </div>
+
+              <div className="mt-2 rounded border border-slate-200/90 bg-slate-50 px-2.5 py-1.5 font-mono text-[11px] text-slate-800 break-all dark:border-slate-800 dark:bg-[#090D16] dark:text-slate-200">
+                {item.url}
+              </div>
+
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                <span>
+                  Identifier:{' '}
+                  <strong className="font-mono text-slate-700 dark:text-slate-300">
+                    {item.campaignId} / {item.offerId}
+                  </strong>
+                </span>
+                <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                  Params & Macros: {item.requiredParams.join(' · ')}
+                </span>
+              </div>
+
+              <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                {item.description}
+              </p>
+
+              {item.errorMessage && (
+                <div
+                  role="alert"
+                  className="mt-2 flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 text-[11px] text-amber-800 dark:text-amber-300"
+                >
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span>{item.errorMessage}</span>
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  };
 
   const columns = useMemo<ColumnDef<CampaignRecord>[]>(
     () => [
@@ -106,16 +424,20 @@ export function CampaignListView() {
                   className="h-8 w-8 shrink-0 rounded-lg border border-slate-200 object-cover dark:border-slate-700"
                 />
               ) : (
-                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-blue-600/10 font-mono text-[11px] font-bold text-blue-600 dark:bg-blue-500/20 dark:text-blue-400">
+                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#E03609]/10 font-mono text-[11px] font-bold text-[#D92D10] dark:bg-[#E03609]/20 dark:text-[#FB7A24]">
                   {(c.brand || c.name || 'CX').slice(0, 2).toUpperCase()}
                 </div>
               )}
               <div>
-                <div className="font-semibold text-slate-900 dark:text-white">
+                <button
+                  type="button"
+                  onClick={() => setFullPageCampaignId(c.id)}
+                  className="font-semibold text-left text-slate-900 hover:text-[#D92D10] dark:text-white dark:hover:text-blue-400 cursor-pointer"
+                >
                   {c.name}
-                </div>
+                </button>
                 <div className="font-mono text-[11px] text-slate-400">
-                  {c.offerId || c.id} · {c.trackingMethod || 'S2S'} · {c.category}
+                  {c.offerId || c.id} · {c.trackingMethod || 'S2S'} · {c.templateId || 'No TPL'}
                 </div>
               </div>
             </div>
@@ -138,31 +460,27 @@ export function CampaignListView() {
       },
       {
         accessorKey: 'clicks',
-        header: 'Clicks',
-        cell: ({ row }) => (
-          <span className="font-mono tabular-nums text-slate-700 dark:text-slate-300">
-            {formatCompactNumber(row.original.clicks)}
-          </span>
-        ),
+        header: 'Submission',
+        cell: ({ row }) => {
+          const c = row.original;
+          const subCount = submissions.filter((s) => s.campaignId === c.id).length;
+          const displaySubmissionCount = subCount > 0 ? subCount : c.clicks;
+          return (
+            <span className="font-mono font-medium tabular-nums text-slate-800 dark:text-slate-200">
+              {formatCompactNumber(displaySubmissionCount)}
+            </span>
+          );
+        },
       },
       {
         accessorKey: 'conversions',
-        header: 'Conversions / Cap',
+        header: 'Conversion',
         cell: ({ row }) => {
           const c = row.original;
-          const capLabel = c.unlimitedCap
-            ? '∞'
-            : formatCompactNumber(c.totalCap ?? c.dailyCap ?? 0);
           return (
-            <div>
-              <span className="font-mono tabular-nums text-slate-700 dark:text-slate-300">
-                {formatCompactNumber(c.conversions)}
-              </span>
-              <span className="font-mono text-[10px] text-slate-400 tabular-nums">
-                {' '}
-                / {capLabel}
-              </span>
-            </div>
+            <span className="font-mono font-semibold tabular-nums text-slate-800 dark:text-slate-200">
+              {formatCompactNumber(c.conversions)}
+            </span>
           );
         },
       },
@@ -235,17 +553,16 @@ export function CampaignListView() {
           const c = row.original;
           const isActive = c.status === 'active';
           return (
-            <div className="flex items-center gap-1">
-              <Button
-                variant="ghost"
-                size="sm"
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
                 aria-label={`View ${c.name}`}
-                onClick={() => setViewingCampaign(c)}
-                className="h-7 px-2 text-xs"
+                title={`View ${c.name}`}
+                onClick={() => setViewingCampaignId(c.id)}
+                className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-[#FFF3EB] text-[#D92D10] shadow-2xs transition-all duration-150 hover:bg-[#E03609] hover:text-white hover:shadow-[0_6px_14px_-3px_rgba(217,45,16,0.45)] dark:bg-[#EA4310]/15 dark:text-[#FB923C] dark:hover:bg-[#E03609] dark:hover:text-white cursor-pointer"
               >
-                <Eye className="h-3.5 w-3.5" />
-                <span>View</span>
-              </Button>
+                <Eye className="h-4 w-4" />
+              </button>
 
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
@@ -253,15 +570,23 @@ export function CampaignListView() {
                     variant="ghost"
                     size="icon"
                     aria-label={`Actions for ${c.name}`}
-                    className="h-7 w-7"
+                    className="h-9 w-9 rounded-full"
                   >
                     <MoreHorizontal className="h-4 w-4" />
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
-                  <DropdownMenuItem onClick={() => setViewingCampaign(c)}>
+                  <DropdownMenuItem onClick={() => setViewingCampaignId(c.id)}>
+                    <Link2 className="h-3.5 w-3.5" />
+                    <span>Permanent Links Modal</span>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => setFullPageCampaignId(c.id)}>
                     <Eye className="h-3.5 w-3.5" />
-                    <span>View Details</span>
+                    <span>Full Campaign Attribution View</span>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => openLiveSubmissionModal(c)}>
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    <span>Open User Submission Form</span>
                   </DropdownMenuItem>
                   <DropdownMenuItem
                     onClick={() => {
@@ -326,6 +651,7 @@ export function CampaignListView() {
       },
     ],
     [
+      submissions,
       duplicateCampaign,
       updateCampaign,
       settings.exchangeRates,
@@ -333,6 +659,399 @@ export function CampaignListView() {
       setActiveSection,
     ]
   );
+
+  // Render Live User Submission Modal (shared between Table, Modal, and Full Campaign View)
+  const boundModalTemplate = submissionModalCampaign
+    ? templates.find((t) => t.id === submissionModalCampaign.templateId)
+    : null;
+
+  const submissionModalDialog = (
+    <Dialog
+      open={!!submissionModalCampaign}
+      onOpenChange={(open) => !open && setSubmissionModalCampaignId(null)}
+    >
+      <DialogContent className="max-w-xl">
+        {submissionModalCampaign && boundModalTemplate && (
+          <>
+            <DialogHeader>
+              <div className="flex flex-wrap items-center gap-2">
+                <DialogTitle>
+                  User Submission Intake · {submissionModalCampaign.offerId}
+                </DialogTitle>
+                <Badge variant="info">{boundModalTemplate.id}</Badge>
+              </div>
+              <DialogDescription>
+                Live campaign intake form rendered from saved template &ldquo;{boundModalTemplate.name}&rdquo; ({boundModalTemplate.id}). Validated submissions are stored in Submission Telemetry.
+              </DialogDescription>
+            </DialogHeader>
+
+            <form onSubmit={handleLiveUserSubmissionSubmit} className="space-y-4 text-xs">
+              {submissionErrors.length > 0 && (
+                <div className="rounded-lg border border-red-500/40 bg-red-500/10 p-3 text-xs text-red-600 dark:text-red-400 space-y-1">
+                  {submissionErrors.map((err, idx) => (
+                    <div key={idx}>• {err}</div>
+                  ))}
+                </div>
+              )}
+
+              {/* Attribution Context Strip */}
+              <div className="grid grid-cols-1 gap-2.5 rounded-lg border border-slate-200 bg-slate-50/80 p-3 sm:grid-cols-2 dark:border-slate-800 dark:bg-[#090D16]">
+                <div className="space-y-1">
+                  <Label htmlFor="sub-ctx-click" className="text-[10px]">
+                    Click ID Attribution ({'{c}'})
+                  </Label>
+                  <Input
+                    id="sub-ctx-click"
+                    value={activeClickContextId}
+                    onChange={(e) => setActiveClickContextId(e.target.value)}
+                    className="h-7 font-mono text-[11px]"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="sub-ctx-subid" className="text-[10px]">
+                    Sub ID ({'{x}'})
+                  </Label>
+                  <Input
+                    id="sub-ctx-subid"
+                    value={activeSubIdContext}
+                    onChange={(e) => setActiveSubIdContext(e.target.value)}
+                    className="h-7 font-mono text-[11px]"
+                  />
+                </div>
+              </div>
+
+              {/* Dynamic Schema Fields from Bound Template */}
+              <div className="space-y-3 rounded-lg border border-slate-200 p-3.5 dark:border-slate-800">
+                <div className="flex items-center justify-between border-b border-slate-200 pb-2 dark:border-slate-800">
+                  <span className="font-mono text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                    Template Schema: {boundModalTemplate.id} ({boundModalTemplate.fields.length} fields)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSubmissionFormValues(
+                        buildDefaultTemplatePreviewValues(boundModalTemplate.fields, true)
+                      )
+                    }
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-[#D92D10] hover:underline dark:text-[#FB7A24] cursor-pointer"
+                  >
+                    <Sparkles className="h-3 w-3" />
+                    <span>Fill Sample Lead</span>
+                  </button>
+                </div>
+
+                {boundModalTemplate.fields.map((field) => {
+                  const fieldId = `live-sub-field-${field.key}`;
+                  if (field.type === 'checkbox') {
+                    return (
+                      <div
+                        key={field.id}
+                        className="flex items-center gap-2.5 rounded-md border border-slate-200/80 bg-slate-50/50 p-2.5 dark:border-slate-800 dark:bg-[#090D16]/50"
+                      >
+                        <Checkbox
+                          id={fieldId}
+                          checked={Boolean(submissionFormValues[field.key])}
+                          onCheckedChange={(checked) =>
+                            setSubmissionFormValues((prev) => ({
+                              ...prev,
+                              [field.key]: Boolean(checked),
+                            }))
+                          }
+                        />
+                        <Label htmlFor={fieldId} className="text-xs cursor-pointer">
+                          {field.label}{' '}
+                          {field.required && <span className="text-red-500">*</span>}
+                        </Label>
+                      </div>
+                    );
+                  }
+
+                  if (field.type === 'select') {
+                    const opts = getSelectOptionsForTemplateField(field);
+                    return (
+                      <div key={field.id} className="space-y-1">
+                        <Label htmlFor={fieldId}>
+                          {field.label}{' '}
+                          {field.required && <span className="text-red-500">*</span>}
+                        </Label>
+                        <ThemedSelect
+                          id={fieldId}
+                          ariaLabel={field.label}
+                          value={String(submissionFormValues[field.key] ?? '')}
+                          onValueChange={(val) =>
+                            setSubmissionFormValues((prev) => ({
+                              ...prev,
+                              [field.key]: val,
+                            }))
+                          }
+                          options={opts}
+                          searchable={false}
+                        />
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <div key={field.id} className="space-y-1">
+                      <Label htmlFor={fieldId}>
+                        {field.label}{' '}
+                        {field.required && <span className="text-red-500">*</span>}
+                      </Label>
+                      <Input
+                        id={fieldId}
+                        type={field.type === 'number' ? 'number' : field.type === 'email' ? 'email' : 'text'}
+                        placeholder={field.placeholder}
+                        value={String(submissionFormValues[field.key] ?? '')}
+                        onChange={(e) =>
+                          setSubmissionFormValues((prev) => ({
+                            ...prev,
+                            [field.key]: e.target.value,
+                          }))
+                        }
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+
+              <DialogFooter>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setSubmissionModalCampaignId(null)}
+                >
+                  Cancel
+                </Button>
+                <Button type="submit" size="sm">
+                  <Send className="h-3.5 w-3.5" />
+                  <span>Validate & Record Submission</span>
+                </Button>
+              </DialogFooter>
+            </form>
+          </>
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+
+  // Full Campaign Details & End-to-End Attribution View
+  if (fullPageCampaign) {
+    const campaignSubmissions = submissions.filter(
+      (s) => s.campaignId === fullPageCampaign.id
+    );
+    const campaignConversions = conversions.filter(
+      (c) => c.campaignId === fullPageCampaign.id
+    );
+    const campaignClicks = clicks.filter(
+      (clk) => clk.campaignId === fullPageCampaign.id
+    );
+    const campaignReferrals = referrals.filter(
+      (r) => r.campaignId === fullPageCampaign.id
+    );
+
+    return (
+      <div className="space-y-6">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-center gap-3">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setFullPageCampaignId(null)}
+              className="h-8 px-2.5 text-xs"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span>All Campaigns</span>
+            </Button>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="text-xl font-bold tracking-tight text-slate-900 dark:text-white">
+                  {fullPageCampaign.name}
+                </h1>
+                <Badge variant="info">{fullPageCampaign.offerId}</Badge>
+                <Badge variant="neutral">{fullPageCampaign.trackingMethod}</Badge>
+                <StatusIndicator status={fullPageCampaign.status} />
+              </div>
+              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                {fullPageCampaign.id} · {fullPageCampaign.brand} · Bound Template:{' '}
+                {fullPageCampaign.templateId || 'None'}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => handleTriggerTrackedClick(fullPageCampaign)}
+            >
+              <MousePointerClick className="h-3.5 w-3.5" />
+              <span>Simulate Click</span>
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => openLiveSubmissionModal(fullPageCampaign)}
+            >
+              <ExternalLink className="h-3.5 w-3.5" />
+              <span>Open Submission Form</span>
+            </Button>
+            <Button
+              size="sm"
+              onClick={() => {
+                const latestClick = campaignClicks[0]?.clickId || 'cx_clk_9948210a';
+                const evtId =
+                  fullPageCampaign.payableEventId ||
+                  fullPageCampaign.conversionEvents[0]?.identifier ||
+                  'approved';
+                const res = dispatchUnifiedPostback({
+                  method: fullPageCampaign.trackingMethod || 'S2S',
+                  mode: 'production',
+                  clickId: latestClick,
+                  offerId: fullPageCampaign.offerId,
+                  campaignId: fullPageCampaign.id,
+                  event: evtId,
+                  status: 'approved',
+                  txId: `conv_${Date.now().toString(36)}`,
+                });
+                if (res.ok) {
+                  toast.success(
+                    `Recorded verified conversion (${evtId}) for Click ${latestClick} · Payout ${formatINR(res.payoutIssuedInr)}`
+                  );
+                } else {
+                  toast.error(res.validationErrors[0] || 'Postback rejected');
+                }
+              }}
+            >
+              <Send className="h-3.5 w-3.5" />
+              <span>Fire Conversion Event</span>
+            </Button>
+          </div>
+        </div>
+
+        {/* Permanent Campaign Links Section */}
+        {renderPermanentLinksPanel(fullPageCampaign)}
+
+        {/* Attribution Telemetry Summary Cards */}
+        <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+          <Card className="p-4">
+            <div className="text-xs text-slate-500 dark:text-slate-400">
+              Tracked Clicks
+            </div>
+            <div className="mt-1 font-mono text-lg font-bold text-slate-900 dark:text-white">
+              {formatCompactNumber(fullPageCampaign.clicks)} ({campaignClicks.length} recent)
+            </div>
+          </Card>
+          <Card className="p-4">
+            <div className="text-xs text-slate-500 dark:text-slate-400">
+              User Submissions ({fullPageCampaign.templateId})
+            </div>
+            <div className="mt-1 font-mono text-lg font-bold text-[#D92D10] dark:text-[#FB7A24]">
+              {campaignSubmissions.length}
+            </div>
+          </Card>
+          <Card className="p-4">
+            <div className="text-xs text-slate-500 dark:text-slate-400">
+              Conversions / Cap
+            </div>
+            <div className="mt-1 font-mono text-lg font-bold text-emerald-600 dark:text-emerald-400">
+              {formatCompactNumber(fullPageCampaign.conversions)} /{' '}
+              {fullPageCampaign.unlimitedCap
+                ? '∞'
+                : formatCompactNumber(fullPageCampaign.totalCap)}
+            </div>
+          </Card>
+          <Card className="p-4">
+            <div className="text-xs text-slate-500 dark:text-slate-400">
+              Confirmed Ledger Events
+            </div>
+            <div className="mt-1 font-mono text-lg font-bold text-slate-900 dark:text-white">
+              {campaignConversions.filter((c) => c.status === 'approved').length}
+            </div>
+          </Card>
+        </div>
+
+        {/* Linked Submissions, Conversions & Click Attribution Stream */}
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+          <Card className="p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-900 dark:text-white">
+                Linked User Submissions ({campaignSubmissions.length})
+              </h3>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => setActiveSection('reports-submission')}
+                className="h-7 text-xs"
+              >
+                View Submission Report
+              </Button>
+            </div>
+            {campaignSubmissions.length === 0 ? (
+              <p className="text-xs text-slate-400 py-4">
+                No submissions recorded for this campaign yet. Click &ldquo;Open Submission Form&rdquo; above to test.
+              </p>
+            ) : (
+              <div className="divide-y divide-slate-200 dark:divide-slate-800 text-xs">
+                {campaignSubmissions.slice(0, 5).map((sub) => (
+                  <div key={sub.id} className="py-2.5 flex items-center justify-between gap-2">
+                    <div>
+                      <div className="font-mono font-semibold text-slate-900 dark:text-white">
+                        {sub.id} · Click: {sub.clickId}
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        {sub.leadEmail} · {sub.templateId} · {sub.ipAddress}
+                      </div>
+                    </div>
+                    <StatusIndicator status={sub.status} />
+                  </div>
+                ))}
+              </div>
+            )}
+          </Card>
+
+          <Card className="p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-900 dark:text-white">
+                Linked Conversions & Clicks ({campaignConversions.length} Conv / {campaignClicks.length} Clicks)
+              </h3>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => setActiveSection('reports-conversion')}
+                className="h-7 text-xs"
+              >
+                View Conversion Ledger
+              </Button>
+            </div>
+            {campaignConversions.length === 0 ? (
+              <p className="text-xs text-slate-400 py-4">
+                No conversions recorded for this campaign yet.
+              </p>
+            ) : (
+              <div className="divide-y divide-slate-200 dark:divide-slate-800 text-xs">
+                {campaignConversions.slice(0, 5).map((conv) => (
+                  <div key={conv.id} className="py-2.5 flex items-center justify-between gap-2">
+                    <div>
+                      <div className="font-mono font-semibold text-slate-900 dark:text-white">
+                        {conv.conversionId} · Click: {conv.clickId}
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        Event: {conv.eventType} · Tracking: {conv.trackingStatus} · IP: {conv.ipAddress}
+                      </div>
+                    </div>
+                    <StatusIndicator status={conv.status} />
+                  </div>
+                ))}
+              </div>
+            )}
+          </Card>
+        </div>
+
+        {submissionModalDialog}
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">
@@ -342,7 +1061,7 @@ export function CampaignListView() {
             All Campaigns
           </h1>
           <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-            Manage active offers, Offer IDs, tracking protocols, INR-standardized payouts & margins, and total cap states.
+            Manage active offers, permanent Tracking / User Submission / Referral links, Offer IDs, INR payouts & margins, and total cap states.
           </p>
         </div>
         <Button
@@ -413,115 +1132,70 @@ export function CampaignListView() {
         ]}
       />
 
-      {/* View Campaign Modal */}
+      {/* Simplified Campaign Details Modal — Displays strictly the 3 main links */}
       <Dialog
         open={!!viewingCampaign}
-        onOpenChange={(open) => !open && setViewingCampaign(null)}
+        onOpenChange={(open) => !open && setViewingCampaignId(null)}
       >
-        <DialogContent className="max-w-2xl">
+        <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
           {viewingCampaign && (
             <>
               <DialogHeader>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <DialogTitle>{viewingCampaign.name}</DialogTitle>
-                  <Badge variant="info">{viewingCampaign.offerId || viewingCampaign.id}</Badge>
-                  <Badge variant="neutral">{viewingCampaign.trackingMethod || 'S2S'}</Badge>
+                  <StatusIndicator status={viewingCampaign.status} />
                 </div>
                 <DialogDescription>
-                  {viewingCampaign.id} · {viewingCampaign.brand} · {viewingCampaign.category}
+                  Campaign ID: {viewingCampaign.id} · Offer ID:{' '}
+                  {viewingCampaign.offerId || viewingCampaign.id} · Brand:{' '}
+                  {viewingCampaign.brand} · Method: {viewingCampaign.trackingMethod || 'S2S'}
                 </DialogDescription>
               </DialogHeader>
+
               <div className="space-y-4 text-xs">
-                <div className="grid grid-cols-2 gap-3 rounded-lg border border-slate-200 bg-slate-50/60 p-3.5 sm:grid-cols-4 dark:border-slate-800 dark:bg-[#090D16]">
-                  <div>
-                    <div className="text-[11px] text-slate-400">Status</div>
-                    <div className="mt-1">
-                      <StatusIndicator status={viewingCampaign.status} />
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-[11px] text-slate-400">Total Cap</div>
-                    <div className="mt-1 font-mono font-semibold text-slate-900 dark:text-white tabular-nums">
-                      {viewingCampaign.unlimitedCap
-                        ? 'Unlimited'
-                        : formatCompactNumber(viewingCampaign.totalCap ?? viewingCampaign.dailyCap)}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-[11px] text-slate-400">Conversions</div>
-                    <div className="mt-1 font-mono font-semibold text-slate-900 dark:text-white tabular-nums">
-                      {formatCompactNumber(viewingCampaign.conversions)}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-[11px] text-slate-400">Revenue (INR)</div>
-                    <div className="mt-1 font-mono font-semibold text-slate-900 dark:text-white tabular-nums">
-                      {formatINR(getCampaignRevenueInINR(viewingCampaign, settings.exchangeRates))}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="space-y-1">
-                  <div className="font-semibold text-slate-700 dark:text-slate-300">
-                    Tracking URL ({viewingCampaign.trackingMethod || 'S2S'})
-                  </div>
-                  <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 font-mono text-[11px] text-slate-700 break-all dark:border-slate-800 dark:bg-[#090D16] dark:text-slate-300">
-                    {viewingCampaign.trackingUrl}
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-                  <div>
-                    <div className="text-[11px] text-slate-400">Advertiser Payout (INR)</div>
-                    <div className="font-mono font-semibold text-slate-900 dark:text-white">
-                      {formatINR(
-                        getCampaignAdvertiserPayoutInINR(
-                          viewingCampaign,
-                          settings.exchangeRates
-                        )
-                      )}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-[11px] text-slate-400">User Payout (INR)</div>
-                    <div className="font-mono font-semibold text-blue-600 dark:text-blue-400">
-                      {viewingCampaign.payoutType}{' '}
-                      {formatINR(
-                        getCampaignUnitPayoutInINR(
-                          viewingCampaign,
-                          settings.exchangeRates
-                        )
-                      )}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-[11px] text-slate-400">Payable Event</div>
-                    <div className="font-mono font-semibold text-slate-800 dark:text-slate-200">
-                      {viewingCampaign.payableEventId || 'default_conversion'}
-                    </div>
-                  </div>
-                </div>
+                {/* Strictly the 3 Primary Campaign Links: Main Advertiser URL, User Submission URL, Referral URL */}
+                {renderPermanentLinksPanel(viewingCampaign)}
               </div>
-              <DialogFooter>
-                <Button variant="outline" size="sm" onClick={() => setViewingCampaign(null)}>
+
+              <DialogFooter className="flex-wrap gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setViewingCampaignId(null)}
+                >
                   Close
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    const id = viewingCampaign.id;
+                    setViewingCampaignId(null);
+                    setFullPageCampaignId(id);
+                  }}
+                >
+                  <Users className="h-3.5 w-3.5" />
+                  <span>Full Campaign Attribution View</span>
                 </Button>
                 <Button
                   size="sm"
                   onClick={() => {
                     const camp = viewingCampaign;
-                    setViewingCampaign(null);
+                    setViewingCampaignId(null);
                     setEditingWizardCampaignId(camp.id);
                     setActiveSection('campaign-create');
                   }}
                 >
-                  Edit in Wizard V2
+                  Edit in Wizard
                 </Button>
               </DialogFooter>
             </>
           )}
         </DialogContent>
       </Dialog>
+
+      {/* Live User Submission Modal */}
+      {submissionModalDialog}
 
       {/* Quick Edit Campaign Modal */}
       <Dialog

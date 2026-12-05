@@ -4,12 +4,48 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme inline {
-  --font-sans: var(--font-jakarta), ui-sans-serif, system-ui, sans-serif;
-  --font-mono: var(--font-jetbrains), var(--font-jakarta), ui-monospace, monospace;
+  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), var(--font-geist-sans), ui-monospace, monospace;
 }
 
 @layer base {
+  :root {
+    /* 1. REM & CLAMP() — Fluid Typography & Spacing Scale */
+    --font-size-xs: clamp(0.75rem, 0.72rem + 0.14vw, 0.8125rem);
+    --font-size-sm: clamp(0.875rem, 0.84rem + 0.18vw, 0.9375rem);
+    --font-size-base: clamp(0.9375rem, 0.9rem + 0.22vw, 1.03125rem);
+    --font-size-lg: clamp(1.0625rem, 1rem + 0.32vw, 1.25rem);
+    --font-size-xl: clamp(1.25rem, 1.14rem + 0.5vw, 1.5rem);
+    --font-size-2xl: clamp(1.5rem, 1.32rem + 0.78vw, 2rem);
+    --font-size-hero: clamp(2rem, 1.65rem + 1.8vw, 3.25rem);
+
+    --space-unit: 0.25rem;
+    --space-card: clamp(1.25rem, 1rem + 1.1vw, 2rem);
+    --space-section: clamp(1.5rem, 1.2rem + 1.4vw, 2.5rem);
+    --space-pagination-x: clamp(1.5rem, 1.2rem + 1.25vw, 2.5rem);
+    --space-pagination-y: clamp(1.25rem, 1rem + 0.9vw, 1.85rem);
+
+    /* 4. PX — Strictly for Hairline Borders & Precise Details */
+    --border-hairline: 1px;
+    --border-subpixel: 0.5px;
+  }
+
+  html {
+    font-size: 100%;
+    width: 100%;
+    min-height: 100svh;
+    min-height: 100dvh;
+    overflow-x: clip;
+    scroll-behavior: smooth;
+  }
+
   body {
+    width: 100%;
+    min-height: 100svh;
+    min-height: 100dvh;
+    overflow-x: clip;
+    font-size: var(--font-size-base);
+    line-height: 1.55;
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
@@ -18,4 +54,164 @@
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+/* 2. % & VW/DVH — Fluid Responsive Containers */
+.crosx-fluid-container {
+  width: 100%;
+  max-width: min(96%, 95rem);
+  margin-inline: auto;
+}
+
+/* Expanded Pagination Bar with Ultra-Subtle 0.5px Hairline Separator */
+.crosx-pagination-surface {
+  width: 100%;
+  padding: var(--space-pagination-y) var(--space-pagination-x);
+  border-top: var(--border-subpixel) solid rgba(17, 17, 17, 0.022);
+}
+
+.dark .crosx-pagination-surface {
+  border-top: var(--border-subpixel) solid rgba(255, 255, 255, 0.035);
+}
+
+.crosx-pagination-pill-rail {
+  border: var(--border-subpixel) solid rgba(17, 17, 17, 0.025);
+  box-shadow: 0 2px 10px -2px rgba(32, 14, 6, 0.035);
+}
+
+.dark .crosx-pagination-pill-rail {
+  border: var(--border-subpixel) solid rgba(255, 255, 255, 0.04);
+}
+
+/* Signature CrosX Crimson -> Vermilion -> Warm Peach -> Cream Hero Gradient */
+.crosx-hero-shell {
+  background:
+    radial-gradient(120% 90% at 85% 28%, rgba(255, 132, 56, 0.55) 0%, rgba(220, 38, 9, 0) 62%),
+    radial-gradient(90% 80% at 15% 10%, rgba(74, 4, 4, 0.92) 0%, rgba(136, 12, 10, 0) 65%),
+    linear-gradient(
+      180deg,
+      #480404 0%,
+      #7E0908 16%,
+      #BE190B 34%,
+      #E93B0B 52%,
+      #FA681E 68%,
+      #FCA35D 82%,
+      #F9DFC7 93%,
+      #F5F1EC 100%
+    );
+}
+
+.dark .crosx-hero-shell {
+  background:
+    radial-gradient(110% 85% at 85% 26%, rgba(249, 92, 22, 0.35) 0%, rgba(120, 15, 6, 0) 62%),
+    linear-gradient(
+      180deg,
+      #2B0202 0%,
+      #590606 24%,
+      #991409 48%,
+      #C92F0B 68%,
+      #4A1609 88%,
+      #0D0908 100%
+    );
+}
+
+/* 3D Stacked Translucent Frosted Glass Card */
+.crosx-glass-card {
+  background: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.28) 0%,
+    rgba(255, 176, 124, 0.22) 48%,
+    rgba(234, 68, 18, 0.32) 100%
+  );
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
+  box-shadow:
+    0 26px 55px -14px rgba(84, 12, 4, 0.42),
+    inset 0 1px 1px 0 rgba(255, 255, 255, 0.45);
+}
+
+/* Crisp White Bento Card Surface with Minimized Subpixel Hairline & GPU Smooth Elevation */
+.crosx-bento-card {
+  border-width: var(--border-subpixel);
+  transform: translate3d(0, 0, 0);
+  backface-visibility: hidden;
+  will-change: transform, box-shadow;
+  transition:
+    transform 0.22s cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 0.22s cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 0.22s ease;
+  box-shadow:
+    0 12px 34px -12px rgba(32, 14, 6, 0.06),
+    0 2px 6px -1px rgba(32, 14, 6, 0.025);
+}
+
+.crosx-bento-card:hover {
+  transform: translate3d(0, -1.5px, 0);
+  box-shadow:
+    0 18px 42px -12px rgba(32, 14, 6, 0.095),
+    0 4px 10px -2px rgba(32, 14, 6, 0.04);
+}
+
+/* Luxury Warm Bento Skeleton Shimmer */
+@keyframes crosx-shimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+.crosx-skeleton {
+  position: relative;
+  overflow: hidden;
+  background-color: #EFEAE2;
+}
+
+.dark .crosx-skeleton {
+  background-color: #241C19;
+}
+
+.crosx-skeleton::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background-image: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0) 0%,
+    rgba(255, 248, 242, 0.72) 50%,
+    rgba(255, 255, 255, 0) 100%
+  );
+  animation: crosx-shimmer 1.65s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.dark .crosx-skeleton::after {
+  background-image: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0) 0%,
+    rgba(251, 122, 36, 0.12) 50%,
+    rgba(255, 255, 255, 0) 100%
+  );
+}
+
+/* Frosted Glass Skeleton on Crimson Hero */
+.crosx-glass-skeleton {
+  position: relative;
+  overflow: hidden;
+  background-color: rgba(255, 255, 255, 0.16);
+}
+
+.crosx-glass-skeleton::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background-image: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0) 0%,
+    rgba(255, 255, 255, 0.26) 50%,
+    rgba(255, 255, 255, 0) 100%
+  );
+  animation: crosx-shimmer 1.65s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }

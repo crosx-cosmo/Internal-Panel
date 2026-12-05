@@ -10,7 +10,7 @@ const Input = React.forwardRef<HTMLInputElement, InputProps>(
       <input
         type={type}
         className={cn(
-          'flex h-9 w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm text-slate-900 transition-colors placeholder:text-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/60 focus-visible:border-blue-500 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-800 dark:bg-[#090D16] dark:text-slate-100 dark:placeholder:text-slate-500',
+          'flex h-11 w-full rounded-2xl border border-black/[0.055] bg-[#FAF8F5] px-4 py-2.5 text-sm sm:text-[15px] font-medium text-[#111111] transition-all placeholder:text-[#71717A] placeholder:font-normal focus-visible:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E03609]/25 focus-visible:border-[#E03609] disabled:cursor-not-allowed disabled:opacity-50 dark:border-white/[0.07] dark:bg-[#140F0D] dark:text-neutral-100 dark:placeholder:text-neutral-400',
           className
         )}
         ref={ref}
@@ -28,7 +28,7 @@ const Label = React.forwardRef<
   <LabelPrimitive.Root
     ref={ref}
     className={cn(
-      'text-xs font-semibold text-slate-700 dark:text-slate-300 leading-none peer-disabled:cursor-not-allowed peer-disabled:opacity-70',
+      'text-sm font-semibold text-[#18181B] dark:text-neutral-200 leading-snug peer-disabled:cursor-not-allowed peer-disabled:opacity-70',
       className
     )}
     {...props}
@@ -43,7 +43,7 @@ const Textarea = React.forwardRef<
   return (
     <textarea
       className={cn(
-        'flex min-h-[80px] w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 transition-colors placeholder:text-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/60 focus-visible:border-blue-500 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-800 dark:bg-[#090D16] dark:text-slate-100 dark:placeholder:text-slate-500',
+        'flex min-h-[96px] w-full rounded-2xl border border-black/[0.055] bg-[#FAF8F5] px-4 py-3 text-sm sm:text-[15px] font-medium text-[#111111] transition-all placeholder:text-[#71717A] placeholder:font-normal focus-visible:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E03609]/25 focus-visible:border-[#E03609] disabled:cursor-not-allowed disabled:opacity-50 dark:border-white/[0.07] dark:bg-[#140F0D] dark:text-neutral-100 dark:placeholder:text-neutral-400',
         className
       )}
       ref={ref}

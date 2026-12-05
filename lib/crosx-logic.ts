@@ -263,21 +263,21 @@ export const MACRO_TOKEN_LIBRARY: MacroTokenDefinition[] = [
 export function buildExampleTrackingUrl(
   method: TrackingMethod,
   offerId: string,
-  baseDomain: string = 'https://trk.crosx.internal'
+  baseDomain: string = 'https://admin.as.crosx.in'
 ): string {
   const cleanOffer = (offerId || 'OFR-9001').trim();
   const cleanBase = baseDomain.replace(/\/+$/, '');
   switch (method) {
     case 'S2S':
-      return `${cleanBase}/v2/s2s/click?offer_id=${encodeURIComponent(cleanOffer)}&c={c}&x={x}&x1={x1}&event={event}`;
+      return `${cleanBase}/api/tracking/engine?action=click&protocol=S2S&offer_id=${encodeURIComponent(cleanOffer)}&c={c}&x={x}&x1={x1}&event={event}`;
     case 'GET':
-      return `${cleanBase}/v2/redirect?offer_id=${encodeURIComponent(cleanOffer)}&c={c}&x={x}&timestamp={timestamp}`;
+      return `${cleanBase}/api/tracking/engine?action=click&protocol=GET&offer_id=${encodeURIComponent(cleanOffer)}&c={c}&x={x}&timestamp={timestamp}`;
     case 'Browser Pixel':
-      return `${cleanBase}/v2/pixel.gif?offer_id=${encodeURIComponent(cleanOffer)}&c={c}&event={event}&timestamp={timestamp}`;
+      return `${cleanBase}/api/tracking/engine?action=pixel&offer_id=${encodeURIComponent(cleanOffer)}&c={c}&event={event}&timestamp={timestamp}`;
     case 'CRM':
-      return `${cleanBase}/v2/crm/webhook?offer_id=${encodeURIComponent(cleanOffer)}&c={c}&x={x}&event={event}&payout={payout}`;
+      return `${cleanBase}/api/tracking/engine?action=postback&protocol=CRM&offer_id=${encodeURIComponent(cleanOffer)}&c={c}&x={x}&event={event}&payout={payout}`;
     case 'Offer Code':
-      return `${cleanBase}/v2/redeem?offer_id=${encodeURIComponent(cleanOffer)}&code={x}&c={c}&event={event}`;
+      return `${cleanBase}/api/tracking/engine?action=postback&protocol=Offer+Code&offer_id=${encodeURIComponent(cleanOffer)}&code={x}&c={c}&event={event}`;
   }
 }
 
@@ -501,11 +501,16 @@ export function getCampaignReferralPayoutInINR(
 export interface DashboardKPIs {
   totalCampaigns: number;
   activeCampaigns: number;
-  /** Standardized total revenue in INR */
+  /** Standardized total recognized advertiser revenue in INR */
   totalRevenue: number;
-  /** Standardized total partner payout in INR */
+  /** Standardized total partner payout / settled payment in INR */
   totalPayout: number;
+  /** Standardized total settled payment in INR (alias for primary KPI card) */
+  totalPayment: number;
+  /** Total unique stored user submissions */
+  totalSubmissions: number;
   totalClicks: number;
+  /** Total confirmed conversions */
   totalConversions: number;
   conversionRate: number;
   netMargin: number;
@@ -513,12 +518,44 @@ export interface DashboardKPIs {
   epc: number;
 }
 
+export function isCampaignScheduleActive(
+  campaign: Pick<CampaignRecord, 'status' | 'startDate' | 'endDate'>,
+  referenceDate?: Date
+): boolean {
+  if (campaign.status !== 'active') return false;
+  if (!referenceDate) return true;
+  const refMs = referenceDate.getTime();
+  if (campaign.startDate) {
+    const startMs = Date.parse(`${campaign.startDate}T00:00:00Z`);
+    if (Number.isFinite(startMs) && refMs < startMs) return false;
+  }
+  if (campaign.endDate) {
+    const endMs = Date.parse(`${campaign.endDate}T23:59:59Z`);
+    if (Number.isFinite(endMs) && refMs > endMs) return false;
+  }
+  return true;
+}
+
 export function calculateDashboardKPIs(
   campaigns: CampaignRecord[],
-  rates: Record<string, number | undefined> = DEFAULT_EXCHANGE_RATES_TO_INR
+  rates: Record<string, number | undefined> = DEFAULT_EXCHANGE_RATES_TO_INR,
+  options?: {
+    submissions?: { id: string; campaignId?: string }[];
+    conversions?: {
+      id?: string;
+      conversionId?: string;
+      status: string;
+      payout?: number;
+      sourceCurrency?: string;
+      exchangeRateToInr?: number;
+    }[];
+    referenceDate?: Date;
+  }
 ): DashboardKPIs {
   const totalCampaigns = campaigns.length;
-  const activeCampaigns = campaigns.filter((c) => c.status === 'active').length;
+  const activeCampaigns = campaigns.filter((c) =>
+    isCampaignScheduleActive(c, options?.referenceDate)
+  ).length;
 
   let totalRevenueInr = 0;
   let totalClicks = 0;
@@ -531,6 +568,11 @@ export function calculateDashboardKPIs(
     totalClicks += c.clicks;
     totalConversions += c.conversions;
   }
+
+  // Deduplicate submissions by submission ID
+  const uniqueSubmissionCount = options?.submissions
+    ? new Set(options.submissions.map((s) => s.id)).size
+    : 0;
 
   const conversionRate =
     totalClicks > 0 ? roundPaise((totalConversions / totalClicks) * 100) : 0;
@@ -545,6 +587,8 @@ export function calculateDashboardKPIs(
     activeCampaigns,
     totalRevenue: totalRevenueInr,
     totalPayout: totalPayoutInr,
+    totalPayment: totalPayoutInr,
+    totalSubmissions: uniqueSubmissionCount,
     totalClicks,
     totalConversions,
     conversionRate,
@@ -573,7 +617,7 @@ export function isValidIPv4OrCIDR(ip: string): boolean {
   return cidrRegex.test(trimmed);
 }
 
-export function filterRecordsByQueryAndFacets<T extends Record<string, unknown>>(
+export function filterRecordsByQueryAndFacets<T extends object>(
   records: T[],
   options: {
     searchQuery?: string;
@@ -915,4 +959,2692 @@ export function validateTemplatePreviewSubmission(
     normalizedValues,
   };
 }
+
+export interface CampaignPermanentLinks {
+  trackingUrl: {
+    label: string;
+    shortLabel: string;
+    url: string;
+    appRoute: string;
+    description: string;
+    statusLabel: string;
+    configured: boolean;
+    errorMessage: string | null;
+    method: TrackingMethod;
+    campaignId: string;
+    offerId: string;
+    requiredParams: string[];
+  };
+  userSubmissionUrl: {
+    label: string;
+    shortLabel: string;
+    url: string;
+    appRoute: string;
+    description: string;
+    statusLabel: string;
+    configured: boolean;
+    errorMessage: string | null;
+    templateId: string;
+    templateName: string | null;
+    campaignId: string;
+    offerId: string;
+    requiredParams: string[];
+  };
+  referralLink: {
+    label: string;
+    shortLabel: string;
+    url: string;
+    appRoute: string;
+    description: string;
+    statusLabel: string;
+    configured: boolean;
+    errorMessage: string | null;
+    referralEnabled: boolean;
+    referralPayoutInr: number;
+    referrerIdentityRequired: boolean;
+    campaignId: string;
+    offerId: string;
+    requiredParams: string[];
+  };
+}
+
+/**
+ * Resolves the effective referral payout in INR for a campaign, respecting
+ * campaign-specific custom payout override rules when enabled.
+ */
+export function getCampaignEffectiveReferralPayoutInINR(
+  campaign: CampaignRecord,
+  rates: Record<string, number | undefined> = DEFAULT_EXCHANGE_RATES_TO_INR,
+  eventIdentifier?: string
+): {
+  amountInr: number;
+  isCustomOverride: boolean;
+  eventIdentifier: string;
+} {
+  const targetEvent =
+    eventIdentifier ||
+    campaign.advancedOptions?.referralLinkedEventId ||
+    campaign.payableEventId ||
+    campaign.conversionEvents[0]?.identifier ||
+    'conversion';
+
+  if (
+    campaign.advancedOptions?.customPayoutEnabled &&
+    Array.isArray(campaign.advancedOptions.customPayoutOverrides) &&
+    campaign.advancedOptions.customPayoutOverrides.length > 0
+  ) {
+    const matchedOverride =
+      campaign.advancedOptions.customPayoutOverrides.find(
+        (rule) =>
+          rule.eventIdentifier.toLowerCase() === targetEvent.toLowerCase()
+      ) || campaign.advancedOptions.customPayoutOverrides[0];
+
+    if (matchedOverride && matchedOverride.referralPayoutInr > 0) {
+      return {
+        amountInr: roundPaise(matchedOverride.referralPayoutInr),
+        isCustomOverride: true,
+        eventIdentifier: matchedOverride.eventIdentifier,
+      };
+    }
+  }
+
+  return {
+    amountInr: getCampaignReferralPayoutInINR(campaign, rates),
+    isCustomOverride: false,
+    eventIdentifier: targetEvent,
+  };
+}
+
+/**
+ * Generates the three primary campaign links (Main Advertiser URL, User Submission URL, Referral URL)
+ * for All Campaigns and Campaign Details views.
+ */
+export function buildCampaignPermanentLinks(
+  campaign: CampaignRecord,
+  options?: {
+    templateName?: string | null;
+    templateExists?: boolean;
+    referrerId?: string;
+    rates?: Record<string, number | undefined>;
+    origin?: string;
+  }
+): CampaignPermanentLinks {
+  const offerId = (campaign.offerId || campaign.id).trim();
+  const method = campaign.trackingMethod || 'S2S';
+  const rates = options?.rates ?? DEFAULT_EXCHANGE_RATES_TO_INR;
+  const baseOrigin = (options?.origin || 'https://admin.as.crosx.in').replace(
+    /\/+$/,
+    ''
+  );
+
+  // 1. Main Advertiser URL (Primary campaign tracking / redirect URL)
+  const rawTrackingUrl =
+    campaign.trackingUrl && campaign.trackingUrl.trim().length > 0
+      ? campaign.trackingUrl.trim()
+      : buildExampleTrackingUrl(method, offerId);
+
+  const trackingConfigured =
+    campaign.status !== 'draft' &&
+    Boolean(campaign.clickTrackingEnabled) &&
+    rawTrackingUrl.startsWith('http');
+
+  const trackingErrorMessage = !trackingConfigured
+    ? campaign.status === 'draft'
+      ? 'Campaign is currently in Draft status. Publish or activate the campaign in Wizard Step 06 to enable live advertiser click redirects.'
+      : !campaign.clickTrackingEnabled
+        ? 'Click tracking is disabled for this campaign. Enable Click Tracking in Wizard Step 02.'
+        : 'Valid HTTPS advertiser tracking URL is not configured.'
+    : null;
+
+  const trackingRequiredParams =
+    method === 'Offer Code'
+      ? ['offer_id', 'code={x}', 'c={c}', 'event={event}']
+      : method === 'Browser Pixel'
+        ? ['offer_id', 'c={c}', 'event={event}', 'timestamp={timestamp}']
+        : ['offer_id', 'c={c}', 'x={x}', 'event={event}'];
+
+  // 2. User Submission URL (Opens Universal Campaign Tracker)
+  const templateExists =
+    options?.templateExists ?? Boolean(campaign.templateId && campaign.templateId.trim().length > 0);
+  const templateName = options?.templateName ?? null;
+  const campaignTrackerAppRoute = `/track/campaign?offer_id=${encodeURIComponent(offerId)}&campaign_id=${encodeURIComponent(campaign.id)}&c={c}&x={x}`;
+  const submissionUrl = templateExists
+    ? `${baseOrigin}/track/campaign?offer_id=${encodeURIComponent(offerId)}&campaign_id=${encodeURIComponent(campaign.id)}&tpl=${encodeURIComponent(campaign.templateId)}&c={c}&x={x}`
+    : 'Unavailable — No valid Template ID bound to this campaign';
+
+  const submissionErrorMessage = !templateExists
+    ? `Campaign ${campaign.id} (${offerId}) does not have a valid bound Template ID. Bind an active lead intake template in Wizard Step 03.`
+    : null;
+
+  // 3. Referral URL (Opens Universal Referral Tracker)
+  const effectiveRef = getCampaignEffectiveReferralPayoutInINR(campaign, rates);
+  const refPayoutInr = effectiveRef.amountInr;
+  const referralEnabled =
+    Boolean(campaign.advancedOptions?.referralFeaturesEnabled) || refPayoutInr > 0;
+  const refEvent = effectiveRef.eventIdentifier;
+  const cleanReferrer = options?.referrerId?.trim() || '{referrer_id}';
+  const referralTrackerAppRoute = `/track/referral?offer_id=${encodeURIComponent(offerId)}&campaign_id=${encodeURIComponent(campaign.id)}&ref_id=${encodeURIComponent(cleanReferrer)}&c={c}&x={x}`;
+  const referralUrl = `${baseOrigin}/track/referral?offer_id=${encodeURIComponent(offerId)}&campaign_id=${encodeURIComponent(campaign.id)}&ref_id=${encodeURIComponent(cleanReferrer)}&c={c}&x={x}&event=${encodeURIComponent(refEvent)}`;
+
+  const referralErrorMessage = !referralEnabled
+    ? `Referral tracking and payouts are not configured for ${campaign.id} (${offerId}). Enable Referral Features or configure a Referral Payout (> ₹0) in Wizard Step 04/05.`
+    : null;
+
+  return {
+    trackingUrl: {
+      label: '1. Main Advertiser URL',
+      shortLabel: 'Main Advertiser URL',
+      url: rawTrackingUrl,
+      appRoute: rawTrackingUrl,
+      description: `Primary ${method} advertiser tracking & attribution URL for ${campaign.id} (${offerId}). Preserves Click ID ({c}), Sub ID ({x}), and tracking token attribution.`,
+      statusLabel: trackingConfigured
+        ? `Configured · ${method} Active`
+        : campaign.status === 'draft'
+          ? 'Not Configured · Draft Campaign'
+          : 'Click Tracking Paused',
+      configured: trackingConfigured,
+      errorMessage: trackingErrorMessage,
+      method,
+      campaignId: campaign.id,
+      offerId,
+      requiredParams: trackingRequiredParams,
+    },
+    userSubmissionUrl: {
+      label: '2. User Submission URL',
+      shortLabel: 'User Submission URL',
+      url: submissionUrl,
+      appRoute: campaignTrackerAppRoute,
+      description: templateExists
+        ? `Opens the Universal Campaign Tracker for ${campaign.name} (${offerId}) bound to Template ${campaign.templateId}${templateName ? ` (${templateName})` : ''}. Zero secrets or raw UPI IDs in URL.`
+        : 'Universal Campaign Tracker requires a valid Template ID bound to this campaign.',
+      statusLabel: templateExists
+        ? `Configured · ${campaign.templateId}`
+        : 'Not Configured · Missing Template',
+      configured: templateExists,
+      errorMessage: submissionErrorMessage,
+      templateId: campaign.templateId,
+      templateName,
+      campaignId: campaign.id,
+      offerId,
+      requiredParams: ['offer_id', 'campaign_id', 'tpl', 'c={c}', 'x={x}'],
+    },
+    referralLink: {
+      label: '3. Referral URL',
+      shortLabel: 'Referral URL',
+      url: referralUrl,
+      appRoute: referralTrackerAppRoute,
+      description: referralEnabled
+        ? `Opens the Universal Referral Tracker (${campaign.advancedOptions?.referralAttributionModel === 'last_referrer' ? 'Last Referrer' : 'First Referrer'} · Configured Reward ${formatINR(refPayoutInr)}${effectiveRef.isCustomOverride ? ' [Custom Override]' : ''} on ${refEvent}).`
+        : 'Referral attribution is not enabled for this campaign.',
+      statusLabel: referralEnabled
+        ? `Configured · ${formatINR(refPayoutInr)} Reward`
+        : 'Not Configured · Referral Disabled',
+      configured: referralEnabled,
+      errorMessage: referralErrorMessage,
+      referralEnabled,
+      referralPayoutInr: refPayoutInr,
+      referrerIdentityRequired: true,
+      campaignId: campaign.id,
+      offerId,
+      requiredParams: ['offer_id', 'campaign_id', 'ref_id={referrer_id}', 'c={c}', 'x={x}', `event=${refEvent}`],
+    },
+  };
+}
+
+/**
+ * Masks an email address for table display while preserving domain visibility.
+ */
+export function maskEmailAddress(email: string, mask: boolean = true): string {
+  if (!email || !email.includes('@')) return email || '—';
+  if (!mask) return email;
+  const [local, domain] = email.split('@');
+  if (local.length <= 2) return `${local[0] ?? '*'}***@${domain}`;
+  return `${local.slice(0, 3)}***@${domain}`;
+}
+
+/**
+ * Masks the last octet of an IPv4 address when privacy masking is enabled.
+ */
+export function maskIpAddress(ip: string | undefined | null, mask: boolean = false): string {
+  if (!ip || ip.trim().length === 0 || ip === '—') return '—';
+  const clean = ip.trim();
+  if (!mask) return clean;
+  const parts = clean.split('.');
+  if (parts.length === 4) {
+    return `${parts[0]}.${parts[1]}.${parts[2]}.xxx`;
+  }
+  return clean;
+}
+
+export type ConversionTrackingStatus =
+  | 'Delivered'
+  | 'Dispatched'
+  | 'Queued'
+  | 'Failed'
+  | 'Retrying'
+  | 'Not Configured';
+
+export interface PostbackMethodAdapterConfig {
+  method: TrackingMethod;
+  enabled: boolean;
+  endpointPath: string;
+  httpVerb: 'GET' | 'POST';
+  authScheme: 'HMAC-SHA256' | 'Bearer Token' | 'Signed Query' | 'Origin CORS + Consent' | 'Promo Code Verification';
+  description: string;
+}
+
+export interface UnifiedPostbackRequest {
+  method: TrackingMethod;
+  mode: 'simulation' | 'production';
+  clickId: string;
+  offerId: string;
+  campaignId?: string;
+  subId?: string;
+  event: string;
+  status?: 'approved' | 'verified' | 'rejected' | 'pending';
+  payout?: number;
+  currency?: SupportedCurrency;
+  txId?: string;
+  ip?: string;
+  offerCode?: string;
+  authTokenVerified?: boolean;
+}
+
+export interface UnifiedPostbackNormalizedEvent {
+  canonicalEndpoint: string;
+  adapterMethod: TrackingMethod;
+  mode: 'simulation' | 'production';
+  idempotencyKey: string;
+  campaignId: string;
+  offerId: string;
+  clickId: string;
+  subId: string;
+  event: string;
+  conversionStatus: 'approved' | 'pending' | 'chargeback';
+  contractualPayoutInr: number;
+  clientSuppliedPayoutIgnored: boolean;
+  resolvedClickIp: string;
+  timestampUtc: string;
+  txId: string;
+}
+
+export interface UnifiedPostbackEvaluationResult {
+  ok: boolean;
+  statusCode: number;
+  mode: 'simulation' | 'production';
+  trackingStatus: ConversionTrackingStatus;
+  idempotencyKey: string;
+  duplicateBlocked: boolean;
+  capExceededBlocked: boolean;
+  payoutIssuedInr: number;
+  resolvedClickIp: string;
+  validationErrors: string[];
+  normalizedEvent: UnifiedPostbackNormalizedEvent;
+}
+
+/**
+ * Shared Unified Postback & Multi-Method Event Processing Pipeline.
+ * Normalizes S2S, GET, Browser Pixel, CRM, and Offer Code events into one canonical contract,
+ * enforces idempotency and campaign caps, resolves trusted Click IP, and never issues payouts in simulation mode.
+ */
+export function evaluateUnifiedPostbackEvent(
+  req: UnifiedPostbackRequest,
+  context: {
+    canonicalEndpointUrl: string;
+    globalEnabled: boolean;
+    enabledMethods?: Record<TrackingMethod, boolean>;
+    campaigns: CampaignRecord[];
+    existingClicks: { clickId: string; campaignId: string; ipAddress: string; subId?: string }[];
+    existingConversions: { conversionId: string; clickId: string; eventType: string; campaignId: string }[];
+    rates?: Record<string, number | undefined>;
+  }
+): UnifiedPostbackEvaluationResult {
+  const validationErrors: string[] = [];
+  const rates = context.rates ?? DEFAULT_EXCHANGE_RATES_TO_INR;
+  const cleanOfferId = (req.offerId || '').trim();
+  const cleanClickId = (req.clickId || '').trim();
+  const cleanEvent = (req.event || '').trim();
+  const cleanTxId = (req.txId || '').trim() || `tx_${cleanClickId || 'anon'}_${cleanEvent || 'evt'}`;
+
+  // 1. Check Global Postback & Method Adapter enablement
+  if (!context.globalEnabled) {
+    validationErrors.push('Global Postback master switch is currently disabled.');
+  }
+  if (context.enabledMethods && context.enabledMethods[req.method] === false) {
+    validationErrors.push(`Tracking method adapter "${req.method}" is disabled in Global Postback configuration.`);
+  }
+
+  // 2. Resolve Campaign by Offer ID or Campaign ID
+  const campaign = context.campaigns.find(
+    (c) =>
+      c.offerId.toLowerCase() === cleanOfferId.toLowerCase() ||
+      c.id.toLowerCase() === (req.campaignId || cleanOfferId).toLowerCase()
+  );
+
+  if (!campaign) {
+    validationErrors.push(`Unknown or unauthorized Offer ID "${cleanOfferId || 'EMPTY'}".`);
+  }
+
+  // 3. Resolve Click ID & trusted Click Attribution Context
+  const matchedClick = context.existingClicks.find(
+    (clk) => clk.clickId.toLowerCase() === cleanClickId.toLowerCase()
+  );
+
+  if (req.method !== 'Offer Code' && !cleanClickId) {
+    validationErrors.push(`Click ID ("click_id" / "c") is required for ${req.method} attribution.`);
+  }
+
+  if (req.method === 'Offer Code' && !cleanOfferId) {
+    validationErrors.push('Offer Code adapter requires a valid Offer ID or promo code.');
+  }
+
+  // Never trust arbitrary client IP when a verified Click record IP exists
+  const resolvedClickIp = matchedClick?.ipAddress || '—';
+  const resolvedSubId = req.subId?.trim() || matchedClick?.subId || 'direct_s2s';
+
+  // 4. Validate Conversion Event
+  if (!cleanEvent) {
+    validationErrors.push('Conversion event identifier ("event") is required.');
+  } else if (campaign && campaign.conversionEvents.length > 0) {
+    const validEvent = campaign.conversionEvents.some(
+      (e) =>
+        e.identifier.toLowerCase() === cleanEvent.toLowerCase() ||
+        e.name.toLowerCase().replace(/\s+/g, '_') === cleanEvent.toLowerCase()
+    );
+    const matchesStandard = [
+      'approved',
+      'verified',
+      'rejected',
+      'kyc_approved',
+      'first_deposit',
+      'trial_activated',
+      'purchase',
+      'lead_qualified',
+    ].includes(cleanEvent.toLowerCase());
+    if (!validEvent && !matchesStandard) {
+      validationErrors.push(
+        `Event "${cleanEvent}" is not registered on campaign ${campaign.id} (${campaign.offerId}).`
+      );
+    }
+  }
+
+  // 5. Idempotency check (prevent duplicate conversion & payout processing)
+  const idempotencyKey = `${campaign?.id || cleanOfferId}:${cleanClickId || 'noclick'}:${cleanEvent.toLowerCase()}:${cleanTxId}`;
+  const duplicateConversion = context.existingConversions.some(
+    (conv) =>
+      conv.conversionId.toLowerCase() === cleanTxId.toLowerCase() ||
+      (cleanClickId.length > 0 &&
+        conv.clickId.toLowerCase() === cleanClickId.toLowerCase() &&
+        conv.eventType.toLowerCase() === cleanEvent.toLowerCase())
+  );
+
+  if (duplicateConversion) {
+    validationErrors.push(
+      `Idempotency guard blocked duplicate conversion for Click ID "${cleanClickId}" and event "${cleanEvent}" (tx_id: ${cleanTxId}).`
+    );
+  }
+
+  // 6. Enforce Campaign Caps
+  const capExceeded = Boolean(
+    campaign &&
+      !campaign.unlimitedCap &&
+      (campaign.totalCap ?? campaign.dailyCap) > 0 &&
+      campaign.conversions >= (campaign.totalCap ?? campaign.dailyCap)
+  );
+  if (capExceeded && campaign) {
+    validationErrors.push(
+      `Campaign ${campaign.id} (${campaign.offerId}) has reached its conversion cap (${campaign.totalCap ?? campaign.dailyCap}).`
+    );
+  }
+
+  // 7. Contractual Payout Calculation in INR (do not trust arbitrary untrusted payout override in production)
+  const contractualPayoutInr = campaign
+    ? getCampaignUnitPayoutInINR(campaign, rates)
+    : roundPaise(Number(req.payout) || 0);
+
+  const clientSuppliedPayoutIgnored =
+    req.mode === 'production' &&
+    campaign !== undefined &&
+    req.payout !== undefined &&
+    Math.abs(Number(req.payout) - contractualPayoutInr) > 0.01;
+
+  const conversionStatus: 'approved' | 'pending' | 'chargeback' =
+    req.status === 'rejected'
+      ? 'chargeback'
+      : req.status === 'pending'
+      ? 'pending'
+      : 'approved';
+
+  const ok = validationErrors.length === 0;
+  const statusCode = !ok
+    ? duplicateConversion
+      ? 409
+      : !campaign
+      ? 404
+      : capExceeded
+      ? 422
+      : 400
+    : 200;
+
+  const trackingStatus: ConversionTrackingStatus = !context.globalEnabled
+    ? 'Not Configured'
+    : !ok
+    ? 'Failed'
+    : req.mode === 'simulation'
+    ? 'Dispatched'
+    : 'Delivered';
+
+  // Simulation mode NEVER issues real payouts
+  const payoutIssuedInr =
+    ok && req.mode === 'production' && conversionStatus === 'approved'
+      ? contractualPayoutInr
+      : 0;
+
+  return {
+    ok,
+    statusCode,
+    mode: req.mode,
+    trackingStatus,
+    idempotencyKey,
+    duplicateBlocked: duplicateConversion,
+    capExceededBlocked: capExceeded,
+    payoutIssuedInr,
+    resolvedClickIp,
+    validationErrors,
+    normalizedEvent: {
+      canonicalEndpoint: context.canonicalEndpointUrl,
+      adapterMethod: req.method,
+      mode: req.mode,
+      idempotencyKey,
+      campaignId: campaign?.id || req.campaignId || 'UNRESOLVED',
+      offerId: campaign?.offerId || cleanOfferId || 'UNRESOLVED',
+      clickId: cleanClickId || '—',
+      subId: resolvedSubId,
+      event: cleanEvent || 'unknown',
+      conversionStatus,
+      contractualPayoutInr,
+      clientSuppliedPayoutIgnored,
+      resolvedClickIp,
+      timestampUtc: new Date().toISOString(),
+      txId: cleanTxId,
+    },
+  };
+}
+
+/**
+ * 15-day confirmation window for a user submission to receive a verified client conversion event.
+ */
+export const SUBMISSION_CONFIRMATION_WINDOW_DAYS = 15;
+
+export type SubmissionLifecycleState =
+  | 'unconfirmed'
+  | 'confirmed_conversion'
+  | 'expired'
+  | 'late_confirmation_review';
+
+export interface SubmissionLifecycleEvaluation {
+  lifecycleState: SubmissionLifecycleState;
+  label: string;
+  submittedAt: string;
+  expiresAt: string;
+  daysElapsed: number;
+  daysRemaining: number;
+  isConfirmedConversion: boolean;
+  isExpired: boolean;
+  isLateConfirmation: boolean;
+  matchedConversionId: string | null;
+}
+
+/**
+ * Deterministic timestamp-based evaluation of the 15-day submission-to-conversion lifecycle.
+ * - A submission starts as 'unconfirmed' and never counts as a conversion until a valid client conversion event arrives.
+ * - If a valid conversion confirmation arrives within 15 days of submission, it transitions to 'confirmed_conversion'
+ *   and is never overwritten by subsequent expiration checks.
+ * - If 15 days pass without a valid conversion confirmation, it transitions deterministically to 'expired'.
+ * - If a conversion confirmation arrives after the 15-day window, it is flagged as 'late_confirmation_review'
+ *   for explicit operator audit rather than silently auto-settling or discarding.
+ */
+export function evaluateSubmissionLifecycle(
+  submission: {
+    id: string;
+    clickId: string;
+    campaignId: string;
+    timestamp: string;
+    confirmedConversionId?: string | null;
+    confirmedAt?: string | null;
+  },
+  confirmedConversions: {
+    conversionId: string;
+    clickId: string;
+    campaignId: string;
+    status: string;
+    timestamp: string;
+  }[] = [],
+  referenceDate: Date | string = new Date('2026-10-18T12:00:00Z')
+): SubmissionLifecycleEvaluation {
+  const refDateObj =
+    typeof referenceDate === 'string' ? new Date(referenceDate) : referenceDate;
+  const refMs = refDateObj.getTime();
+  const submittedMs = Date.parse(submission.timestamp);
+  const safeSubmittedMs = Number.isFinite(submittedMs)
+    ? submittedMs
+    : refMs;
+  const windowMs = SUBMISSION_CONFIRMATION_WINDOW_DAYS * 24 * 60 * 60 * 1000;
+  const expiresAtMs = safeSubmittedMs + windowMs;
+  const expiresAt = new Date(expiresAtMs).toISOString();
+  const daysElapsed = Math.max(
+    0,
+    roundPaise((refMs - safeSubmittedMs) / (24 * 60 * 60 * 1000))
+  );
+  const daysRemaining = Math.max(
+    0,
+    roundPaise((expiresAtMs - refMs) / (24 * 60 * 60 * 1000))
+  );
+
+  const cleanClickId = (submission.clickId || '').trim();
+  const hasValidClickId = cleanClickId.length > 0 && cleanClickId !== '—';
+
+  const matchedConv = confirmedConversions.find((conv) => {
+    if ((conv.status || '').toLowerCase() !== 'approved') return false;
+    if (
+      submission.confirmedConversionId &&
+      conv.conversionId === submission.confirmedConversionId
+    ) {
+      return true;
+    }
+    if (
+      hasValidClickId &&
+      conv.clickId.toLowerCase() === cleanClickId.toLowerCase() &&
+      (!submission.campaignId || !conv.campaignId || conv.campaignId === submission.campaignId)
+    ) {
+      return true;
+    }
+    return false;
+  });
+
+  if (matchedConv) {
+    const convMs = Date.parse(submission.confirmedAt || matchedConv.timestamp);
+    const isLate = Number.isFinite(convMs) && convMs > expiresAtMs;
+    if (isLate) {
+      return {
+        lifecycleState: 'late_confirmation_review',
+        label: 'Late Confirmation (>15d Audit)',
+        submittedAt: submission.timestamp,
+        expiresAt,
+        daysElapsed,
+        daysRemaining: 0,
+        isConfirmedConversion: false,
+        isExpired: true,
+        isLateConfirmation: true,
+        matchedConversionId: matchedConv.conversionId,
+      };
+    }
+
+    return {
+      lifecycleState: 'confirmed_conversion',
+      label: 'Confirmed Conversion',
+      submittedAt: submission.timestamp,
+      expiresAt,
+      daysElapsed,
+      daysRemaining,
+      isConfirmedConversion: true,
+      isExpired: false,
+      isLateConfirmation: false,
+      matchedConversionId: matchedConv.conversionId,
+    };
+  }
+
+  if (refMs > expiresAtMs) {
+    return {
+      lifecycleState: 'expired',
+      label: 'Expired (15d Unconfirmed)',
+      submittedAt: submission.timestamp,
+      expiresAt,
+      daysElapsed,
+      daysRemaining: 0,
+      isConfirmedConversion: false,
+      isExpired: true,
+      isLateConfirmation: false,
+      matchedConversionId: null,
+    };
+  }
+
+  return {
+    lifecycleState: 'unconfirmed',
+    label: `Awaiting Confirmation (${Math.ceil(daysRemaining)}d left)`,
+    submittedAt: submission.timestamp,
+    expiresAt,
+    daysElapsed,
+    daysRemaining,
+    isConfirmedConversion: false,
+    isExpired: false,
+    isLateConfirmation: false,
+    matchedConversionId: null,
+  };
+}
+
+/**
+ * Filters conversion records for the primary Conversion Attribution Ledger so that
+ * only valid, confirmed conversions (and legitimate subsequent reversals of confirmed conversions)
+ * are displayed. Excludes unconfirmed 'pending' or 'Failed' tracking attempts.
+ */
+export function filterConfirmedConversionLedger<
+  T extends { status: string; trackingStatus?: string }
+>(conversions: T[]): T[] {
+  return conversions.filter((conv) => {
+    const statusLower = (conv.status || '').toLowerCase();
+    const trackingLower = (conv.trackingStatus || '').toLowerCase();
+    if (statusLower === 'pending' || statusLower === 'failed') return false;
+    if (trackingLower === 'failed') return false;
+    return statusLower === 'approved' || statusLower === 'chargeback';
+  });
+}
+
+// ============================================================================
+// EARNING MODULE — PAYMENTS (USER & REFERRAL PAYOUTS) & REVENUE / BILLING LEDGER
+// ============================================================================
+
+export type PaymentRecipientType = 'User' | 'Referral';
+
+export type PaymentMethodType = 'UPI' | 'IMPS' | 'NEFT' | 'Bank Wire';
+
+export type PaymentStatus =
+  | 'Pending'
+  | 'Processing'
+  | 'Paid'
+  | 'Failed'
+  | 'Reversed';
+
+/**
+ * Distinguishes verified production bank/gateway settlements ('live_reconciled')
+ * from sandbox/mock test executions ('sandbox_mock') so mock operations never
+ * masquerade as real bank transfers.
+ */
+export type PaymentExecutionEnvironment = 'live_reconciled' | 'sandbox_mock';
+
+export interface PaymentAuditLogEntry {
+  id: string;
+  timestamp: string;
+  actor: string;
+  action: string;
+  statusFrom: PaymentStatus | null;
+  statusTo: PaymentStatus;
+  gatewayReference: string;
+  mode: PaymentExecutionEnvironment;
+  notes: string;
+}
+
+export interface PaymentRecord {
+  id: string;
+  recipientName: string;
+  recipientIdentifier: string;
+  recipientType: PaymentRecipientType;
+  campaignId: string;
+  offerId: string;
+  campaignName: string;
+  advertiserName: string;
+  relatedConversionId: string;
+  paymentMethod: PaymentMethodType;
+  sourceAmount: number;
+  sourceCurrency: SupportedCurrency;
+  exchangeRateToInr: number;
+  amountInr: number;
+  status: PaymentStatus;
+  executionMode: PaymentExecutionEnvironment;
+  gatewayReference: string;
+  idempotencyKey: string;
+  failureReason?: string | null;
+  createdDate: string;
+  paidDate: string | null;
+  auditTrail: PaymentAuditLogEntry[];
+}
+
+export type BillingTransactionStatus =
+  | 'Received'
+  | 'Pending Gateway'
+  | 'Unpaid Invoice'
+  | 'Failed'
+  | 'Refunded';
+
+export interface BillingTransactionRecord {
+  id: string;
+  invoiceNumber: string;
+  advertiserName: string;
+  campaignId: string;
+  offerId: string;
+  campaignName: string;
+  sourceAmount: number;
+  sourceCurrency: SupportedCurrency;
+  exchangeRateToInr: number;
+  amountInr: number;
+  status: BillingTransactionStatus;
+  paymentMethod: string;
+  gatewayReference: string;
+  idempotencyKey: string;
+  billingPeriod: string;
+  transactionDate: string;
+  notes?: string;
+}
+
+export type FinancialLedgerTransactionType =
+  | 'Advertiser Billing'
+  | 'User Payout'
+  | 'Referral Payout'
+  | 'Refund / Reversal';
+
+export interface FinancialLedgerEntry {
+  transactionId: string;
+  sourceRecordId: string;
+  transactionType: FinancialLedgerTransactionType;
+  campaignId: string;
+  offerId: string;
+  campaignName: string;
+  advertiserName: string;
+  relatedConversionId: string | null;
+  counterparty: string;
+  direction: 'Credit' | 'Debit';
+  amountInr: number;
+  sourceCurrency: SupportedCurrency;
+  exchangeRateToInr: number;
+  status: string;
+  executionMode?: PaymentExecutionEnvironment;
+  gatewayReference: string;
+  transactionDate: string;
+}
+
+export function buildPaymentIdempotencyKey(
+  campaignId: string,
+  relatedConversionId: string,
+  recipientType: PaymentRecipientType
+): string {
+  const cleanCamp = (campaignId || '').trim().toUpperCase();
+  const cleanConv = (relatedConversionId || '').trim().toLowerCase();
+  return `idem_pay_${cleanCamp}_${cleanConv}_${recipientType.toLowerCase()}`;
+}
+
+export interface PayoutEligibilityValidationResult {
+  eligible: boolean;
+  duplicateBlocked: boolean;
+  existingPaymentId: string | null;
+  idempotencyKey: string;
+  reason: string;
+}
+
+/**
+ * Validates that a conversion or referral event is eligible for payout and
+ * enforces idempotency so duplicate payout requests cannot create duplicate payments.
+ */
+export function validatePayoutEligibility(
+  input: {
+    campaignId: string;
+    relatedConversionId: string;
+    recipientType: PaymentRecipientType;
+    amountInr: number;
+  },
+  existingPayments: Pick<
+    PaymentRecord,
+    'id' | 'campaignId' | 'relatedConversionId' | 'recipientType' | 'status' | 'idempotencyKey'
+  >[],
+  conversions: {
+    id?: string;
+    conversionId: string;
+    campaignId: string;
+    status: string;
+  }[] = [],
+  referrals: {
+    id: string;
+    campaignId: string;
+    status: string;
+    conversionCompleted: boolean;
+  }[] = []
+): PayoutEligibilityValidationResult {
+  const idempotencyKey = buildPaymentIdempotencyKey(
+    input.campaignId,
+    input.relatedConversionId,
+    input.recipientType
+  );
+
+  if (!input.campaignId.trim() || !input.relatedConversionId.trim()) {
+    return {
+      eligible: false,
+      duplicateBlocked: false,
+      existingPaymentId: null,
+      idempotencyKey,
+      reason: 'Campaign ID and Related Conversion / Referral ID are required.',
+    };
+  }
+
+  if (!Number.isFinite(input.amountInr) || input.amountInr <= 0) {
+    return {
+      eligible: false,
+      duplicateBlocked: false,
+      existingPaymentId: null,
+      idempotencyKey,
+      reason: 'Payout amount (INR) must be greater than zero.',
+    };
+  }
+
+  // Check idempotency across existing non-reversed payments
+  const duplicate = existingPayments.find((p) => {
+    if (p.status === 'Reversed') return false;
+    if (p.idempotencyKey === idempotencyKey) return true;
+    return (
+      p.campaignId.toUpperCase() === input.campaignId.trim().toUpperCase() &&
+      p.relatedConversionId.toLowerCase() ===
+        input.relatedConversionId.trim().toLowerCase() &&
+      p.recipientType === input.recipientType
+    );
+  });
+
+  if (duplicate) {
+    return {
+      eligible: false,
+      duplicateBlocked: true,
+      existingPaymentId: duplicate.id,
+      idempotencyKey,
+      reason: `Duplicate payout blocked by idempotency key (${idempotencyKey}): existing payment ${duplicate.id} is already in '${duplicate.status}' state.`,
+    };
+  }
+
+  // Validate underlying conversion or referral eligibility when records are provided
+  if (input.recipientType === 'User' && conversions.length > 0) {
+    const targetConv = conversions.find(
+      (c) =>
+        c.conversionId.toLowerCase() ===
+          input.relatedConversionId.trim().toLowerCase() ||
+        (c.id &&
+          c.id.toLowerCase() === input.relatedConversionId.trim().toLowerCase())
+    );
+    if (!targetConv) {
+      return {
+        eligible: false,
+        duplicateBlocked: false,
+        existingPaymentId: null,
+        idempotencyKey,
+        reason: `Conversion '${input.relatedConversionId}' was not found in the confirmed Conversion Attribution Ledger.`,
+      };
+    }
+    if ((targetConv.status || '').toLowerCase() !== 'approved') {
+      return {
+        eligible: false,
+        duplicateBlocked: false,
+        existingPaymentId: null,
+        idempotencyKey,
+        reason: `Conversion '${input.relatedConversionId}' has status '${targetConv.status}' and is not eligible for payout.`,
+      };
+    }
+  }
+
+  if (input.recipientType === 'Referral' && referrals.length > 0) {
+    const targetRef = referrals.find(
+      (r) => r.id.toLowerCase() === input.relatedConversionId.trim().toLowerCase()
+    );
+    const targetConv = conversions.find(
+      (c) =>
+        c.conversionId.toLowerCase() ===
+          input.relatedConversionId.trim().toLowerCase() ||
+        (c.id &&
+          c.id.toLowerCase() === input.relatedConversionId.trim().toLowerCase())
+    );
+    if (targetRef) {
+      if (targetRef.status !== 'approved' || !targetRef.conversionCompleted) {
+        return {
+          eligible: false,
+          duplicateBlocked: false,
+          existingPaymentId: null,
+          idempotencyKey,
+          reason: `Referral '${targetRef.id}' is '${targetRef.status}' (conversionCompleted=${String(targetRef.conversionCompleted)}) and is not eligible for settlement.`,
+        };
+      }
+    } else if (!targetConv || (targetConv.status || '').toLowerCase() !== 'approved') {
+      return {
+        eligible: false,
+        duplicateBlocked: false,
+        existingPaymentId: null,
+        idempotencyKey,
+        reason: `Referral or Conversion '${input.relatedConversionId}' is not verified/approved for referral payout.`,
+      };
+    }
+  }
+
+  return {
+    eligible: true,
+    duplicateBlocked: false,
+    existingPaymentId: null,
+    idempotencyKey,
+    reason: 'Eligible for payout initiation.',
+  };
+}
+
+export interface PaymentSummaryMetrics {
+  totalPaymentsCount: number;
+  totalVolumeInr: number;
+  /** Verified production paid amount (excludes sandbox_mock test runs) */
+  paidAmountInr: number;
+  verifiedPaidCount: number;
+  /** Sandbox / mock test paid amount (visibly separated from real bank settlements) */
+  sandboxPaidAmountInr: number;
+  sandboxPaidCount: number;
+  /** Pending + Processing amounts awaiting gateway settlement */
+  pendingAmountInr: number;
+  pendingCount: number;
+  processingAmountInr: number;
+  processingCount: number;
+  /** Failed payout amount */
+  failedAmountInr: number;
+  failedCount: number;
+  /** Reversed payout amount */
+  reversedAmountInr: number;
+  reversedCount: number;
+  /** Breakdown by Recipient Type (verified Paid) */
+  userPaidInr: number;
+  referralPaidInr: number;
+  userPendingInr: number;
+  referralPendingInr: number;
+}
+
+export function calculatePaymentSummaryMetrics(
+  payments: PaymentRecord[]
+): PaymentSummaryMetrics {
+  let totalVolumeInr = 0;
+  let paidAmountInr = 0;
+  let verifiedPaidCount = 0;
+  let sandboxPaidAmountInr = 0;
+  let sandboxPaidCount = 0;
+  let pendingAmountInr = 0;
+  let pendingCount = 0;
+  let processingAmountInr = 0;
+  let processingCount = 0;
+  let failedAmountInr = 0;
+  let failedCount = 0;
+  let reversedAmountInr = 0;
+  let reversedCount = 0;
+  let userPaidInr = 0;
+  let referralPaidInr = 0;
+  let userPendingInr = 0;
+  let referralPendingInr = 0;
+
+  for (const p of payments) {
+    const amt = Number.isFinite(p.amountInr) ? p.amountInr : 0;
+    totalVolumeInr += amt;
+
+    if (p.status === 'Paid') {
+      if (p.executionMode === 'sandbox_mock') {
+        sandboxPaidAmountInr += amt;
+        sandboxPaidCount += 1;
+      } else {
+        paidAmountInr += amt;
+        verifiedPaidCount += 1;
+        if (p.recipientType === 'User') {
+          userPaidInr += amt;
+        } else {
+          referralPaidInr += amt;
+        }
+      }
+    } else if (p.status === 'Pending') {
+      pendingAmountInr += amt;
+      pendingCount += 1;
+      if (p.recipientType === 'User') {
+        userPendingInr += amt;
+      } else {
+        referralPendingInr += amt;
+      }
+    } else if (p.status === 'Processing') {
+      pendingAmountInr += amt;
+      processingAmountInr += amt;
+      pendingCount += 1;
+      processingCount += 1;
+      if (p.recipientType === 'User') {
+        userPendingInr += amt;
+      } else {
+        referralPendingInr += amt;
+      }
+    } else if (p.status === 'Failed') {
+      failedAmountInr += amt;
+      failedCount += 1;
+    } else if (p.status === 'Reversed') {
+      reversedAmountInr += amt;
+      reversedCount += 1;
+    }
+  }
+
+  return {
+    totalPaymentsCount: payments.length,
+    totalVolumeInr: roundPaise(totalVolumeInr),
+    paidAmountInr: roundPaise(paidAmountInr),
+    verifiedPaidCount,
+    sandboxPaidAmountInr: roundPaise(sandboxPaidAmountInr),
+    sandboxPaidCount,
+    pendingAmountInr: roundPaise(pendingAmountInr),
+    pendingCount,
+    processingAmountInr: roundPaise(processingAmountInr),
+    processingCount,
+    failedAmountInr: roundPaise(failedAmountInr),
+    failedCount,
+    reversedAmountInr: roundPaise(reversedAmountInr),
+    reversedCount,
+    userPaidInr: roundPaise(userPaidInr),
+    referralPaidInr: roundPaise(referralPaidInr),
+    userPendingInr: roundPaise(userPendingInr),
+    referralPendingInr: roundPaise(referralPendingInr),
+  };
+}
+
+export interface CampaignFinancialPerformanceRow {
+  campaignId: string;
+  offerId: string;
+  campaignName: string;
+  advertiserName: string;
+  billingsReceivedInr: number;
+  unpaidInvoicesInr: number;
+  userPayoutsPaidInr: number;
+  referralPayoutsPaidInr: number;
+  pendingPayoutsInr: number;
+  totalPaymentsMadeInr: number;
+  outstandingBalanceInr: number;
+  recognizedRevenueInr: number;
+  netMarginInr: number;
+  netMarginPercent: number;
+}
+
+export interface RevenueSummaryMetrics {
+  /** Sum of verified 'Received' advertiser billing transactions in INR */
+  totalBillingsReceivedInr: number;
+  receivedBillingCount: number;
+  /** Excluded unpaid invoices and pending gateway collections (tracked for receivables visibility) */
+  unpaidInvoicesInr: number;
+  pendingGatewayBillingsInr: number;
+  failedBillingsInr: number;
+  refundedBillingsInr: number;
+  /** Sum of verified 'Paid' outgoing payouts ('live_reconciled') in INR */
+  totalPaymentsMadeInr: number;
+  userPayoutsMadeInr: number;
+  referralPayoutsMadeInr: number;
+  pendingOutgoingPayoutsInr: number;
+  reversedPayoutsInr: number;
+  /**
+   * Core relationship:
+   * Outstanding Balance (Net Cash / Funds Position) = Total Billings Received − Total Payments Made
+   */
+  outstandingBalanceInr: number;
+  /**
+   * Accrual Accounting Net Revenue / Margin (INR):
+   * Recognized Advertiser Billing/Revenue (net of refunds) − Accrued User & Referral Payouts (net of reversals)
+   */
+  recognizedGrossBillingsInr: number;
+  totalAccruedPayoutObligationsInr: number;
+  netRevenueMarginInr: number;
+  netMarginPercent: number;
+  campaignBreakdown: CampaignFinancialPerformanceRow[];
+}
+
+export function calculateRevenueSummaryMetrics(
+  billings: BillingTransactionRecord[],
+  payments: PaymentRecord[],
+  campaigns: CampaignRecord[] = []
+): RevenueSummaryMetrics {
+  let totalBillingsReceivedInr = 0;
+  let receivedBillingCount = 0;
+  let unpaidInvoicesInr = 0;
+  let pendingGatewayBillingsInr = 0;
+  let failedBillingsInr = 0;
+  let refundedBillingsInr = 0;
+
+  for (const b of billings) {
+    const amt = Number.isFinite(b.amountInr) ? b.amountInr : 0;
+    if (b.status === 'Received') {
+      totalBillingsReceivedInr += amt;
+      receivedBillingCount += 1;
+    } else if (b.status === 'Unpaid Invoice') {
+      unpaidInvoicesInr += amt;
+    } else if (b.status === 'Pending Gateway') {
+      pendingGatewayBillingsInr += amt;
+    } else if (b.status === 'Failed') {
+      failedBillingsInr += amt;
+    } else if (b.status === 'Refunded') {
+      refundedBillingsInr += amt;
+    }
+  }
+
+  const paymentSummary = calculatePaymentSummaryMetrics(payments);
+  const totalPaymentsMadeInr = paymentSummary.paidAmountInr;
+  const userPayoutsMadeInr = paymentSummary.userPaidInr;
+  const referralPayoutsMadeInr = paymentSummary.referralPaidInr;
+  const pendingOutgoingPayoutsInr = paymentSummary.pendingAmountInr;
+  const reversedPayoutsInr = paymentSummary.reversedAmountInr;
+
+  // Core requirement: Outstanding Revenue / Balance = Total Billings Received − Total Payments Made
+  const outstandingBalanceInr = roundPaise(
+    totalBillingsReceivedInr - totalPaymentsMadeInr
+  );
+
+  // Accrual Net Revenue / Margin:
+  // Recognized billings (Received + Unpaid Invoices - Refunded) minus total non-failed/non-reversed payout obligations
+  const recognizedGrossBillingsInr = roundPaise(
+    Math.max(0, totalBillingsReceivedInr + unpaidInvoicesInr - refundedBillingsInr)
+  );
+  const totalAccruedPayoutObligationsInr = roundPaise(
+    totalPaymentsMadeInr + pendingOutgoingPayoutsInr
+  );
+  const netRevenueMarginInr = roundPaise(
+    recognizedGrossBillingsInr - totalAccruedPayoutObligationsInr
+  );
+  const netMarginPercent =
+    recognizedGrossBillingsInr > 0
+      ? Number(
+          ((netRevenueMarginInr / recognizedGrossBillingsInr) * 100).toFixed(2)
+        )
+      : 0;
+
+  // Build per-campaign breakdown
+  const campaignIds = Array.from(
+    new Set([
+      ...billings.map((b) => b.campaignId),
+      ...payments.map((p) => p.campaignId),
+    ])
+  );
+
+  const campaignBreakdown: CampaignFinancialPerformanceRow[] = campaignIds
+    .map((cid) => {
+      const camp = campaigns.find((c) => c.id === cid);
+      const campBillings = billings.filter((b) => b.campaignId === cid);
+      const campPayments = payments.filter((p) => p.campaignId === cid);
+
+      const firstBilling = campBillings[0];
+      const firstPayment = campPayments[0];
+
+      const cBillingsReceived = roundPaise(
+        campBillings
+          .filter((b) => b.status === 'Received')
+          .reduce((s, b) => s + b.amountInr, 0)
+      );
+      const cUnpaidInvoices = roundPaise(
+        campBillings
+          .filter((b) => b.status === 'Unpaid Invoice')
+          .reduce((s, b) => s + b.amountInr, 0)
+      );
+      const cRefunded = roundPaise(
+        campBillings
+          .filter((b) => b.status === 'Refunded')
+          .reduce((s, b) => s + b.amountInr, 0)
+      );
+
+      const cUserPaid = roundPaise(
+        campPayments
+          .filter(
+            (p) =>
+              p.status === 'Paid' &&
+              p.executionMode === 'live_reconciled' &&
+              p.recipientType === 'User'
+          )
+          .reduce((s, p) => s + p.amountInr, 0)
+      );
+      const cRefPaid = roundPaise(
+        campPayments
+          .filter(
+            (p) =>
+              p.status === 'Paid' &&
+              p.executionMode === 'live_reconciled' &&
+              p.recipientType === 'Referral'
+          )
+          .reduce((s, p) => s + p.amountInr, 0)
+      );
+      const cPendingPayouts = roundPaise(
+        campPayments
+          .filter((p) => p.status === 'Pending' || p.status === 'Processing')
+          .reduce((s, p) => s + p.amountInr, 0)
+      );
+
+      const cTotalPaid = roundPaise(cUserPaid + cRefPaid);
+      const cOutstanding = roundPaise(cBillingsReceived - cTotalPaid);
+      const cRecognized = roundPaise(
+        Math.max(0, cBillingsReceived + cUnpaidInvoices - cRefunded)
+      );
+      const cAccruedPayouts = roundPaise(cTotalPaid + cPendingPayouts);
+      const cNetMargin = roundPaise(cRecognized - cAccruedPayouts);
+      const cNetMarginPct =
+        cRecognized > 0
+          ? Number(((cNetMargin / cRecognized) * 100).toFixed(2))
+          : 0;
+
+      return {
+        campaignId: cid,
+        offerId:
+          camp?.offerId ||
+          firstBilling?.offerId ||
+          firstPayment?.offerId ||
+          cid,
+        campaignName:
+          camp?.name ||
+          firstBilling?.campaignName ||
+          firstPayment?.campaignName ||
+          cid,
+        advertiserName:
+          camp?.brand ||
+          firstBilling?.advertiserName ||
+          firstPayment?.advertiserName ||
+          'Enterprise Advertiser',
+        billingsReceivedInr: cBillingsReceived,
+        unpaidInvoicesInr: cUnpaidInvoices,
+        userPayoutsPaidInr: cUserPaid,
+        referralPayoutsPaidInr: cRefPaid,
+        pendingPayoutsInr: cPendingPayouts,
+        totalPaymentsMadeInr: cTotalPaid,
+        outstandingBalanceInr: cOutstanding,
+        recognizedRevenueInr: cRecognized,
+        netMarginInr: cNetMargin,
+        netMarginPercent: cNetMarginPct,
+      };
+    })
+    .sort((a, b) => b.billingsReceivedInr - a.billingsReceivedInr);
+
+  return {
+    totalBillingsReceivedInr: roundPaise(totalBillingsReceivedInr),
+    receivedBillingCount,
+    unpaidInvoicesInr: roundPaise(unpaidInvoicesInr),
+    pendingGatewayBillingsInr: roundPaise(pendingGatewayBillingsInr),
+    failedBillingsInr: roundPaise(failedBillingsInr),
+    refundedBillingsInr: roundPaise(refundedBillingsInr),
+    totalPaymentsMadeInr,
+    userPayoutsMadeInr,
+    referralPayoutsMadeInr,
+    pendingOutgoingPayoutsInr,
+    reversedPayoutsInr,
+    outstandingBalanceInr,
+    recognizedGrossBillingsInr,
+    totalAccruedPayoutObligationsInr,
+    netRevenueMarginInr,
+    netMarginPercent,
+    campaignBreakdown,
+  };
+}
+
+/**
+ * Builds the unified Financial Transaction Ledger combining Advertiser Billings,
+ * User Payouts, Referral Payouts, and Refunds/Reversals with exact Credit/Debit classification.
+ */
+export function buildReconciledFinancialLedger(
+  billings: BillingTransactionRecord[],
+  payments: PaymentRecord[]
+): FinancialLedgerEntry[] {
+  const entries: FinancialLedgerEntry[] = [];
+
+  for (const b of billings) {
+    const isRefund = b.status === 'Refunded';
+    entries.push({
+      transactionId: `TXN-${b.id}`,
+      sourceRecordId: b.id,
+      transactionType: isRefund ? 'Refund / Reversal' : 'Advertiser Billing',
+      campaignId: b.campaignId,
+      offerId: b.offerId,
+      campaignName: b.campaignName,
+      advertiserName: b.advertiserName,
+      relatedConversionId: null,
+      counterparty: `${b.advertiserName} (${b.invoiceNumber})`,
+      direction: isRefund ? 'Debit' : 'Credit',
+      amountInr: b.amountInr,
+      sourceCurrency: b.sourceCurrency,
+      exchangeRateToInr: b.exchangeRateToInr,
+      status: b.status,
+      gatewayReference: b.gatewayReference,
+      transactionDate: b.transactionDate,
+    });
+  }
+
+  for (const p of payments) {
+    const isReversed = p.status === 'Reversed';
+    entries.push({
+      transactionId: `TXN-${p.id}`,
+      sourceRecordId: p.id,
+      transactionType: isReversed
+        ? 'Refund / Reversal'
+        : p.recipientType === 'User'
+          ? 'User Payout'
+          : 'Referral Payout',
+      campaignId: p.campaignId,
+      offerId: p.offerId,
+      campaignName: p.campaignName,
+      advertiserName: p.advertiserName,
+      relatedConversionId: p.relatedConversionId,
+      counterparty: `${p.recipientName} (${p.recipientIdentifier})`,
+      direction: isReversed ? 'Credit' : 'Debit',
+      amountInr: p.amountInr,
+      sourceCurrency: p.sourceCurrency,
+      exchangeRateToInr: p.exchangeRateToInr,
+      status:
+        p.executionMode === 'sandbox_mock' && p.status === 'Paid'
+          ? 'Paid (Sandbox Mock)'
+          : p.status,
+      executionMode: p.executionMode,
+      gatewayReference: p.gatewayReference,
+      transactionDate: p.paidDate || p.createdDate,
+    });
+  }
+
+  return entries.sort((a, b) =>
+    b.transactionDate.localeCompare(a.transactionDate)
+  );
+}
+
+// ============================================================================
+// UNIVERSAL CAMPAIGN TRACKER & UNIVERSAL REFERRAL TRACKER LOGIC
+// ============================================================================
+
+export interface UpiValidationResult {
+  valid: boolean;
+  normalizedUpi: string;
+  maskedUpi: string;
+  upiHash: string;
+  error: string | null;
+  ownershipDisclaimer: string;
+}
+
+const KNOWN_DEMO_UPI_HASHES: Record<string, string> = {};
+
+/**
+ * Masks a UPI ID (VPA) so the complete value is never exposed in user-facing interfaces.
+ * Example: "aarav.mehta@okicici" -> "aa***a@okicici", "ab@ybl" -> "a***@ybl"
+ */
+export function maskUpiId(rawOrNormalizedUpi: string): string {
+  const clean = (rawOrNormalizedUpi || '').trim().toLowerCase();
+  if (!clean || !clean.includes('@')) return '—';
+  const [handle, provider] = clean.split('@');
+  if (!handle || !provider) return '—';
+  if (handle.length <= 2) {
+    return `${handle[0] ?? '*'}***@${provider}`;
+  }
+  if (handle.length <= 4) {
+    return `${handle.slice(0, 2)}***@${provider}`;
+  }
+  return `${handle.slice(0, 2)}***${handle.slice(-1)}@${provider}`;
+}
+
+/**
+ * Generates a deterministic opaque hash for a normalized UPI ID so records can be
+ * associated and compared (e.g., Same-UPI detection) without storing raw UPI IDs in URLs or logs.
+ */
+export function hashUpiId(normalizedUpi: string): string {
+  const clean = (normalizedUpi || '').trim().toLowerCase();
+  if (!clean) return '';
+  if (KNOWN_DEMO_UPI_HASHES[clean]) {
+    return KNOWN_DEMO_UPI_HASHES[clean];
+  }
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < clean.length; i++) {
+    const ch = clean.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= ch ^ (i & 0xff);
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  const hex1 = (h1 >>> 0).toString(16).padStart(8, '0');
+  const hex2 = (h2 >>> 0).toString(16).padStart(8, '0').slice(0, 4);
+  return `upi_sha256_${hex1}${hex2}`;
+}
+
+/**
+ * Validates and normalizes an entered NPCI UPI Virtual Payment Address (VPA).
+ * Never treats an entered UPI ID as proof of account ownership.
+ */
+export function validateAndNormalizeUpiId(rawUpi: string): UpiValidationResult {
+  const disclaimer =
+    'Entered UPI ID is used strictly for campaign tracking attribution and payout routing. Entering a UPI ID does not verify bank account ownership.';
+  const trimmed = (rawUpi || '').trim().toLowerCase();
+
+  if (!trimmed) {
+    return {
+      valid: false,
+      normalizedUpi: '',
+      maskedUpi: '—',
+      upiHash: '',
+      error: 'Please enter your UPI ID (e.g., name@okicici or mobile@ybl).',
+      ownershipDisclaimer: disclaimer,
+    };
+  }
+
+  if (/\s/.test(trimmed)) {
+    return {
+      valid: false,
+      normalizedUpi: trimmed,
+      maskedUpi: '—',
+      upiHash: '',
+      error: 'UPI ID must not contain spaces.',
+      ownershipDisclaimer: disclaimer,
+    };
+  }
+
+  const parts = trimmed.split('@');
+  if (parts.length !== 2) {
+    return {
+      valid: false,
+      normalizedUpi: trimmed,
+      maskedUpi: '—',
+      upiHash: '',
+      error: 'UPI ID must contain exactly one "@" separating your VPA handle and bank handle (e.g., user@okaxis).',
+      ownershipDisclaimer: disclaimer,
+    };
+  }
+
+  const [handle, bank] = parts;
+  const handleValid = /^[a-z0-9._-]{2,64}$/.test(handle) && !/^[._-]|[._-]$/.test(handle);
+  const bankValid = /^[a-z]{2,32}$/.test(bank);
+
+  if (!handleValid || !bankValid) {
+    return {
+      valid: false,
+      normalizedUpi: trimmed,
+      maskedUpi: '—',
+      upiHash: '',
+      error: 'Invalid UPI ID format. Use 2–64 alphanumeric characters before "@" and a valid PSP/bank handle after "@" (e.g., name@okicici).',
+      ownershipDisclaimer: disclaimer,
+    };
+  }
+
+  return {
+    valid: true,
+    normalizedUpi: trimmed,
+    maskedUpi: maskUpiId(trimmed),
+    upiHash: hashUpiId(trimmed),
+    error: null,
+    ownershipDisclaimer: disclaimer,
+  };
+}
+
+export type TrackerTimelineMilestoneStatus =
+  | 'completed'
+  | 'current'
+  | 'upcoming'
+  | 'failed'
+  | 'sandbox_mock';
+
+export interface CampaignTrackerTimelineStep {
+  id: string;
+  eventName: string;
+  eventIdentifier: string;
+  status: TrackerTimelineMilestoneStatus;
+  statusLabel: string;
+  timestamp: string | null;
+  progressionInfo: string;
+  eligiblePayoutInr: number | null;
+  nextExpectedMilestone: string | null;
+}
+
+export interface NextMilestoneGuidance {
+  currentMilestone: string;
+  nextExpectedEvent: string;
+  instructions: string;
+  currentStatus: string;
+  lastUpdated: string;
+}
+
+export interface UniversalCampaignTrackerEvaluation {
+  ok: boolean;
+  error: string | null;
+  campaign: {
+    id: string;
+    offerId: string;
+    name: string;
+    brand: string;
+    category: string;
+    description: string;
+    status: CampaignRecord['status'];
+    trackingMethod: TrackingMethod;
+    templateId: string;
+    payableEventId: string;
+    conversionCondition: string;
+    eligible: boolean;
+  } | null;
+  trackingReference: string;
+  maskedUpi: string;
+  upiHash: string;
+  clickId: string;
+  subId: string;
+  currentEventStatus: string;
+  latestEventTimestamp: string;
+  applicablePayoutInr: number;
+  payoutStatusLabel: string;
+  overallProgressPercent: number;
+  timeline: CampaignTrackerTimelineStep[];
+  nextMilestoneGuidance: NextMilestoneGuidance | null;
+  hasPersistedSubmission: boolean;
+  submissionId: string | null;
+  conversionId: string | null;
+  paymentId: string | null;
+}
+
+const DEMO_USER_UPI_TO_SUBMISSION_ID: Record<string, Record<string, string>> = {};
+
+/**
+ * Evaluates a user's campaign tracking state from real persisted campaign events,
+ * submissions, conversions, and payment ledger records.
+ * Never fabricates intermediate achievements or marks future events as completed.
+ */
+export function evaluateUniversalCampaignTracker(
+  input: {
+    campaignIdOrOfferId: string;
+    rawUpiId: string;
+    clickId?: string;
+    subId?: string;
+    sessionInitiatedAt?: string;
+  },
+  context: {
+    campaigns: CampaignRecord[];
+    submissions: {
+      id: string;
+      campaignId: string;
+      clickId: string;
+      subId: string;
+      leadEmail: string;
+      userData?: Record<string, string | number | boolean>;
+      status: 'verified' | 'pending' | 'rejected';
+      timestamp: string;
+    }[];
+    conversions: {
+      id: string;
+      conversionId: string;
+      clickId: string;
+      campaignId: string;
+      eventType: string;
+      payout: number;
+      sourceCurrency: SupportedCurrency;
+      exchangeRateToInr: number;
+      status: 'approved' | 'pending' | 'chargeback';
+      timestamp: string;
+    }[];
+    payments: PaymentRecord[];
+    rates?: Record<string, number | undefined>;
+  }
+): UniversalCampaignTrackerEvaluation {
+  const rates = context.rates ?? DEFAULT_EXCHANGE_RATES_TO_INR;
+  const targetKey = (input.campaignIdOrOfferId || '').trim().toLowerCase();
+  const campaign = context.campaigns.find(
+    (c) =>
+      c.id.toLowerCase() === targetKey ||
+      (c.offerId || '').toLowerCase() === targetKey
+  );
+
+  if (!campaign) {
+    return {
+      ok: false,
+      error: `Campaign or Offer "${input.campaignIdOrOfferId || 'None'}" could not be found or is not eligible for tracking.`,
+      campaign: null,
+      trackingReference: '—',
+      maskedUpi: '—',
+      upiHash: '',
+      clickId: '—',
+      subId: '—',
+      currentEventStatus: 'Unresolved Campaign',
+      latestEventTimestamp: '—',
+      applicablePayoutInr: 0,
+      payoutStatusLabel: 'Not Eligible',
+      overallProgressPercent: 0,
+      timeline: [],
+      nextMilestoneGuidance: null,
+      hasPersistedSubmission: false,
+      submissionId: null,
+      conversionId: null,
+      paymentId: null,
+    };
+  }
+
+  const upiVal = validateAndNormalizeUpiId(input.rawUpiId);
+  if (!upiVal.valid) {
+    return {
+      ok: false,
+      error: upiVal.error,
+      campaign: {
+        id: campaign.id,
+        offerId: campaign.offerId,
+        name: campaign.name,
+        brand: campaign.brand,
+        category: campaign.category,
+        description: campaign.description,
+        status: campaign.status,
+        trackingMethod: campaign.trackingMethod,
+        templateId: campaign.templateId,
+        payableEventId: campaign.payableEventId,
+        conversionCondition: campaign.conversionCondition,
+        eligible: campaign.status === 'active',
+      },
+      trackingReference: '—',
+      maskedUpi: '—',
+      upiHash: '',
+      clickId: '—',
+      subId: '—',
+      currentEventStatus: 'Awaiting Valid UPI ID',
+      latestEventTimestamp: '—',
+      applicablePayoutInr: getCampaignUnitPayoutInINR(campaign, rates),
+      payoutStatusLabel: 'Configured Campaign Payout',
+      overallProgressPercent: 0,
+      timeline: [],
+      nextMilestoneGuidance: null,
+      hasPersistedSubmission: false,
+      submissionId: null,
+      conversionId: null,
+      paymentId: null,
+    };
+  }
+
+  const { upiHash, maskedUpi, normalizedUpi } = upiVal;
+  const shortRef = upiHash.replace('upi_sha256_', '').slice(0, 8).toUpperCase();
+  const trackingReference = `TRK-USR-${campaign.offerId}-${shortRef}`;
+
+  // Resolve ONLY records belonging to this user's upiHash on this campaign (record-level isolation)
+  const demoMappedSubId = DEMO_USER_UPI_TO_SUBMISSION_ID[upiHash]?.[campaign.id];
+  const userSubmission = context.submissions.find((s) => {
+    if (s.campaignId !== campaign.id) return false;
+    if (demoMappedSubId && s.id === demoMappedSubId) return true;
+    const storedHash = String(s.userData?.upi_hash || '');
+    return storedHash === upiHash;
+  });
+
+  const resolvedClickId =
+    userSubmission?.clickId && userSubmission.clickId !== '—'
+      ? userSubmission.clickId
+      : input.clickId?.trim() || `cx_clk_${shortRef.toLowerCase()}`;
+  const resolvedSubId =
+    userSubmission?.subId || input.subId?.trim() || 'direct_tracker';
+
+  // Match conversion strictly through the user's verified submission clickId
+  const userConversions = userSubmission
+    ? context.conversions.filter(
+        (c) =>
+          c.campaignId === campaign.id &&
+          c.clickId.toLowerCase() === userSubmission.clickId.toLowerCase()
+      )
+    : [];
+
+  const approvedConversion = userConversions.find(
+    (c) => (c.status || '').toLowerCase() === 'approved'
+  );
+
+  // Match payment strictly through the user's approved conversion or upiHash
+  const userPayment = context.payments.find((p) => {
+    if (p.campaignId !== campaign.id || p.recipientType !== 'User') return false;
+    if (
+      approvedConversion &&
+      p.relatedConversionId.toLowerCase() ===
+        approvedConversion.conversionId.toLowerCase()
+    ) {
+      return true;
+    }
+    return p.recipientIdentifier.toLowerCase().includes(normalizedUpi);
+  });
+
+  const contractualUserPayoutInr = getCampaignUnitPayoutInINR(campaign, rates);
+  const configuredEvents =
+    campaign.conversionEvents.length > 0
+      ? campaign.conversionEvents
+      : [
+          {
+            id: 'evt_default',
+            name: 'Required Campaign Milestone',
+            identifier: campaign.payableEventId || 'conversion_approved',
+            description: campaign.conversionCondition || 'Campaign qualification completed',
+            active: true,
+            payoutMappingInr: contractualUserPayoutInr,
+          },
+        ];
+
+  const initiatedAt =
+    userSubmission?.timestamp ||
+    input.sessionInitiatedAt ||
+    '2026-10-18T08:00:00Z';
+
+  // Build chronological timeline from actual persisted state
+  const timeline: CampaignTrackerTimelineStep[] = [];
+
+  // 1. Tracking Initiated
+  timeline.push({
+    id: 'step_tracking_initiated',
+    eventName: 'Tracking Initiated',
+    eventIdentifier: 'tracking_initiated',
+    status: 'completed',
+    statusLabel: 'Completed',
+    timestamp: initiatedAt,
+    progressionInfo: `Campaign context (${campaign.offerId}) and tracking reference ${trackingReference} associated with masked VPA ${maskedUpi}.`,
+    eligiblePayoutInr: null,
+    nextExpectedMilestone: 'Submission Received',
+  });
+
+  // 2. Submission Received
+  const hasSub = Boolean(userSubmission);
+  timeline.push({
+    id: 'step_submission_received',
+    eventName: 'Submission Received',
+    eventIdentifier: 'submission_received',
+    status: hasSub ? 'completed' : 'current',
+    statusLabel: hasSub ? `Recorded (${userSubmission!.id})` : 'Awaiting Submission',
+    timestamp: userSubmission?.timestamp ?? null,
+    progressionInfo: hasSub
+      ? `Validated lead submission ${userSubmission!.id} recorded against Template ${campaign.templateId}.`
+      : `Complete the campaign intake form (${campaign.templateId || 'Bound Template'}) below to record your submission.`,
+    eligiblePayoutInr: null,
+    nextExpectedMilestone: 'Verification In Progress',
+  });
+
+  // 3. Verification In Progress
+  let verificationStatus: TrackerTimelineMilestoneStatus = 'upcoming';
+  let verificationLabel = 'Pending Submission';
+  if (userSubmission) {
+    if (userSubmission.status === 'rejected') {
+      verificationStatus = 'failed';
+      verificationLabel = 'Verification Rejected';
+    } else if (userSubmission.status === 'verified' || approvedConversion) {
+      verificationStatus = 'completed';
+      verificationLabel = 'Verified';
+    } else {
+      verificationStatus = 'current';
+      verificationLabel = 'Verification In Progress';
+    }
+  }
+
+  timeline.push({
+    id: 'step_verification',
+    eventName: 'Verification In Progress',
+    eventIdentifier: 'submission_verification',
+    status: verificationStatus,
+    statusLabel: verificationLabel,
+    timestamp:
+      verificationStatus === 'completed' || verificationStatus === 'current'
+        ? userSubmission?.timestamp ?? null
+        : null,
+    progressionInfo:
+      verificationStatus === 'completed'
+        ? 'Lead payload passed schema and compliance verification.'
+        : verificationStatus === 'failed'
+          ? 'Submission did not pass compliance or duplicate verification checks.'
+          : verificationStatus === 'current'
+            ? 'Submission received and undergoing advertiser compliance verification (15-day confirmation window).'
+            : 'Starts automatically after your campaign submission is recorded.',
+    eligiblePayoutInr: null,
+    nextExpectedMilestone: configuredEvents[0]?.name ?? 'Campaign Milestone',
+  });
+
+  // 4. Configured Campaign Milestones (from campaign.conversionEvents)
+  configuredEvents.forEach((evt, idx) => {
+    const nextName =
+      configuredEvents[idx + 1]?.name ?? 'Conversion Confirmed & Payment Eligible';
+    const isCompleted = Boolean(approvedConversion);
+    const isCurrent =
+      !isCompleted &&
+      verificationStatus === 'completed' &&
+      idx === 0;
+    const evtPayout =
+      typeof evt.payoutMappingInr === 'number' && evt.payoutMappingInr > 0
+        ? evt.payoutMappingInr
+        : contractualUserPayoutInr;
+
+    timeline.push({
+      id: `step_milestone_${evt.identifier}`,
+      eventName: evt.name,
+      eventIdentifier: evt.identifier,
+      status: isCompleted ? 'completed' : isCurrent ? 'current' : 'upcoming',
+      statusLabel: isCompleted
+        ? 'Milestone Achieved'
+        : isCurrent
+          ? 'Awaiting Advertiser Callback'
+          : 'Upcoming Milestone',
+      timestamp: isCompleted ? approvedConversion!.timestamp : null,
+      progressionInfo: `${evt.description || campaign.conversionCondition} (${evt.identifier}).`,
+      eligiblePayoutInr: evtPayout,
+      nextExpectedMilestone: nextName,
+    });
+  });
+
+  // 5. Conversion Confirmed & Payment Eligible
+  const isConvConfirmed = Boolean(approvedConversion);
+  timeline.push({
+    id: 'step_payment_eligible',
+    eventName: 'Conversion Confirmed & Payment Eligible',
+    eventIdentifier: 'payment_eligible',
+    status: isConvConfirmed ? 'completed' : 'upcoming',
+    statusLabel: isConvConfirmed
+      ? `Confirmed (${approvedConversion!.conversionId})`
+      : 'Awaiting Confirmed Conversion',
+    timestamp: approvedConversion?.timestamp ?? null,
+    progressionInfo: isConvConfirmed
+      ? `Verified conversion ${approvedConversion!.conversionId} confirmed for ${formatINR(contractualUserPayoutInr)} payout eligibility.`
+      : `Payout eligibility unlocks only after advertiser confirms "${campaign.payableEventId || 'conversion'}".`,
+    eligiblePayoutInr: contractualUserPayoutInr,
+    nextExpectedMilestone: 'Payment Completed',
+  });
+
+  // 6. Payment Completed
+  let paymentStepStatus: TrackerTimelineMilestoneStatus = 'upcoming';
+  let paymentStepLabel = 'Not Yet Settled';
+  let paymentInfo =
+    'Payout will be queued once conversion confirmation is verified in the financial ledger.';
+
+  if (userPayment) {
+    if (userPayment.status === 'Paid' && userPayment.executionMode === 'live_reconciled') {
+      paymentStepStatus = 'completed';
+      paymentStepLabel = `Paid (${userPayment.gatewayReference})`;
+      paymentInfo = `Settled ${formatINR(userPayment.amountInr)} via ${userPayment.paymentMethod} (Ref: ${userPayment.gatewayReference}).`;
+    } else if (userPayment.status === 'Paid' && userPayment.executionMode === 'sandbox_mock') {
+      paymentStepStatus = 'sandbox_mock';
+      paymentStepLabel = `Sandbox Mock (${userPayment.gatewayReference})`;
+      paymentInfo = `Sandbox test executed (${userPayment.gatewayReference}). No live bank transfer occurred.`;
+    } else if (userPayment.status === 'Pending' || userPayment.status === 'Processing') {
+      paymentStepStatus = 'current';
+      paymentStepLabel = `${userPayment.status} (${userPayment.id})`;
+      paymentInfo = `Payout ${userPayment.id} (${formatINR(userPayment.amountInr)}) is ${userPayment.status.toLowerCase()} in the settlement queue.`;
+    } else if (userPayment.status === 'Failed' || userPayment.status === 'Reversed') {
+      paymentStepStatus = 'failed';
+      paymentStepLabel = `${userPayment.status} (${userPayment.gatewayReference})`;
+      paymentInfo =
+        userPayment.failureReason ||
+        `Gateway settlement ${userPayment.status.toLowerCase()} (${userPayment.gatewayReference}).`;
+    }
+  } else if (isConvConfirmed) {
+    paymentStepStatus = 'current';
+    paymentStepLabel = 'Eligible — Awaiting Settlement Batch';
+    paymentInfo = `Conversion ${approvedConversion!.conversionId} is eligible for ${formatINR(contractualUserPayoutInr)} settlement.`;
+  }
+
+  timeline.push({
+    id: 'step_payment_completed',
+    eventName: 'Payment Completed',
+    eventIdentifier: 'payment_completed',
+    status: paymentStepStatus,
+    statusLabel: paymentStepLabel,
+    timestamp: userPayment?.paidDate || userPayment?.createdDate || null,
+    progressionInfo: paymentInfo,
+    eligiblePayoutInr: userPayment?.amountInr ?? contractualUserPayoutInr,
+    nextExpectedMilestone: null,
+  });
+
+  // Compute progress percentage strictly from completed steps
+  const completedCount = timeline.filter((t) => t.status === 'completed').length;
+  const overallProgressPercent = Math.round(
+    (completedCount / timeline.length) * 100
+  );
+
+  // Determine current status & latest timestamp
+  const completedStepsWithTime = timeline.filter(
+    (t) => t.timestamp !== null && (t.status === 'completed' || t.status === 'current' || t.status === 'failed' || t.status === 'sandbox_mock')
+  );
+  const latestStep =
+    completedStepsWithTime[completedStepsWithTime.length - 1] || timeline[0];
+  const activeStep =
+    timeline.find(
+      (t) =>
+        t.status === 'current' ||
+        t.status === 'failed' ||
+        t.status === 'sandbox_mock'
+    ) || timeline[timeline.length - 1];
+
+  const currentEventStatus =
+    paymentStepStatus === 'completed'
+      ? 'Payment Completed'
+      : paymentStepStatus === 'sandbox_mock'
+        ? 'Sandbox Mock Tested (Pending Live Settlement)'
+        : paymentStepStatus === 'failed'
+          ? 'Payment Settlement Failed (Retryable)'
+          : isConvConfirmed
+            ? `Conversion Confirmed · Payment ${userPayment?.status || 'Eligible'}`
+            : hasSub
+              ? userSubmission!.status === 'rejected'
+                ? 'Submission Rejected'
+                : `Submission ${userSubmission!.status === 'verified' ? 'Verified' : 'In Review'} · Awaiting Milestone`
+              : 'Tracking Initiated · Awaiting Submission';
+
+  const nextMilestoneGuidance: NextMilestoneGuidance | null =
+    paymentStepStatus === 'completed'
+      ? null
+      : {
+          currentMilestone: activeStep.eventName,
+          nextExpectedEvent:
+            activeStep.nextExpectedMilestone ||
+            configuredEvents[0]?.name ||
+            'Payment Settlement',
+          instructions: !hasSub
+            ? `Complete and submit the required "${campaign.templateId}" intake form for ${campaign.name} to register your participation.`
+            : !isConvConfirmed
+              ? `Complete the advertiser requirement: "${campaign.conversionCondition}" (Payable event: ${campaign.payableEventId}). Confirmation is recorded automatically when the advertiser fires a verified postback within the ${SUBMISSION_CONFIRMATION_WINDOW_DAYS}-day window.`
+              : `Your conversion (${approvedConversion?.conversionId}) is confirmed. Payout of ${formatINR(contractualUserPayoutInr)} is processed by CrosX Finance upon verified gateway settlement.`,
+          currentStatus: currentEventStatus,
+          lastUpdated: latestStep?.timestamp || initiatedAt,
+        };
+
+  return {
+    ok: true,
+    error: null,
+    campaign: {
+      id: campaign.id,
+      offerId: campaign.offerId,
+      name: campaign.name,
+      brand: campaign.brand,
+      category: campaign.category,
+      description: campaign.description,
+      status: campaign.status,
+      trackingMethod: campaign.trackingMethod,
+      templateId: campaign.templateId,
+      payableEventId: campaign.payableEventId,
+      conversionCondition: campaign.conversionCondition,
+      eligible: campaign.status === 'active',
+    },
+    trackingReference,
+    maskedUpi,
+    upiHash,
+    clickId: resolvedClickId,
+    subId: resolvedSubId,
+    currentEventStatus,
+    latestEventTimestamp: latestStep?.timestamp || initiatedAt,
+    applicablePayoutInr: userPayment?.amountInr ?? contractualUserPayoutInr,
+    payoutStatusLabel:
+      paymentStepStatus === 'completed'
+        ? `Paid (${userPayment?.gatewayReference})`
+        : paymentStepStatus === 'sandbox_mock'
+          ? 'Sandbox Mock (No Live Transfer)'
+          : isConvConfirmed
+            ? `Eligible (${userPayment?.status || 'Pending Settlement'})`
+            : 'Subject to Milestone Completion',
+    overallProgressPercent,
+    timeline,
+    nextMilestoneGuidance,
+    hasPersistedSubmission: hasSub,
+    submissionId: userSubmission?.id ?? null,
+    conversionId: approvedConversion?.conversionId ?? null,
+    paymentId: userPayment?.id ?? null,
+  };
+}
+
+export interface ReferralTrackerTimelineStep {
+  id: string;
+  stageCategory:
+    | 'Referral Attribution'
+    | 'Qualification'
+    | 'Payout Eligibility'
+    | 'Payment Completion';
+  eventName: string;
+  status: TrackerTimelineMilestoneStatus;
+  statusLabel: string;
+  timestamp: string | null;
+  detail: string;
+}
+
+export interface AuthorizedReferralTrackerRecordView {
+  referralId: string;
+  campaignId: string;
+  offerId: string;
+  campaignName: string;
+  referringUserName: string;
+  referringUserMaskedUpi: string;
+  referrerId: string;
+  referredUserName: string;
+  referredUserMaskedUpi: string;
+  currentReferralStatus: 'Attributed (Pending Qualification)' | 'Qualified & Approved' | 'Rejected (Policy Violation)';
+  qualificationStatus: 'Qualified' | 'Pending Milestone' | 'Disqualified';
+  payoutEligibilityStatus: 'Eligible for Payout' | 'Not Yet Eligible' | 'Ineligible';
+  paymentStatus: 'Paid' | 'Processing' | 'Pending' | 'Failed' | 'Reversed' | 'Sandbox Mock (Unsettled)' | 'Not Queued';
+  paymentTransactionReference: string;
+  configuredReferralPayoutInr: number;
+  isCustomPayoutOverride: boolean;
+  applicablePayableEvent: string;
+  latestEventName: string;
+  latestEventTimestamp: string;
+  sameUpiFlagged: boolean;
+  notes: string;
+  timeline: ReferralTrackerTimelineStep[];
+}
+
+export interface UniversalReferralTrackerEvaluation {
+  ok: boolean;
+  error: string | null;
+  sameUpiCollisionBlocked: boolean;
+  duplicateReferralBlocked: boolean;
+  campaign: {
+    id: string;
+    offerId: string;
+    name: string;
+    brand: string;
+    status: CampaignRecord['status'];
+    referralEnabled: boolean;
+    configuredReferralPayoutInr: number;
+    isCustomOverride: boolean;
+    applicablePayableEvent: string;
+    attributionModel: 'first_referrer' | 'last_referrer';
+    sameUpiPolicyEnabled: boolean;
+  } | null;
+  referrerMaskedUpi: string;
+  referrerUpiHash: string;
+  authorizedRecords: AuthorizedReferralTrackerRecordView[];
+}
+
+const DEMO_REFERRER_UPI_HASH_TO_PARTNER_ID: Record<string, string> = {};
+
+/**
+ * Evaluates Universal Referral Tracker state with strict record-level access control,
+ * Same-UPI collision detection, custom campaign referral payout resolution, and
+ * explicit separation between Referral Attribution, Qualification, Payout Eligibility, and Payment Completion.
+ */
+export function evaluateUniversalReferralTracker(
+  input: {
+    campaignIdOrOfferId: string;
+    referrerName: string;
+    referrerUpiId: string;
+    referredUserName?: string;
+    referredUserUpiId?: string;
+  },
+  context: {
+    campaigns: CampaignRecord[];
+    referrals: ReferralRecord[];
+    submissions: {
+      id: string;
+      campaignId: string;
+      referralId?: string | null;
+      status: string;
+      timestamp: string;
+    }[];
+    payments: PaymentRecord[];
+    rates?: Record<string, number | undefined>;
+  }
+): UniversalReferralTrackerEvaluation {
+  const rates = context.rates ?? DEFAULT_EXCHANGE_RATES_TO_INR;
+  const targetKey = (input.campaignIdOrOfferId || '').trim().toLowerCase();
+  const campaign = context.campaigns.find(
+    (c) =>
+      c.id.toLowerCase() === targetKey ||
+      (c.offerId || '').toLowerCase() === targetKey
+  );
+
+  if (!campaign) {
+    return {
+      ok: false,
+      error: `Referral Campaign "${input.campaignIdOrOfferId || 'None'}" could not be resolved.`,
+      sameUpiCollisionBlocked: false,
+      duplicateReferralBlocked: false,
+      campaign: null,
+      referrerMaskedUpi: '—',
+      referrerUpiHash: '',
+      authorizedRecords: [],
+    };
+  }
+
+  const effectiveRefPayout = getCampaignEffectiveReferralPayoutInINR(
+    campaign,
+    rates
+  );
+  const referralEnabled =
+    Boolean(campaign.advancedOptions?.referralFeaturesEnabled) ||
+    effectiveRefPayout.amountInr > 0;
+
+  const campaignSummary = {
+    id: campaign.id,
+    offerId: campaign.offerId,
+    name: campaign.name,
+    brand: campaign.brand,
+    status: campaign.status,
+    referralEnabled,
+    configuredReferralPayoutInr: effectiveRefPayout.amountInr,
+    isCustomOverride: effectiveRefPayout.isCustomOverride,
+    applicablePayableEvent: effectiveRefPayout.eventIdentifier,
+    attributionModel:
+      campaign.advancedOptions?.referralAttributionModel || 'first_referrer',
+    sameUpiPolicyEnabled: Boolean(
+      campaign.advancedOptions?.sameUpiIdEnabled ?? true
+    ),
+  };
+
+  if (!input.referrerName || input.referrerName.trim().length < 2) {
+    return {
+      ok: false,
+      error: 'Please enter the referring user’s full name (at least 2 characters).',
+      sameUpiCollisionBlocked: false,
+      duplicateReferralBlocked: false,
+      campaign: campaignSummary,
+      referrerMaskedUpi: '—',
+      referrerUpiHash: '',
+      authorizedRecords: [],
+    };
+  }
+
+  const referrerUpiVal = validateAndNormalizeUpiId(input.referrerUpiId);
+  if (!referrerUpiVal.valid) {
+    return {
+      ok: false,
+      error: `Referring User UPI Error: ${referrerUpiVal.error}`,
+      sameUpiCollisionBlocked: false,
+      duplicateReferralBlocked: false,
+      campaign: campaignSummary,
+      referrerMaskedUpi: '—',
+      referrerUpiHash: '',
+      authorizedRecords: [],
+    };
+  }
+
+  // If referred user UPI is provided, validate & check Same-UPI policy
+  let referredUpiVal: UpiValidationResult | null = null;
+  if (input.referredUserUpiId && input.referredUserUpiId.trim().length > 0) {
+    referredUpiVal = validateAndNormalizeUpiId(input.referredUserUpiId);
+    if (!referredUpiVal.valid) {
+      return {
+        ok: false,
+        error: `Referred Person UPI Error: ${referredUpiVal.error}`,
+        sameUpiCollisionBlocked: false,
+        duplicateReferralBlocked: false,
+        campaign: campaignSummary,
+        referrerMaskedUpi: referrerUpiVal.maskedUpi,
+        referrerUpiHash: referrerUpiVal.upiHash,
+        authorizedRecords: [],
+      };
+    }
+
+    if (
+      referrerUpiVal.normalizedUpi === referredUpiVal.normalizedUpi ||
+      referrerUpiVal.upiHash === referredUpiVal.upiHash
+    ) {
+      return {
+        ok: false,
+        error:
+          'Same-UPI Policy Violation: Referring user and referred person cannot share the same UPI ID. Self-referral attribution is blocked.',
+        sameUpiCollisionBlocked: true,
+        duplicateReferralBlocked: false,
+        campaign: campaignSummary,
+        referrerMaskedUpi: referrerUpiVal.maskedUpi,
+        referrerUpiHash: referrerUpiVal.upiHash,
+        authorizedRecords: [],
+      };
+    }
+  }
+
+  // Record-level authorization: only return referral records owned by this referrer
+  const mappedPartnerId =
+    DEMO_REFERRER_UPI_HASH_TO_PARTNER_ID[referrerUpiVal.upiHash];
+  const cleanReferrerName = input.referrerName.trim().toLowerCase();
+
+  const matchingReferrals = context.referrals.filter((r) => {
+    if (r.campaignId !== campaign.id) return false;
+    if (mappedPartnerId && r.referrerId === mappedPartnerId) return true;
+    const matchesHashInId = r.referrerId
+      .toLowerCase()
+      .includes(
+        referrerUpiVal.upiHash
+          .replace('upi_sha256_', '')
+          .slice(0, 6)
+          .toLowerCase()
+      );
+    const matchesExactReferrerName =
+      cleanReferrerName.length >= 2 &&
+      r.referrerName.trim().toLowerCase() === cleanReferrerName;
+    return matchesHashInId || matchesExactReferrerName;
+  });
+
+  const authorizedRecords: AuthorizedReferralTrackerRecordView[] =
+    matchingReferrals.map((ref) => {
+      // Preserve historical configured payout on existing records if present, otherwise use campaign's effective referral payout
+      const recordPayoutInr =
+        ref.payoutAmount > 0
+          ? getReferralPayoutInINR(ref, rates)
+          : effectiveRefPayout.amountInr;
+
+      const linkedSub = context.submissions.find(
+        (s) => s.referralId === ref.id && s.campaignId === campaign.id
+      );
+
+      const refPayment = context.payments.find(
+        (p) =>
+          p.recipientType === 'Referral' &&
+          p.relatedConversionId.toLowerCase() === ref.id.toLowerCase()
+      );
+
+      const isAttributed = true;
+      const isRejected = ref.status === 'rejected' || ref.sameUpiFlagged;
+      const isQualified = !isRejected && ref.conversionCompleted && ref.status === 'approved';
+      const isPayoutEligible = isQualified;
+
+      let paymentStatus: AuthorizedReferralTrackerRecordView['paymentStatus'] =
+        'Not Queued';
+      let paymentRef = '—';
+      let isPaymentCompleted = false;
+
+      if (refPayment) {
+        paymentRef = refPayment.gatewayReference || '—';
+        if (
+          refPayment.status === 'Paid' &&
+          refPayment.executionMode === 'live_reconciled'
+        ) {
+          paymentStatus = 'Paid';
+          isPaymentCompleted = true;
+        } else if (
+          refPayment.status === 'Paid' &&
+          refPayment.executionMode === 'sandbox_mock'
+        ) {
+          paymentStatus = 'Sandbox Mock (Unsettled)';
+        } else {
+          paymentStatus = refPayment.status;
+        }
+      }
+
+      const timeline: ReferralTrackerTimelineStep[] = [
+        {
+          id: `${ref.id}_opened`,
+          stageCategory: 'Referral Attribution',
+          eventName: 'Referral Link Opened',
+          status: 'completed',
+          statusLabel: 'Completed',
+          timestamp: ref.createdAt,
+          detail: `Referral context resolved for ${campaign.name} (${campaign.offerId}).`,
+        },
+        {
+          id: `${ref.id}_attributed`,
+          stageCategory: 'Referral Attribution',
+          eventName: 'Referral Attributed',
+          status: isRejected ? 'failed' : isAttributed ? 'completed' : 'upcoming',
+          statusLabel: isRejected
+            ? 'Rejected (Policy Violation)'
+            : `Attributed (${ref.attributionModel === 'last_referrer' ? 'Last Referrer' : 'First Referrer'})`,
+          timestamp: ref.createdAt,
+          detail: isRejected
+            ? ref.notes || 'Referral attribution rejected due to compliance / Same-UPI policy.'
+            : `Referral ${ref.id} linked between referrer ${ref.referrerName} and referred user ${ref.referredUserName}.`,
+        },
+        {
+          id: `${ref.id}_submission`,
+          stageCategory: 'Qualification',
+          eventName: 'Required Submission Received',
+          status: isRejected
+            ? 'failed'
+            : linkedSub || ref.conversionCompleted
+              ? 'completed'
+              : 'current',
+          statusLabel: linkedSub
+            ? `Submission ${linkedSub.id}`
+            : ref.conversionCompleted
+              ? 'Submission Verified'
+              : 'Awaiting Referred User Submission',
+          timestamp: linkedSub?.timestamp || (ref.conversionCompleted ? ref.createdAt : null),
+          detail: linkedSub
+            ? `Referred user completed campaign submission ${linkedSub.id}.`
+            : 'Referred user must submit the required campaign intake form.',
+        },
+        {
+          id: `${ref.id}_qualified`,
+          stageCategory: 'Qualification',
+          eventName: `Qualification Event Achieved (${ref.linkedEventIdentifier})`,
+          status: isRejected
+            ? 'failed'
+            : isQualified
+              ? 'completed'
+              : ref.conversionCompleted
+                ? 'current'
+                : 'upcoming',
+          statusLabel: isRejected
+            ? 'Disqualified'
+            : isQualified
+              ? 'Qualification Confirmed'
+              : ref.conversionCompleted
+                ? 'Under Final Review'
+                : 'Pending Milestone',
+          timestamp: isQualified ? ref.createdAt : null,
+          detail: isQualified
+            ? `Referred user achieved payable milestone "${ref.linkedEventIdentifier}".`
+            : `Requires referred user to complete "${ref.linkedEventIdentifier}" and pass compliance verification.`,
+        },
+        {
+          id: `${ref.id}_eligible`,
+          stageCategory: 'Payout Eligibility',
+          eventName: 'Referral Payout Became Eligible',
+          status: isPayoutEligible ? 'completed' : 'upcoming',
+          statusLabel: isPayoutEligible
+            ? `Eligible (${formatINR(recordPayoutInr)})`
+            : 'Not Yet Eligible',
+          timestamp: isPayoutEligible ? refPayment?.createdDate || ref.createdAt : null,
+          detail: isPayoutEligible
+            ? `Configured referral reward of ${formatINR(recordPayoutInr)} unlocked for settlement.`
+            : 'Referral attribution alone does not unlock payout eligibility until qualification is approved.',
+        },
+        {
+          id: `${ref.id}_paid`,
+          stageCategory: 'Payment Completion',
+          eventName: 'Referral Payment Completed',
+          status: isPaymentCompleted
+            ? 'completed'
+            : paymentStatus === 'Sandbox Mock (Unsettled)'
+              ? 'sandbox_mock'
+              : paymentStatus === 'Processing' || paymentStatus === 'Pending'
+                ? 'current'
+                : paymentStatus === 'Failed' || paymentStatus === 'Reversed'
+                  ? 'failed'
+                  : 'upcoming',
+          statusLabel: isPaymentCompleted
+            ? `Paid (${paymentRef})`
+            : paymentStatus === 'Not Queued'
+              ? 'Awaiting Settlement'
+              : `${paymentStatus} (${paymentRef})`,
+          timestamp: refPayment?.paidDate || refPayment?.createdDate || null,
+          detail: isPaymentCompleted
+            ? `Verified referral payout of ${formatINR(recordPayoutInr)} settled via ${refPayment?.paymentMethod} (Ref: ${paymentRef}).`
+            : paymentStatus === 'Sandbox Mock (Unsettled)'
+              ? `Sandbox test run (${paymentRef}); not counted as a completed bank transfer.`
+              : paymentStatus === 'Reversed'
+                ? `Referral payout reversed (${paymentRef}): ${refPayment?.failureReason || 'Compliance clawback'}.`
+                : 'Marked Paid only after a verified payment record confirms bank/gateway settlement.',
+        },
+      ];
+
+      const completedTimeline = timeline.filter(
+        (s) =>
+          s.status === 'completed' ||
+          s.status === 'current' ||
+          s.status === 'failed' ||
+          s.status === 'sandbox_mock'
+      );
+      const latestStep =
+        completedTimeline[completedTimeline.length - 1] || timeline[0];
+
+      return {
+        referralId: ref.id,
+        campaignId: ref.campaignId,
+        offerId: ref.offerId,
+        campaignName: ref.campaignName,
+        referringUserName: ref.referrerName,
+        referringUserMaskedUpi: referrerUpiVal.maskedUpi,
+        referrerId: ref.referrerId,
+        referredUserName: ref.referredUserName,
+        referredUserMaskedUpi: `vpa***${ref.referredUpiHash.slice(-4)}@upi`,
+        currentReferralStatus: isRejected
+          ? 'Rejected (Policy Violation)'
+          : isQualified
+            ? 'Qualified & Approved'
+            : 'Attributed (Pending Qualification)',
+        qualificationStatus: isRejected
+          ? 'Disqualified'
+          : isQualified
+            ? 'Qualified'
+            : 'Pending Milestone',
+        payoutEligibilityStatus: isRejected
+          ? 'Ineligible'
+          : isPayoutEligible
+            ? 'Eligible for Payout'
+            : 'Not Yet Eligible',
+        paymentStatus,
+        paymentTransactionReference: paymentRef,
+        configuredReferralPayoutInr: recordPayoutInr,
+        isCustomPayoutOverride:
+          effectiveRefPayout.isCustomOverride ||
+          recordPayoutInr !== getCampaignReferralPayoutInINR(campaign, rates),
+        applicablePayableEvent:
+          ref.linkedEventIdentifier || effectiveRefPayout.eventIdentifier,
+        latestEventName: latestStep.eventName,
+        latestEventTimestamp: latestStep.timestamp || ref.createdAt,
+        sameUpiFlagged: ref.sameUpiFlagged,
+        notes: ref.notes,
+        timeline,
+      };
+    });
+
+  return {
+    ok: true,
+    error: null,
+    sameUpiCollisionBlocked: false,
+    duplicateReferralBlocked: false,
+    campaign: campaignSummary,
+    referrerMaskedUpi: referrerUpiVal.maskedUpi,
+    referrerUpiHash: referrerUpiVal.upiHash,
+    authorizedRecords,
+  };
+}
+
+// ============================================================================
+// SHAREABLE UNIVERSAL TRACKER LINKS & OPEN-EVENT ANALYTICS
+// ============================================================================
+
+export type UniversalTrackerOpenEventType =
+  | 'universal_campaign_tracker_open'
+  | 'universal_referral_tracker_open';
+
+export const UNIVERSAL_TRACKER_DEDUP_WINDOW_MINUTES = 30;
+
+export interface UniversalShareableTrackerLinks {
+  origin: string;
+  campaignTrackerRoute: string;
+  campaignTrackerUrl: string;
+  referralTrackerRoute: string;
+  referralTrackerUrl: string;
+}
+
+/**
+ * Generates permanent, publicly accessible shareable URLs for the
+ * Universal Campaign Tracker (/track/campaign) and Universal Referral Tracker (/track/referral)
+ * using the configured production origin or current browser/request origin.
+ * Never embeds raw UPI IDs, personal information, or secret credentials.
+ */
+export function buildUniversalShareableTrackerLinks(
+  runtimeOrigin?: string
+): UniversalShareableTrackerLinks {
+  const configuredDomain =
+    typeof process !== 'undefined' && process.env?.NEXT_PUBLIC_CROSX_DOMAIN
+      ? process.env.NEXT_PUBLIC_CROSX_DOMAIN.trim()
+      : 'https://admin.as.crosx.in';
+
+  const rawOrigin =
+    (runtimeOrigin && runtimeOrigin.trim()) ||
+    configuredDomain ||
+    'https://admin.as.crosx.in';
+
+  const cleanOrigin = rawOrigin.replace(/\/+$/, '');
+  const campaignTrackerRoute = '/track/campaign';
+  const referralTrackerRoute = '/track/referral';
+
+  return {
+    origin: cleanOrigin,
+    campaignTrackerRoute,
+    campaignTrackerUrl: `${cleanOrigin}${campaignTrackerRoute}`,
+    referralTrackerRoute,
+    referralTrackerUrl: `${cleanOrigin}${referralTrackerRoute}`,
+  };
+}
+
+export interface UniversalTrackerOpenEvent {
+  id: string;
+  eventType: UniversalTrackerOpenEventType;
+  visitorFingerprint: string;
+  campaignId: string | null;
+  offerId: string | null;
+  device: 'Desktop' | 'Mobile' | 'Tablet';
+  os: string;
+  isBotFiltered: boolean;
+  isDuplicateWithinWindow: boolean;
+  timestamp: string;
+}
+
+export interface UniversalTrackerKpiSummary {
+  /** Primary KPI 1: Deduplicated non-bot visits recorded for Universal Campaign Tracker */
+  universalCampaignTrackerClicks: number;
+  /** Total non-bot opens recorded for Universal Campaign Tracker */
+  universalCampaignTrackerTotalVisits: number;
+  /** Automated/bot opens filtered out for Universal Campaign Tracker */
+  universalCampaignTrackerBotFiltered: number;
+  /** Primary KPI 2: Deduplicated non-bot visits recorded for Universal Referral Tracker */
+  referralTrackerClicks: number;
+  /** Total non-bot opens recorded for Universal Referral Tracker */
+  referralTrackerTotalVisits: number;
+  /** Automated/bot opens filtered out for Universal Referral Tracker */
+  referralTrackerBotFiltered: number;
+  /** Primary KPI 3: Currently active, valid provisioned tracking configurations */
+  activeTrackers: number;
+  /** Total provisioned tracker configurations */
+  totalTrackers: number;
+}
+
+const BOT_OR_PREVIEW_USER_AGENT_REGEX =
+  /(googlebot|bingbot|slurp|duckduckbot|baiduspider|yandexbot|facebookexternalhit|twitterbot|linkedinbot|whatsapp|telegrambot|discordbot|curl\/|wget\/|python-requests|scrapy|postmanruntime|lighthouse|gtmetrix|pingdom|uptimerobot)/i;
+
+/**
+ * Identifies automated crawlers, social-media link previewers (WhatsApp/Telegram/Twitter bots),
+ * and CLI scrapers so link previews in chat apps do not inflate human tracker click counts.
+ */
+export function isAutomatedOrBotUserAgent(userAgent: string): boolean {
+  const ua = (userAgent || '').trim();
+  if (!ua) return false;
+  return BOT_OR_PREVIEW_USER_AGENT_REGEX.test(ua);
+}
+
+/**
+ * Generates an opaque, privacy-preserving visitor fingerprint hash from IP and User-Agent
+ * so duplicate visits can be deduplicated without storing raw PII in analytics events.
+ */
+export function buildTrackerVisitorFingerprint(
+  ipAddress: string,
+  userAgent: string
+): string {
+  const normalized = `${(ipAddress || '0.0.0.0').trim().toLowerCase()}|${(
+    userAgent || 'unknown'
+  )
+    .trim()
+    .toLowerCase()}`;
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < normalized.length; i++) {
+    const ch = normalized.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= ch ^ (i & 0xff);
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  const hex1 = (h1 >>> 0).toString(16).padStart(8, '0');
+  const hex2 = (h2 >>> 0).toString(16).padStart(8, '0').slice(0, 4);
+  return `vfp_${hex1}${hex2}`;
+}
+
+/**
+ * Evaluates and constructs a Universal Tracker open event with bot filtering
+ * and session-window deduplication (default 30 minutes per visitor fingerprint and tracker type).
+ */
+export function evaluateUniversalTrackerOpenEvent(input: {
+  id?: string;
+  eventType: UniversalTrackerOpenEventType;
+  ipAddress: string;
+  userAgent: string;
+  visitorFingerprintOverride?: string;
+  campaignId?: string | null;
+  offerId?: string | null;
+  device?: 'Desktop' | 'Mobile' | 'Tablet';
+  os?: string;
+  timestamp?: string;
+  existingEvents: UniversalTrackerOpenEvent[];
+  dedupWindowMinutes?: number;
+}): {
+  event: UniversalTrackerOpenEvent;
+  countedAsUniqueClick: boolean;
+} {
+  const nowIso = input.timestamp || new Date().toISOString();
+  const nowMs = new Date(nowIso).getTime();
+  const windowMs =
+    (input.dedupWindowMinutes ?? UNIVERSAL_TRACKER_DEDUP_WINDOW_MINUTES) *
+    60 *
+    1000;
+
+  const isBotFiltered = isAutomatedOrBotUserAgent(input.userAgent);
+  const visitorFingerprint =
+    input.visitorFingerprintOverride?.trim() ||
+    buildTrackerVisitorFingerprint(input.ipAddress, input.userAgent);
+
+  const isDuplicateWithinWindow =
+    !isBotFiltered &&
+    input.existingEvents.some((existing) => {
+      if (existing.isBotFiltered) return false;
+      if (existing.eventType !== input.eventType) return false;
+      if (existing.visitorFingerprint !== visitorFingerprint) return false;
+      const existingMs = new Date(existing.timestamp).getTime();
+      if (Number.isNaN(existingMs) || Number.isNaN(nowMs)) return false;
+      return Math.abs(nowMs - existingMs) <= windowMs;
+    });
+
+  const event: UniversalTrackerOpenEvent = {
+    id:
+      input.id ||
+      `UTO-${Math.floor(100000 + Math.random() * 900000)}`,
+    eventType: input.eventType,
+    visitorFingerprint,
+    campaignId: input.campaignId ?? null,
+    offerId: input.offerId ?? null,
+    device: input.device || 'Desktop',
+    os: input.os || 'Linux / Unix',
+    isBotFiltered,
+    isDuplicateWithinWindow,
+    timestamp: nowIso,
+  };
+
+  return {
+    event,
+    countedAsUniqueClick: !isBotFiltered && !isDuplicateWithinWindow,
+  };
+}
+
+/**
+ * Calculates the 3 primary KPIs for the Attribution Tracker page:
+ * 1. Universal Campaign Tracker Clicks (deduplicated non-bot universal_campaign_tracker_open events)
+ * 2. Referral Tracker Clicks (deduplicated non-bot universal_referral_tracker_open events)
+ * 3. Active Trackers (active, valid provisioned tracker configurations)
+ * Never substitutes campaign clicks, conversions, or payouts for universal tracker clicks.
+ */
+export function calculateUniversalTrackerKpis(
+  trackers: TrackerRecord[],
+  openEvents: UniversalTrackerOpenEvent[],
+  campaigns?: Pick<CampaignRecord, 'id' | 'status'>[]
+): UniversalTrackerKpiSummary {
+  let universalCampaignTrackerClicks = 0;
+  let universalCampaignTrackerTotalVisits = 0;
+  let universalCampaignTrackerBotFiltered = 0;
+
+  let referralTrackerClicks = 0;
+  let referralTrackerTotalVisits = 0;
+  let referralTrackerBotFiltered = 0;
+
+  for (const evt of openEvents) {
+    if (evt.eventType === 'universal_campaign_tracker_open') {
+      if (evt.isBotFiltered) {
+        universalCampaignTrackerBotFiltered += 1;
+      } else {
+        universalCampaignTrackerTotalVisits += 1;
+        if (!evt.isDuplicateWithinWindow) {
+          universalCampaignTrackerClicks += 1;
+        }
+      }
+    } else if (evt.eventType === 'universal_referral_tracker_open') {
+      if (evt.isBotFiltered) {
+        referralTrackerBotFiltered += 1;
+      } else {
+        referralTrackerTotalVisits += 1;
+        if (!evt.isDuplicateWithinWindow) {
+          referralTrackerClicks += 1;
+        }
+      }
+    }
+  }
+
+  const activeCampaignIds = campaigns
+    ? new Set(
+        campaigns
+          .filter((c) => (c.status || '').toLowerCase() === 'active')
+          .map((c) => c.id)
+      )
+    : null;
+
+  const activeTrackers = trackers.filter((t) => {
+    if (t.status !== 'active') return false;
+    if (!t.trackingUrl || !t.trackingUrl.trim()) return false;
+    if (activeCampaignIds && !activeCampaignIds.has(t.campaignId)) {
+      return false;
+    }
+    return true;
+  }).length;
+
+  return {
+    universalCampaignTrackerClicks,
+    universalCampaignTrackerTotalVisits,
+    universalCampaignTrackerBotFiltered,
+    referralTrackerClicks,
+    referralTrackerTotalVisits,
+    referralTrackerBotFiltered,
+    activeTrackers,
+    totalTrackers: trackers.length,
+  };
+}
+
+
 

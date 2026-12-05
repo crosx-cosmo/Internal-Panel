@@ -4,27 +4,33 @@ import { cva, type VariantProps } from 'class-variance-authority';
 import { cn } from '@/lib/utils';
 
 const buttonVariants = cva(
-  'inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg text-sm font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/60 disabled:pointer-events-none disabled:opacity-50 shrink-0 cursor-pointer',
+  'inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-full text-sm font-semibold transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E03609]/45 disabled:pointer-events-none disabled:opacity-45 shrink-0 cursor-pointer hover:-translate-y-[1px] active:translate-y-0 active:scale-[0.98] will-change-transform',
   {
     variants: {
       variant: {
         default:
-          'bg-blue-600 text-white hover:bg-blue-700 dark:bg-blue-600 dark:hover:bg-blue-500 shadow-xs',
+          'bg-gradient-to-r from-[#B9160A] via-[#DF2D0C] to-[#F35B1C] text-white shadow-[0_8px_20px_-6px_rgba(217,45,16,0.45)] hover:shadow-[0_12px_26px_-5px_rgba(217,45,16,0.6)] hover:brightness-105 border border-white/15 dark:from-[#C81E0D] dark:to-[#F2541B]',
+        brand:
+          'bg-gradient-to-r from-[#9E0E06] via-[#D92D10] to-[#FA681E] text-white shadow-[0_10px_24px_-6px_rgba(217,45,16,0.5)] hover:brightness-105 border border-white/15',
+        obsidian:
+          'bg-[#111111] text-white hover:bg-[#27272A] shadow-[0_8px_18px_-6px_rgba(0,0,0,0.3)] dark:bg-white dark:text-[#111111]',
+        pillWhite:
+          'bg-white text-[#111111] hover:bg-[#FAF8F5] shadow-[0_10px_25px_-6px_rgba(64,10,4,0.28)]',
         destructive:
-          'bg-red-600 text-white hover:bg-red-700 dark:bg-red-600 dark:hover:bg-red-500',
+          'bg-gradient-to-r from-[#B91C1C] to-[#EF4444] text-white shadow-[0_6px_16px_-4px_rgba(220,38,38,0.4)] hover:brightness-105',
         outline:
-          'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 hover:text-slate-900 dark:border-slate-800 dark:bg-[#0F1623] dark:text-slate-200 dark:hover:bg-slate-800/70',
+          'border border-[#DDD6CC] bg-[#FAF8F5] text-[#18181B] hover:bg-white hover:border-[#D92D10]/40 hover:text-[#B9160A] shadow-2xs dark:border-neutral-800 dark:bg-[#171210] dark:text-neutral-200 dark:hover:border-[#E03609]/50 dark:hover:bg-neutral-800/80',
         secondary:
-          'bg-slate-100 text-slate-800 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700',
+          'bg-[#F3EFEA] text-[#18181B] hover:bg-[#EAE3DC] border border-black/[0.05] dark:bg-neutral-800 dark:text-neutral-100 dark:hover:bg-neutral-700',
         ghost:
-          'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/60 dark:hover:text-white',
-        link: 'text-blue-600 underline-offset-4 hover:underline dark:text-blue-400',
+          'text-[#3F3F46] hover:bg-[#F5EFEA] hover:text-[#B9160A] dark:text-neutral-300 dark:hover:bg-neutral-800/60 dark:hover:text-white',
+        link: 'text-[#D92D10] underline-offset-4 hover:underline dark:text-[#FB7A24]',
       },
       size: {
-        default: 'h-9 px-4 py-2',
-        sm: 'h-8 rounded-md px-3 text-xs',
-        lg: 'h-10 rounded-lg px-5 text-sm',
-        icon: 'h-9 w-9',
+        default: 'h-10.5 px-5 py-2.5 text-sm',
+        sm: 'h-9.5 px-4 text-[13px]',
+        lg: 'h-12 px-7 text-base',
+        icon: 'h-10 w-10',
       },
     },
     defaultVariants: {

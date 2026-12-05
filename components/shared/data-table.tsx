@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   useReactTable,
   getCoreRowModel,
@@ -53,6 +53,11 @@ export interface BulkActionConfig<T> {
   onExecute: (selectedRows: T[], clearSelection: () => void) => void;
 }
 
+export interface ExportColumnConfig<T> {
+  header: string;
+  getValue: (row: T) => string | number;
+}
+
 interface DataTableProps<T extends Record<string, unknown>> {
   data: T[];
   columns: ColumnDef<T, unknown>[];
@@ -62,10 +67,14 @@ interface DataTableProps<T extends Record<string, unknown>> {
   dateKey?: keyof T;
   bulkActions?: BulkActionConfig<T>[];
   exportFilename?: string;
+  exportColumns?: ExportColumnConfig<T>[];
   emptyTitle?: string;
   emptyDescription?: string;
   onEmptyAction?: () => void;
   emptyActionLabel?: string;
+  isLoading?: boolean;
+  error?: string | null;
+  onRetry?: () => void;
   enableStateSimulation?: boolean;
 }
 
@@ -93,11 +102,14 @@ export function DataTable<T extends Record<string, unknown>>({
   dateKey,
   bulkActions = [],
   exportFilename = 'crosx-export.csv',
+  exportColumns,
   emptyTitle = 'No matching records found',
   emptyDescription = 'Adjust your active filters or search query to view records.',
   onEmptyAction,
   emptyActionLabel = 'Reset Filters',
-  enableStateSimulation = true,
+  isLoading = false,
+  error = null,
+  onRetry,
 }: DataTableProps<T>) {
   const { settings } = useCrosXStore();
   const [searchQuery, setSearchQuery] = useState('');
@@ -106,10 +118,16 @@ export function DataTable<T extends Record<string, unknown>>({
   const [sorting, setSorting] = useState<SortingState>([]);
   const [columnVisibility, setColumnVisibility] = useState<VisibilityState>({});
   const [rowSelection, setRowSelection] = useState<RowSelectionState>({});
-  const [simulatedState, setSimulatedState] = useState<'normal' | 'loading' | 'empty' | 'error'>('normal');
+  const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 10 });
+  const [tableRefreshing, setTableRefreshing] = useState(false);
+
+  // Reset pagination to page 0 when filters or search change
+  const facetsKey = JSON.stringify(activeFacets);
+  useEffect(() => {
+    setPagination((prev) => (prev.pageIndex === 0 ? prev : { ...prev, pageIndex: 0 }));
+  }, [searchQuery, facetsKey, datePreset]);
 
   const filteredData = useMemo(() => {
-    if (simulatedState === 'empty') return [];
     return filterRecordsByQueryAndFacets(data, {
       searchQuery,
       searchKeys,
@@ -117,7 +135,7 @@ export function DataTable<T extends Record<string, unknown>>({
       dateKey,
       datePreset,
     });
-  }, [data, searchQuery, searchKeys, activeFacets, dateKey, datePreset, simulatedState]);
+  }, [data, searchQuery, searchKeys, activeFacets, dateKey, datePreset]);
 
   const table = useReactTable({
     data: filteredData,
@@ -126,18 +144,15 @@ export function DataTable<T extends Record<string, unknown>>({
       sorting,
       columnVisibility,
       rowSelection,
+      pagination,
     },
     onSortingChange: setSorting,
     onColumnVisibilityChange: setColumnVisibility,
     onRowSelectionChange: setRowSelection,
+    onPaginationChange: setPagination,
     getCoreRowModel: getCoreRowModel(),
     getSortedRowModel: getSortedRowModel(),
     getPaginationRowModel: getPaginationRowModel(),
-    initialState: {
-      pagination: {
-        pageSize: 10,
-      },
-    },
   });
 
   const selectedRows = table.getFilteredSelectedRowModel().rows.map((r) => r.original);
@@ -151,7 +166,6 @@ export function DataTable<T extends Record<string, unknown>>({
     setSearchQuery('');
     setDatePreset('all');
     setActiveFacets({});
-    setSimulatedState('normal');
   };
 
   const handleExportCsv = () => {
@@ -160,15 +174,27 @@ export function DataTable<T extends Record<string, unknown>>({
       toast.error('No records available to export');
       return;
     }
-    const headers = Object.keys(rowsToExport[0]);
-    const csvLines = [
-      headers.join(','),
-      ...rowsToExport.map((row) =>
-        headers
-          .map((h) => `"${String(row[h] ?? '').replace(/"/g, '""')}"`)
-          .join(',')
-      ),
-    ];
+    let csvLines: string[];
+    if (exportColumns && exportColumns.length > 0) {
+      csvLines = [
+        exportColumns.map((c) => `"${c.header.replace(/"/g, '""')}"`).join(','),
+        ...rowsToExport.map((row) =>
+          exportColumns
+            .map((c) => `"${String(c.getValue(row) ?? '').replace(/"/g, '""')}"`)
+            .join(',')
+        ),
+      ];
+    } else {
+      const headers = Object.keys(rowsToExport[0]);
+      csvLines = [
+        headers.join(','),
+        ...rowsToExport.map((row) =>
+          headers
+            .map((h) => `"${String(row[h] ?? '').replace(/"/g, '""')}"`)
+            .join(',')
+        ),
+      ];
+    }
     const blob = new Blob([csvLines.join('\n')], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -182,34 +208,59 @@ export function DataTable<T extends Record<string, unknown>>({
     toast.success(`Exported ${rowsToExport.length} records (INR standardized) to ${exportFilename}`);
   };
 
+  const currentPageIndex = table.getState().pagination.pageIndex;
+  const totalPages = Math.max(1, table.getPageCount());
+
+  const pageNumberItems = useMemo(() => {
+    if (totalPages <= 5) {
+      return Array.from({ length: totalPages }, (_, i) => i);
+    }
+    const items: (number | 'ellipsis-left' | 'ellipsis-right')[] = [0];
+    if (currentPageIndex > 2) {
+      items.push('ellipsis-left');
+    }
+    const start = Math.max(1, currentPageIndex - 1);
+    const end = Math.min(totalPages - 2, currentPageIndex + 1);
+    for (let i = start; i <= end; i++) {
+      items.push(i);
+    }
+    if (currentPageIndex < totalPages - 3) {
+      items.push('ellipsis-right');
+    }
+    items.push(totalPages - 1);
+    return items;
+  }, [currentPageIndex, totalPages]);
+
   return (
-    <div className="space-y-3">
-      {/* Filter & Controls Toolbar */}
-      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-        <div className="flex flex-1 flex-wrap items-center gap-2">
-          <div className="relative w-full sm:w-64">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+    <div className="w-full space-y-[1.35rem]">
+      {/* Filter & Controls Bento Toolbar — Spacious Fluid % Layout, Minimal 0.5px Hairline Border & High-Readability REM Typography */}
+      <div className="flex w-full flex-col gap-[1rem] rounded-[1.75rem] border-[0.5px] border-black/[0.018] bg-white/95 backdrop-blur-md p-[1.25rem] sm:p-[1.5rem] shadow-[0_10px_28px_-10px_rgba(32,12,4,0.04)] lg:flex-row lg:items-center lg:justify-between dark:border-white/[0.035] dark:bg-[#171210]/95">
+        <div className="flex flex-1 flex-wrap items-center gap-[0.75rem]">
+          <div className="relative w-full sm:w-[22rem] max-w-full">
+            <Search className="pointer-events-none absolute left-[1.125rem] top-1/2 h-[1.05rem] w-[1.05rem] -translate-y-1/2 text-[#D95B16]" />
             <Input
               aria-label={searchPlaceholder}
               placeholder={searchPlaceholder}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="pl-8 h-9 text-xs"
+              className="pl-[2.75rem] pr-[2.5rem] h-[2.875rem] w-full rounded-full border-[0.5px] border-black/[0.03] bg-[#FAF8F5] text-[0.9375rem] font-medium focus:bg-white focus:border-[#E03609]"
             />
             {searchQuery && (
               <button
                 type="button"
                 aria-label="Clear search query"
-                onClick={() => setSearchQuery('')}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                onClick={() => {
+                  setSearchQuery('');
+                }}
+                className="absolute right-[0.875rem] top-1/2 -translate-y-1/2 rounded-full p-[0.25rem] text-[#71717A] hover:bg-[#F3EFEA] hover:text-[#111111] dark:hover:text-white cursor-pointer"
               >
-                <X className="h-3.5 w-3.5" />
+                <X className="h-[1rem] w-[1rem]" />
               </button>
             )}
           </div>
 
           {dateKey && (
-            <div className="w-auto min-w-[148px]">
+            <div className="w-auto min-w-[11.5rem]">
               <ThemedSelect
                 ariaLabel="Date range filter"
                 value={datePreset}
@@ -217,15 +268,15 @@ export function DataTable<T extends Record<string, unknown>>({
                   setDatePreset(val as 'all' | 'today' | '7d' | '30d' | '90d')
                 }
                 options={DATE_PRESET_OPTIONS}
-                prefixIcon={<Calendar className="h-3.5 w-3.5" />}
+                prefixIcon={<Calendar className="h-[1rem] w-[1rem]" />}
                 searchable={false}
-                triggerClassName="h-9 text-xs"
+                triggerClassName="h-[2.875rem] text-[0.9375rem] border-[0.5px] border-black/[0.03]"
               />
             </div>
           )}
 
           {facets.map((facet) => (
-            <div key={String(facet.key)} className="w-auto min-w-[145px]">
+            <div key={String(facet.key)} className="w-auto min-w-[11.25rem]">
               <ThemedSelect
                 ariaLabel={`Filter by ${facet.label}`}
                 prefixLabel={facet.label}
@@ -237,7 +288,7 @@ export function DataTable<T extends Record<string, unknown>>({
                   }))
                 }
                 options={[{ label: 'All', value: 'all' }, ...facet.options]}
-                triggerClassName="h-9 text-xs"
+                triggerClassName="h-[2.875rem] text-[0.9375rem] border-[0.5px] border-black/[0.03]"
               />
             </div>
           ))}
@@ -247,53 +298,55 @@ export function DataTable<T extends Record<string, unknown>>({
               variant="ghost"
               size="sm"
               onClick={resetAllFilters}
-              className="h-9 px-2.5 text-xs text-slate-500 hover:text-slate-900 dark:text-slate-400"
+              className="h-[2.875rem] px-[1.125rem] text-[0.9375rem] font-semibold text-[#D92D10] hover:bg-[#FFF3EC] hover:text-[#B9160A]"
             >
-              Reset
+              Reset Filters
             </Button>
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {enableStateSimulation && (
-            <div
-              role="group"
-              aria-label="View state mode"
-              className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-100/80 p-0.5 dark:border-slate-800 dark:bg-[#090D16]"
-            >
-              {(['normal', 'loading', 'empty', 'error'] as const).map((mode) => (
-                <button
-                  key={mode}
-                  type="button"
-                  onClick={() => setSimulatedState(mode)}
-                  className={cn(
-                    'rounded-md px-2 py-1 text-[11px] font-medium capitalize transition-colors cursor-pointer whitespace-nowrap',
-                    simulatedState === mode
-                      ? 'bg-white text-slate-900 shadow-2xs dark:bg-slate-800 dark:text-white'
-                      : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
-                  )}
-                >
-                  {mode === 'normal' ? 'Live Data' : mode}
-                </button>
-              ))}
-            </div>
-          )}
+        <div className="flex flex-wrap items-center gap-[0.65rem]">
+          <Button
+            variant="outline"
+            size="sm"
+            aria-label="Refresh table telemetry"
+            onClick={() => {
+              setTableRefreshing(true);
+              window.setTimeout(() => {
+                setTableRefreshing(false);
+                toast.success('Table telemetry synchronized');
+              }, 380);
+            }}
+            className="h-[2.875rem] px-[1.125rem] text-[0.9375rem] border-[0.5px] border-black/[0.03]"
+          >
+            <RefreshCw
+              className={cn(
+                'h-[1rem] w-[1rem] text-[#D95B16]',
+                (isLoading || tableRefreshing) && 'animate-spin'
+              )}
+            />
+            <span className="hidden sm:inline">Refresh</span>
+          </Button>
 
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="outline" size="sm" className="h-9 text-xs">
-                <SlidersHorizontal className="h-3.5 w-3.5" />
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-[2.875rem] px-[1.125rem] text-[0.9375rem] border-[0.5px] border-black/[0.03]"
+              >
+                <SlidersHorizontal className="h-[1rem] w-[1rem] text-[#D95B16]" />
                 <span>Columns</span>
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-44">
+            <DropdownMenuContent align="end" className="w-[13.5rem]">
               {table
                 .getAllColumns()
                 .filter((col) => col.getCanHide())
                 .map((column) => (
                   <DropdownMenuCheckboxItem
                     key={column.id}
-                    className="capitalize"
+                    className="capitalize text-[0.875rem] py-[0.5rem]"
                     checked={column.getIsVisible()}
                     onCheckedChange={(val) => column.toggleVisibility(!!val)}
                   >
@@ -304,12 +357,12 @@ export function DataTable<T extends Record<string, unknown>>({
           </DropdownMenu>
 
           <Button
-            variant="outline"
+            variant="obsidian"
             size="sm"
             onClick={handleExportCsv}
-            className="h-9 text-xs"
+            className="h-[2.875rem] px-[1.35rem] text-[0.9375rem]"
           >
-            <Download className="h-3.5 w-3.5" />
+            <Download className="h-[1rem] w-[1rem]" />
             <span>Export CSV</span>
           </Button>
         </div>
@@ -317,21 +370,21 @@ export function DataTable<T extends Record<string, unknown>>({
 
       {/* Bulk Action Bar */}
       {selectedRows.length > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-blue-500/30 bg-blue-500/5 px-4 py-2.5 dark:bg-blue-500/10">
-          <div className="flex items-center gap-2 text-xs font-medium text-blue-700 dark:text-blue-300">
-            <span className="font-mono font-semibold tabular-nums">
+        <div className="flex w-full flex-wrap items-center justify-between gap-[0.875rem] rounded-[1.35rem] border-[0.5px] border-[#F2541B]/18 bg-gradient-to-r from-[#FFF3EC] to-[#FFF9F5] px-[1.35rem] py-[0.875rem] shadow-2xs dark:border-[#E03609]/25 dark:from-[#E03609]/15 dark:to-[#171210]">
+          <div className="flex items-center gap-[0.65rem] text-[0.9375rem] font-semibold text-[#B9160A] dark:text-[#FB7A24]">
+            <span className="inline-flex h-[1.6rem] min-w-[1.6rem] items-center justify-center rounded-full bg-[#E03609] px-[0.5rem] font-mono text-[0.75rem] font-bold text-white tabular-nums">
               {selectedRows.length}
             </span>
             <span>row{selectedRows.length > 1 ? 's' : ''} selected</span>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-[0.65rem]">
             {bulkActions.map((action, idx) => (
               <Button
                 key={idx}
                 size="sm"
                 variant={action.variant ?? 'default'}
                 onClick={() => action.onExecute(selectedRows, () => setRowSelection({}))}
-                className="h-7 text-xs"
+                className="h-[2.375rem] text-[0.875rem]"
               >
                 {action.label}
               </Button>
@@ -340,7 +393,7 @@ export function DataTable<T extends Record<string, unknown>>({
               size="sm"
               variant="ghost"
               onClick={() => setRowSelection({})}
-              className="h-7 text-xs"
+              className="h-[2.375rem] text-[0.875rem]"
             >
               Clear selection
             </Button>
@@ -348,91 +401,101 @@ export function DataTable<T extends Record<string, unknown>>({
         </div>
       )}
 
-      {/* Table Surface */}
-      <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xs dark:border-slate-800/90 dark:bg-[#0F1623]">
-        {simulatedState === 'error' ? (
-          <div className="flex flex-col items-center justify-center px-6 py-16 text-center">
-            <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-full bg-red-500/10 text-red-600 dark:text-red-400">
-              <AlertCircle className="h-5 w-5" />
+      {/* Bento Table Surface — Minimized 0.5px Border & Expanded Fluid % Layout */}
+      <div className="crosx-bento-card w-full overflow-hidden rounded-[1.85rem] border-[0.5px] border-black/[0.016] bg-white dark:border-white/[0.035] dark:bg-[#171210]">
+        {error ? (
+          <div className="flex flex-col items-center justify-center px-[1.75rem] py-[4rem] text-center">
+            <div className="mb-[0.75rem] flex h-[3rem] w-[3rem] items-center justify-center rounded-full bg-rose-500/10 text-rose-600 dark:text-rose-400">
+              <AlertCircle className="h-[1.5rem] w-[1.5rem]" />
             </div>
-            <h4 className="text-sm font-semibold text-slate-900 dark:text-white">
+            <h4 className="text-[1.0625rem] font-semibold text-[#111111] dark:text-white">
               Attribution Telemetry Stream Interrupted
             </h4>
-            <p className="mt-1 max-w-md text-xs text-slate-500 dark:text-slate-400">
-              Unable to synchronize partition shard from the regional read replica. Verify your network status or retry the query.
+            <p className="mt-[0.35rem] max-w-[28rem] text-[0.9375rem] text-[#52525B] dark:text-neutral-300">
+              {error}
             </p>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setSimulatedState('normal')}
-              className="mt-4"
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
-              <span>Retry Query</span>
-            </Button>
+            {onRetry && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={onRetry}
+                className="mt-[1rem]"
+              >
+                <RefreshCw className="h-[1rem] w-[1rem]" />
+                <span>Retry Query</span>
+              </Button>
+            )}
           </div>
-        ) : simulatedState === 'loading' ? (
-          <div className="divide-y divide-slate-200 dark:divide-slate-800/80">
-            <div className="grid grid-cols-6 gap-4 bg-slate-50/70 px-4 py-3 dark:bg-[#090D16]/60">
+        ) : isLoading || tableRefreshing ? (
+          <div
+            data-testid="data-table-skeleton"
+            className="divide-y divide-black/[0.02] dark:divide-white/[0.03] select-none"
+          >
+            <div className="grid grid-cols-6 gap-[1rem] bg-[#FAF7F2] px-[1.5rem] py-[1.15rem] dark:bg-neutral-900/60">
               {Array.from({ length: 6 }).map((_, i) => (
                 <div
                   key={i}
-                  className="h-3.5 rounded bg-slate-200/80 dark:bg-slate-800 animate-pulse"
+                  className="crosx-skeleton h-[1rem] w-[7rem] rounded-full"
                 />
               ))}
             </div>
             {Array.from({ length: 6 }).map((_, rIdx) => (
               <div
                 key={rIdx}
-                className="grid grid-cols-6 gap-4 px-4 py-3.5 items-center"
+                className="grid grid-cols-6 gap-[1rem] px-[1.5rem] py-[1.15rem] items-center"
               >
-                {Array.from({ length: 6 }).map((__, cIdx) => (
-                  <div
-                    key={cIdx}
-                    className="h-4 rounded bg-slate-100 dark:bg-slate-800/60 animate-pulse"
-                  />
-                ))}
+                <div className="flex items-center gap-[0.75rem] col-span-2">
+                  <div className="crosx-skeleton h-[2.5rem] w-[2.5rem] rounded-full shrink-0" />
+                  <div className="space-y-[0.5rem] flex-1">
+                    <div className="crosx-skeleton h-[1rem] w-[10rem] rounded-full" />
+                    <div className="crosx-skeleton h-[0.75rem] w-[7rem] rounded-full" />
+                  </div>
+                </div>
+                <div className="crosx-skeleton h-[1.75rem] w-[6rem] rounded-full" />
+                <div className="crosx-skeleton h-[1rem] w-[5rem] rounded-full" />
+                <div className="crosx-skeleton h-[1rem] w-[6rem] rounded-full" />
+                <div className="crosx-skeleton h-[1rem] w-[7rem] rounded-full justify-self-end" />
               </div>
             ))}
           </div>
         ) : table.getRowModel().rows.length === 0 ? (
-          <div className="flex flex-col items-center justify-center px-6 py-16 text-center">
-            <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-full bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400">
-              <Inbox className="h-5 w-5" />
+          <div className="flex flex-col items-center justify-center px-[1.75rem] py-[4rem] text-center">
+            <div className="mb-[0.75rem] flex h-[3rem] w-[3rem] items-center justify-center rounded-full bg-[#FFF3E6] text-[#D95B16] dark:bg-neutral-800 dark:text-[#FB7A24]">
+              <Inbox className="h-[1.5rem] w-[1.5rem]" />
             </div>
-            <h4 className="text-sm font-semibold text-slate-900 dark:text-white">
+            <h4 className="text-[1.0625rem] font-semibold text-[#111111] dark:text-white">
               {emptyTitle}
             </h4>
-            <p className="mt-1 max-w-md text-xs text-slate-500 dark:text-slate-400">
+            <p className="mt-[0.35rem] max-w-[28rem] text-[0.9375rem] text-[#52525B] dark:text-neutral-300">
               {emptyDescription}
             </p>
-            {(hasActiveFilters || simulatedState === 'empty' || onEmptyAction) && (
+            {(hasActiveFilters || onEmptyAction) && (
               <Button
-                variant="outline"
+                variant="default"
                 size="sm"
                 onClick={() => {
-                  if (hasActiveFilters || simulatedState === 'empty') {
+                  if (hasActiveFilters) {
                     resetAllFilters();
                   } else if (onEmptyAction) {
                     onEmptyAction();
                   }
                 }}
-                className="mt-4"
+                className="mt-[1rem]"
               >
-                {hasActiveFilters || simulatedState === 'empty'
+                {hasActiveFilters
                   ? 'Reset All Filters'
                   : emptyActionLabel}
               </Button>
             )}
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-left text-xs">
+          <div className="w-full overflow-x-auto">
+            <table className="w-full border-collapse text-left text-[0.9375rem]">
               <thead>
                 {table.getHeaderGroups().map((headerGroup) => (
                   <tr
                     key={headerGroup.id}
-                    className="border-b border-slate-200 bg-slate-50/70 dark:border-slate-800/90 dark:bg-[#090D16]/60"
+                    className="border-b-[0.5px] border-black/[0.022] bg-[#FAF8F5] dark:border-white/[0.035] dark:bg-neutral-900/70"
                   >
                     {headerGroup.headers.map((header) => {
                       const canSort = header.column.getCanSort();
@@ -440,13 +503,16 @@ export function DataTable<T extends Record<string, unknown>>({
                       return (
                         <th
                           key={header.id}
-                          className="h-10 px-4 font-semibold text-slate-600 dark:text-slate-300 whitespace-nowrap select-none"
+                          className="h-[3.75rem] px-[1.15rem] text-[0.8125rem] font-bold uppercase tracking-wider text-[#3F3F46] dark:text-neutral-300 whitespace-nowrap select-none"
                         >
                           {header.isPlaceholder ? null : canSort ? (
                             <button
                               type="button"
                               onClick={header.column.getToggleSortingHandler()}
-                              className="inline-flex items-center gap-1.5 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                              className={cn(
+                                'inline-flex items-center gap-[0.4rem] rounded-full px-[0.75rem] py-[0.4rem] -ml-[0.75rem] transition-colors hover:bg-[#EFEAE2] hover:text-[#111111] dark:hover:bg-neutral-800 dark:hover:text-white cursor-pointer',
+                                sorted && 'bg-[#FFF3E6] text-[#B9160A] dark:bg-[#E03609]/20 dark:text-[#FB7A24]'
+                              )}
                             >
                               <span>
                                 {flexRender(
@@ -455,11 +521,11 @@ export function DataTable<T extends Record<string, unknown>>({
                                 )}
                               </span>
                               {sorted === 'asc' ? (
-                                <ArrowUp className="h-3 w-3 text-blue-600 dark:text-blue-400" />
+                                <ArrowUp className="h-[0.9rem] w-[0.9rem] text-[#E03609] dark:text-[#FB7A24]" />
                               ) : sorted === 'desc' ? (
-                                <ArrowDown className="h-3 w-3 text-blue-600 dark:text-blue-400" />
+                                <ArrowDown className="h-[0.9rem] w-[0.9rem] text-[#E03609] dark:text-[#FB7A24]" />
                               ) : (
-                                <ArrowUpDown className="h-3 w-3 opacity-40" />
+                                <ArrowUpDown className="h-[0.9rem] w-[0.9rem] opacity-55" />
                               )}
                             </button>
                           ) : (
@@ -474,22 +540,22 @@ export function DataTable<T extends Record<string, unknown>>({
                   </tr>
                 ))}
               </thead>
-              <tbody className="divide-y divide-slate-200/80 dark:divide-slate-800/70">
+              <tbody className="divide-y-[0.5px] divide-black/[0.02] dark:divide-white/[0.03]">
                 {table.getRowModel().rows.map((row) => (
                   <tr
                     key={row.id}
                     data-state={row.getIsSelected() && 'selected'}
                     className={cn(
-                      'transition-colors hover:bg-slate-50/90 dark:hover:bg-slate-800/40 data-[state=selected]:bg-blue-50/60 dark:data-[state=selected]:bg-blue-950/30',
-                      settings.compactTableDensity ? 'h-9' : 'h-11'
+                      'transition-colors hover:bg-[#FFF8F3]/90 dark:hover:bg-neutral-800/40 data-[state=selected]:bg-[#FFF1E8]/85 dark:data-[state=selected]:bg-[#E03609]/15',
+                      settings.compactTableDensity ? 'h-[3.5rem]' : 'h-[4.25rem]'
                     )}
                   >
                     {row.getVisibleCells().map((cell) => (
                       <td
                         key={cell.id}
                         className={cn(
-                          'px-4 align-middle whitespace-nowrap',
-                          settings.compactTableDensity ? 'py-1.5' : 'py-2.5'
+                          'px-[1.15rem] align-middle whitespace-nowrap text-[0.9375rem] text-[#111111] dark:text-neutral-100',
+                          settings.compactTableDensity ? 'py-[0.75rem]' : 'py-[1.05rem]'
                         )}
                       >
                         {flexRender(
@@ -505,71 +571,104 @@ export function DataTable<T extends Record<string, unknown>>({
           </div>
         )}
 
-        {/* Pagination Footer */}
-        {simulatedState === 'normal' && table.getRowModel().rows.length > 0 && (
-          <div className="flex flex-col gap-2 border-t border-slate-200 bg-slate-50/40 px-4 py-2.5 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800/90 dark:bg-[#090D16]/40">
-            <div className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-              Showing{' '}
-              <span className="font-medium text-slate-900 dark:text-slate-200">
-                {table.getState().pagination.pageIndex *
-                  table.getState().pagination.pageSize +
-                  1}
-              </span>{' '}
-              to{' '}
-              <span className="font-medium text-slate-900 dark:text-slate-200">
+        {/* Expanded, Spacious Luxury Pill Pagination Footer with Reduced 0.5px Hairline Borders */}
+        {!isLoading && !tableRefreshing && !error && table.getRowModel().rows.length > 0 && (
+          <div
+            data-testid="data-table-pagination"
+            className="crosx-pagination-surface flex w-full flex-col gap-[1.35rem] bg-[#FAF8F5]/95 xl:flex-row xl:items-center xl:justify-between dark:bg-neutral-900/65"
+          >
+            <div className="flex flex-wrap items-center gap-[0.75rem] text-[0.95rem] text-[#3F3F46] dark:text-neutral-300 tabular-nums">
+              <span className="font-medium">Showing</span>
+              <span className="rounded-full bg-white px-[1.15rem] py-[0.45rem] text-[0.95rem] font-bold text-[#111111] shadow-2xs border-[0.5px] border-black/[0.02] dark:bg-neutral-800 dark:border-white/[0.04] dark:text-white">
+                {currentPageIndex * table.getState().pagination.pageSize + 1}–
                 {Math.min(
-                  (table.getState().pagination.pageIndex + 1) *
-                    table.getState().pagination.pageSize,
+                  (currentPageIndex + 1) * table.getState().pagination.pageSize,
                   filteredData.length
                 )}
-              </span>{' '}
-              of{' '}
-              <span className="font-medium text-slate-900 dark:text-slate-200">
+              </span>
+              <span className="font-medium">of</span>
+              <span className="text-[1.05rem] font-bold text-[#111111] dark:text-white">
                 {filteredData.length}
-              </span>{' '}
-              records
+              </span>
+              <span className="font-medium">records</span>
+              <span className="inline-flex items-center rounded-full bg-[#EFEAE2]/85 px-[1rem] py-[0.375rem] font-mono text-[0.825rem] font-semibold text-[#52525B] dark:bg-neutral-800 dark:text-neutral-300">
+                Page {currentPageIndex + 1} of {totalPages}
+              </span>
             </div>
 
-            <div className="flex items-center gap-3">
-              <div className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
-                <span>Rows:</span>
-                <div className="w-28">
+            <div className="flex flex-wrap items-center justify-between sm:justify-end gap-[1.25rem]">
+              <div className="flex items-center gap-[0.85rem] text-[0.95rem] text-[#3F3F46] dark:text-neutral-300">
+                <span className="font-semibold whitespace-nowrap">Rows per page</span>
+                <div className="w-[9.75rem]">
                   <ThemedSelect
                     ariaLabel="Rows per page"
-                    size="sm"
+                    size="default"
                     searchable={false}
                     value={String(table.getState().pagination.pageSize)}
                     onValueChange={(val) => table.setPageSize(Number(val))}
                     options={PAGE_SIZE_OPTIONS}
+                    triggerClassName="h-[3rem] text-[0.9375rem] font-semibold bg-white border-[0.5px] border-black/[0.022]"
                   />
                 </div>
               </div>
 
-              <div className="flex items-center gap-1">
-                <Button
-                  variant="outline"
-                  size="sm"
+              {/* Interactive Expanded Numbered Pill Pagination Controls with Reduced 0.5px Border */}
+              <div
+                aria-label="Pagination Navigation"
+                className="crosx-pagination-pill-rail inline-flex items-center gap-[0.55rem] rounded-full bg-white p-[0.45rem] dark:bg-[#171210]"
+              >
+                <button
+                  type="button"
                   aria-label="Previous page"
                   onClick={() => table.previousPage()}
                   disabled={!table.getCanPreviousPage()}
-                  className="h-7 w-7 p-0"
+                  className="inline-flex h-[3rem] items-center justify-center gap-[0.45rem] rounded-full px-[1.2rem] text-[0.9375rem] font-semibold text-[#27272A] transition-all hover:bg-[#F5EFEA] hover:text-[#111111] disabled:pointer-events-none disabled:opacity-35 dark:text-neutral-300 dark:hover:bg-neutral-800 dark:hover:text-white cursor-pointer"
                 >
-                  <ChevronLeft className="h-3.5 w-3.5" />
-                </Button>
-                <span className="px-2 text-xs font-medium tabular-nums text-slate-600 dark:text-slate-300">
-                  Page {table.getState().pagination.pageIndex + 1} of{' '}
-                  {Math.max(1, table.getPageCount())}
-                </span>
-                <Button
-                  variant="outline"
-                  size="sm"
+                  <ChevronLeft className="h-[1.15rem] w-[1.15rem]" />
+                  <span>Prev</span>
+                </button>
+
+                {pageNumberItems.map((item) => {
+                  if (item === 'ellipsis-left' || item === 'ellipsis-right') {
+                    return (
+                      <span
+                        key={item}
+                        className="px-[0.65rem] text-[1rem] font-semibold text-[#71717A] select-none"
+                      >
+                        …
+                      </span>
+                    );
+                  }
+                  const isActivePage = item === currentPageIndex;
+                  return (
+                    <button
+                      key={item}
+                      type="button"
+                      aria-label={`Page ${item + 1}`}
+                      aria-current={isActivePage ? 'page' : undefined}
+                      onClick={() => table.setPageIndex(item)}
+                      className={cn(
+                        'inline-flex h-[3rem] min-w-[3rem] items-center justify-center rounded-full px-[1.1rem] text-[0.95rem] font-bold tabular-nums transition-all cursor-pointer',
+                        isActivePage
+                          ? 'bg-gradient-to-r from-[#B9160A] via-[#E03609] to-[#F35B1C] text-white shadow-[0_6px_16px_-2px_rgba(217,45,16,0.48)]'
+                          : 'text-[#3F3F46] hover:bg-[#F5EFEA] hover:text-[#111111] dark:text-neutral-300 dark:hover:bg-neutral-800'
+                      )}
+                    >
+                      {item + 1}
+                    </button>
+                  );
+                })}
+
+                <button
+                  type="button"
                   aria-label="Next page"
                   onClick={() => table.nextPage()}
                   disabled={!table.getCanNextPage()}
-                  className="h-7 w-7 p-0"
+                  className="inline-flex h-[3rem] items-center justify-center gap-[0.45rem] rounded-full px-[1.2rem] text-[0.9375rem] font-semibold text-[#27272A] transition-all hover:bg-[#F5EFEA] hover:text-[#111111] disabled:pointer-events-none disabled:opacity-35 dark:text-neutral-300 dark:hover:bg-neutral-800 dark:hover:text-white cursor-pointer"
                 >
-                  <ChevronRight className="h-3.5 w-3.5" />
-                </Button>
+                  <span>Next</span>
+                  <ChevronRight className="h-[1.15rem] w-[1.15rem]" />
+                </button>
               </div>
             </div>
           </div>

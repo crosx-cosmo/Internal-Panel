@@ -12,6 +12,7 @@ import {
   Save,
   Check,
   IndianRupee,
+  Download,
 } from 'lucide-react';
 import { useCrosXStore } from '@/lib/store-context';
 import type { SupportedCurrency } from '@/lib/crosx-logic';
@@ -49,7 +50,7 @@ export function SettingsView() {
             System Settings
           </h1>
           <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-            Configure workspace defaults, INR currency standardization & FX rates, appearance theme, alert routing, and security policies.
+            Configure workspace defaults, INR currency standardization & FX rates, Supabase PostgreSQL & RBAC, appearance theme, and security policies.
           </p>
         </div>
         <Button size="sm" onClick={handleSave}>
@@ -138,12 +139,12 @@ export function SettingsView() {
               </div>
 
               {/* Reference FX Conversion Table to INR */}
-              <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-4 space-y-3 dark:border-slate-800 dark:bg-[#090D16]">
-                <div className="flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-white">
-                  <IndianRupee className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+              <div className="rounded-[22px] border border-[#EDE8E0] bg-[#FAF7F2] p-4 space-y-3 dark:border-neutral-800 dark:bg-[#14100E]">
+                <div className="flex items-center gap-2 text-xs font-semibold text-[#111111] dark:text-white">
+                  <IndianRupee className="h-3.5 w-3.5 text-[#E03609] dark:text-[#FB7A24]" />
                   <span>Reference Exchange Rates to INR (₹)</span>
                 </div>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                <p className="text-[11px] text-[#71717A] dark:text-neutral-400">
                   Foreign-denominated campaign contracts and conversion records are converted to INR using these explicit rates rather than relabeling symbols.
                 </p>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -191,23 +192,23 @@ export function SettingsView() {
                   type="button"
                   onClick={() => setTheme('dark')}
                   className={cn(
-                    'flex flex-col justify-between rounded-xl border p-4 text-left transition-all cursor-pointer',
+                    'flex flex-col justify-between rounded-[22px] border p-4 text-left transition-all cursor-pointer',
                     resolvedTheme === 'dark'
-                      ? 'border-blue-600 bg-blue-50/20 dark:border-blue-500 dark:bg-blue-950/20'
-                      : 'border-slate-200 dark:border-slate-800'
+                      ? 'border-[#E03609] bg-[#FFF3EC]/50 dark:border-[#E03609] dark:bg-[#E03609]/15'
+                      : 'border-[#E6E0D6] bg-[#FAF8F5] dark:border-neutral-800 dark:bg-neutral-900/40'
                   )}
                 >
                   <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2 font-semibold text-sm text-slate-900 dark:text-white">
-                      <Moon className="h-4 w-4 text-blue-500" />
+                    <div className="flex items-center gap-2 font-semibold text-sm text-[#111111] dark:text-white">
+                      <Moon className="h-4 w-4 text-[#E03609]" />
                       <span>CrosX Dark Mode</span>
                     </div>
                     {resolvedTheme === 'dark' && (
-                      <Check className="h-4 w-4 text-blue-500" />
+                      <Check className="h-4 w-4 text-[#E03609]" />
                     )}
                   </div>
-                  <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-                    Deep slate canvas (#090D16) with high-contrast tabular metrics for extended AdOps monitoring.
+                  <p className="mt-2 text-xs text-[#71717A] dark:text-neutral-400">
+                    Deep obsidian canvas (#0D0908) with crimson-vermilion highlights for extended AdOps monitoring.
                   </p>
                 </button>
 
@@ -215,33 +216,33 @@ export function SettingsView() {
                   type="button"
                   onClick={() => setTheme('light')}
                   className={cn(
-                    'flex flex-col justify-between rounded-xl border p-4 text-left transition-all cursor-pointer',
+                    'flex flex-col justify-between rounded-[22px] border p-4 text-left transition-all cursor-pointer',
                     resolvedTheme === 'light'
-                      ? 'border-blue-600 bg-blue-50/40 dark:border-blue-500'
-                      : 'border-slate-200 dark:border-slate-800'
+                      ? 'border-[#E03609] bg-[#FFF3EC]/70 dark:border-[#E03609]'
+                      : 'border-[#E6E0D6] bg-[#FAF8F5] dark:border-neutral-800 dark:bg-neutral-900/40'
                   )}
                 >
                   <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2 font-semibold text-sm text-slate-900 dark:text-white">
-                      <Sun className="h-4 w-4 text-amber-500" />
+                    <div className="flex items-center gap-2 font-semibold text-sm text-[#111111] dark:text-white">
+                      <Sun className="h-4 w-4 text-[#E03609]" />
                       <span>CrosX Light Mode</span>
                     </div>
                     {resolvedTheme === 'light' && (
-                      <Check className="h-4 w-4 text-blue-600" />
+                      <Check className="h-4 w-4 text-[#E03609]" />
                     )}
                   </div>
-                  <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-                    Clean daylight surfaces (#FFFFFF) with crisp borders and editorial typography.
+                  <p className="mt-2 text-xs text-[#71717A] dark:text-neutral-400">
+                    Warm cream canvas (#F5F1EC) with crisp white Bento cards and Geist split-contrast typography.
                   </p>
                 </button>
               </div>
 
-              <div className="flex items-center justify-between rounded-lg border border-slate-200 p-4 dark:border-slate-800">
+              <div className="flex items-center justify-between rounded-[20px] border border-[#EDE8E0] bg-[#FAF7F2] p-4 dark:border-neutral-800 dark:bg-neutral-900/50">
                 <div>
-                  <div className="text-xs font-semibold text-slate-900 dark:text-white">
+                  <div className="text-xs font-semibold text-[#111111] dark:text-white">
                     Compact Data Grid Density
                   </div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  <div className="text-[11px] text-[#71717A] dark:text-neutral-400">
                     Reduce vertical row padding across All Campaigns and Reports tables
                   </div>
                 </div>
@@ -268,12 +269,12 @@ export function SettingsView() {
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4 max-w-2xl">
-              <div className="flex items-center justify-between rounded-lg border border-slate-200 p-4 dark:border-slate-800">
+              <div className="flex items-center justify-between rounded-[20px] border border-[#EDE8E0] bg-[#FAF7F2] p-4 dark:border-neutral-800 dark:bg-neutral-900/50">
                 <div>
-                  <div className="text-xs font-semibold text-slate-900 dark:text-white">
+                  <div className="text-xs font-semibold text-[#111111] dark:text-white">
                     Slack Ops Channel Webhook Alerts
                   </div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  <div className="text-[11px] text-[#71717A] dark:text-neutral-400">
                     Dispatch instant alerts when partner S2S endpoints return 5xx errors
                   </div>
                 </div>
@@ -286,12 +287,12 @@ export function SettingsView() {
                 />
               </div>
 
-              <div className="flex items-center justify-between rounded-lg border border-slate-200 p-4 dark:border-slate-800">
+              <div className="flex items-center justify-between rounded-[20px] border border-[#EDE8E0] bg-[#FAF7F2] p-4 dark:border-neutral-800 dark:bg-neutral-900/50">
                 <div>
-                  <div className="text-xs font-semibold text-slate-900 dark:text-white">
+                  <div className="text-xs font-semibold text-[#111111] dark:text-white">
                     Daily Executive Reconciliation Digest (INR)
                   </div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  <div className="text-[11px] text-[#71717A] dark:text-neutral-400">
                     Send 06:00 IST summary of gross INR revenue, partner payouts, and chargebacks
                   </div>
                 </div>
@@ -336,12 +337,12 @@ export function SettingsView() {
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4 max-w-2xl">
-              <div className="flex items-center justify-between rounded-lg border border-slate-200 p-4 dark:border-slate-800">
+              <div className="flex items-center justify-between rounded-[20px] border border-[#EDE8E0] bg-[#FAF7F2] p-4 dark:border-neutral-800 dark:bg-neutral-900/50">
                 <div>
-                  <div className="text-xs font-semibold text-slate-900 dark:text-white">
+                  <div className="text-xs font-semibold text-[#111111] dark:text-white">
                     Strict Disposable Domain & Datacenter IP Filtering
                   </div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  <div className="text-[11px] text-[#71717A] dark:text-neutral-400">
                     Automatically reject clicks and submissions originating from known ASN proxy ranges
                   </div>
                 </div>
@@ -367,12 +368,12 @@ export function SettingsView() {
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4 max-w-2xl">
-              <div className="flex items-center justify-between rounded-lg border border-slate-200 p-4 dark:border-slate-800">
+              <div className="flex items-center justify-between rounded-[20px] border border-[#EDE8E0] bg-[#FAF7F2] p-4 dark:border-neutral-800 dark:bg-neutral-900/50">
                 <div>
-                  <div className="text-xs font-semibold text-slate-900 dark:text-white">
+                  <div className="text-xs font-semibold text-[#111111] dark:text-white">
                     Auto-Retry Failed S2S Postbacks (Exponential Backoff)
                   </div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  <div className="text-[11px] text-[#71717A] dark:text-neutral-400">
                     Retry non-2xx partner callbacks up to 5 times over 30 minutes
                   </div>
                 </div>
@@ -383,6 +384,25 @@ export function SettingsView() {
                     setDraft({ ...draft, autoRetryFailedPostbacks: val })
                   }
                 />
+              </div>
+
+              <div className="flex items-center justify-between rounded-[20px] border border-[#EDE8E0] bg-[#FAF7F2] p-4 dark:border-neutral-800 dark:bg-neutral-900/50">
+                <div>
+                  <div className="text-xs font-semibold text-[#111111] dark:text-white">
+                    Supabase PostgreSQL Database Setup Script
+                  </div>
+                  <div className="text-[11px] text-[#71717A] dark:text-neutral-400">
+                    Download the single consolidated SQL file (crosx_supabase_setup.sql) for Supabase SQL Editor
+                  </div>
+                </div>
+                <a
+                  href="/crosx_supabase_setup.sql"
+                  download="crosx_supabase_setup.sql"
+                  className="inline-flex h-9 items-center gap-1.5 rounded-full bg-gradient-to-r from-[#B9160A] via-[#DF2D0C] to-[#F35B1C] px-4 text-xs font-semibold text-white shadow-[0_6px_16px_-4px_rgba(217,45,16,0.45)] hover:brightness-105 transition-all shrink-0"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>Download SQL</span>
+                </a>
               </div>
             </CardContent>
           </Card>

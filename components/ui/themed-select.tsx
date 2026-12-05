@@ -127,47 +127,50 @@ export function ThemedSelect({
           type="button"
           role="combobox"
           aria-expanded={open}
+          aria-controls={id ? `${id}-listbox` : undefined}
           aria-label={ariaLabel || prefixLabel || placeholder}
           disabled={disabled}
           onKeyDown={handleKeyDown}
           className={cn(
-            'group inline-flex w-full items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white text-left font-medium text-slate-900 shadow-2xs transition-all duration-150 hover:border-slate-300 hover:bg-slate-50/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/60 focus-visible:border-blue-500 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-800 dark:bg-[#090D16] dark:text-slate-100 dark:hover:border-slate-700 dark:hover:bg-slate-900/80 cursor-pointer whitespace-nowrap',
-            size === 'sm' ? 'h-8 px-2.5 text-xs' : 'h-9 px-3 text-xs sm:text-sm',
+            'group inline-flex w-full items-center justify-between gap-2.5 rounded-full border border-black/[0.055] bg-[#FAF8F5] text-left font-medium text-[#111111] shadow-2xs transition-all duration-200 hover:border-[#D92D10]/30 hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E03609]/30 focus-visible:border-[#E03609] disabled:cursor-not-allowed disabled:opacity-50 dark:border-white/[0.07] dark:bg-[#171210] dark:text-neutral-100 dark:hover:border-[#E03609]/45 dark:hover:bg-neutral-900/90 cursor-pointer whitespace-nowrap',
+            open &&
+              'border-[#E03609]/50 bg-white ring-2 ring-[#E03609]/15 dark:border-[#E03609]/60',
+            size === 'sm' ? 'h-10 px-4 text-[13px]' : 'h-11 px-4.5 text-sm',
             triggerClassName,
             className
           )}
         >
-          <span className="flex items-center gap-1.5 min-w-0 truncate">
+          <span className="flex items-center gap-2 min-w-0 truncate">
             {prefixIcon && (
-              <span className="text-slate-400 dark:text-slate-500 shrink-0">
+              <span className="text-[#D95B16] dark:text-[#FB7A24] shrink-0">
                 {prefixIcon}
               </span>
             )}
             {prefixLabel && (
-              <span className="text-xs font-normal text-slate-400 dark:text-slate-500 shrink-0">
+              <span className="text-[13px] font-medium text-[#52525B] dark:text-neutral-400 shrink-0">
                 {prefixLabel}:
               </span>
             )}
             <span
               className={cn(
-                'truncate',
+                'truncate font-semibold',
                 selectedOption
-                  ? 'text-slate-900 dark:text-slate-100'
-                  : 'text-slate-400 dark:text-slate-500'
+                  ? 'text-[#111111] dark:text-neutral-100'
+                  : 'text-[#71717A] font-normal dark:text-neutral-400'
               )}
             >
               {selectedOption ? selectedOption.label : placeholder}
             </span>
             {selectedOption?.badge && (
-              <span className="hidden sm:inline-flex shrink-0 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+              <span className="hidden sm:inline-flex shrink-0 rounded-full bg-[#FFF3E6] px-2.5 py-0.5 font-mono text-xs font-semibold text-[#D95B16] dark:bg-[#E03609]/20 dark:text-[#FB7A24]">
                 {selectedOption.badge}
               </span>
             )}
           </span>
           <ChevronDown
             className={cn(
-              'h-3.5 w-3.5 shrink-0 text-slate-400 transition-transform duration-200 group-hover:text-slate-600 dark:text-slate-500 dark:group-hover:text-slate-300',
-              open && 'rotate-180 text-blue-600 dark:text-blue-400'
+              'h-4 w-4 shrink-0 text-[#52525B] transition-transform duration-200 group-hover:text-[#111111] dark:text-neutral-400 dark:group-hover:text-white',
+              open && 'rotate-180 text-[#E03609] dark:text-[#FB7A24]'
             )}
           />
         </button>
@@ -176,14 +179,14 @@ export function ThemedSelect({
       <PopoverPrimitive.Portal>
         <PopoverPrimitive.Content
           align="start"
-          sideOffset={5}
+          sideOffset={6}
           collisionPadding={12}
           onKeyDown={handleKeyDown}
-          className="z-[70] w-[var(--radix-popover-trigger-width)] min-w-[220px] max-w-[calc(100vw-1.5rem)] sm:max-w-[520px] overflow-hidden rounded-xl border border-slate-200 bg-white p-1 text-slate-900 shadow-xl duration-150 data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 dark:border-slate-800 dark:bg-[#0F1623] dark:text-slate-100"
+          className="z-[70] w-[var(--radix-popover-trigger-width)] min-w-[250px] max-w-[calc(100vw-1.5rem)] sm:max-w-[540px] overflow-hidden rounded-[22px] border border-black/[0.04] bg-white/98 backdrop-blur-xl p-2 text-[#111111] shadow-[0_24px_50px_-12px_rgba(36,10,4,0.22)] duration-150 data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 dark:border-white/[0.07] dark:bg-[#171210] dark:text-neutral-100"
         >
           {shouldShowSearch && (
-            <div className="flex items-center gap-2 border-b border-slate-100 px-2.5 py-1.5 dark:border-slate-800/80">
-              <Search className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+            <div className="mb-1.5 flex items-center gap-2 rounded-xl bg-[#F6F3EE] px-3.5 py-2.5 border border-black/[0.04] dark:bg-neutral-900 dark:border-white/[0.06]">
+              <Search className="h-4 w-4 text-[#D95B16] shrink-0" />
               <input
                 ref={searchInputRef}
                 type="text"
@@ -193,18 +196,19 @@ export function ThemedSelect({
                   setFocusedIndex(0);
                 }}
                 placeholder={searchPlaceholder}
-                className="w-full bg-transparent text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none dark:text-slate-100"
+                className="w-full bg-transparent text-sm text-[#111111] placeholder:text-[#71717A] focus:outline-none dark:text-neutral-100"
               />
             </div>
           )}
 
           <div
+            id={id ? `${id}-listbox` : undefined}
             role="listbox"
             aria-label={ariaLabel || prefixLabel || placeholder}
-            className="max-h-64 overflow-y-auto py-0.5 space-y-0.5"
+            className="max-h-72 overflow-y-auto py-0.5 space-y-1"
           >
             {filteredOptions.length === 0 ? (
-              <div className="px-3 py-4 text-center text-xs text-slate-400 dark:text-slate-500">
+              <div className="px-3.5 py-5 text-center text-sm text-[#71717A] dark:text-neutral-400">
                 No matching options
               </div>
             ) : (
@@ -220,31 +224,42 @@ export function ThemedSelect({
                     onMouseEnter={() => setFocusedIndex(idx)}
                     onClick={() => handleSelect(opt.value)}
                     className={cn(
-                      'flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-colors cursor-pointer',
+                      'flex w-full items-center justify-between gap-2.5 rounded-xl px-3.5 py-2.5 text-left text-sm transition-all cursor-pointer',
                       isSelected
-                        ? 'bg-blue-50/90 font-semibold text-blue-700 dark:bg-blue-950/50 dark:text-blue-300'
+                        ? 'bg-gradient-to-r from-[#FFF1E8] to-[#FFF8F3] font-semibold text-[#B9160A] border border-[#F2541B]/25 dark:from-[#E03609]/25 dark:to-[#E03609]/10 dark:text-[#FB7A24]'
                         : isFocused
-                        ? 'bg-slate-100 text-slate-900 dark:bg-slate-800/80 dark:text-white'
-                        : 'text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800/60'
+                          ? 'bg-[#F6F2EC] text-[#111111] dark:bg-neutral-800/80 dark:text-white'
+                          : 'text-[#27272A] hover:bg-[#F6F2EC] dark:text-neutral-200 dark:hover:bg-neutral-800/60'
                     )}
                   >
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="truncate font-medium">{opt.label}</span>
+                        <span className="truncate font-semibold">
+                          {opt.label}
+                        </span>
                         {opt.badge && (
-                          <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-normal text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                          <span
+                            className={cn(
+                              'shrink-0 rounded-full px-2.5 py-0.5 font-mono text-xs font-semibold',
+                              isSelected
+                                ? 'bg-[#E03609] text-white'
+                                : 'bg-[#F2EDE7] text-[#3F3F46] dark:bg-neutral-800 dark:text-neutral-300'
+                            )}
+                          >
                             {opt.badge}
                           </span>
                         )}
                       </div>
                       {opt.description && (
-                        <div className="mt-0.5 truncate text-[10px] font-normal text-slate-400 dark:text-slate-500">
+                        <div className="mt-0.5 truncate text-xs font-normal text-[#52525B] dark:text-neutral-400">
                           {opt.description}
                         </div>
                       )}
                     </div>
                     {isSelected && (
-                      <Check className="h-3.5 w-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
+                      <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#E03609] text-white shadow-2xs">
+                        <Check className="h-3.5 w-3.5 stroke-[2.5]" />
+                      </span>
                     )}
                   </button>
                 );

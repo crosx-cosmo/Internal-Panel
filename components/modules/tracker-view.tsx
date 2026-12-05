@@ -1,36 +1,26 @@
 'use client';
 
-import React, { useState, useMemo } from 'react';
-import type { ColumnDef } from '@tanstack/react-table';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   Radar,
   MousePointerClick,
-  Repeat,
   Users,
-  IndianRupee,
-  Activity,
   Plus,
   Copy,
   Check,
-  Play,
-  Pause,
-  Terminal,
-  Trash2,
+  ExternalLink,
+  Share2,
+  ShieldCheck,
 } from 'lucide-react';
+import Link from 'next/link';
 import { useCrosXStore } from '@/lib/store-context';
 import {
-  calculateTrackerMetrics,
+  calculateUniversalTrackerKpis,
+  buildUniversalShareableTrackerLinks,
   buildExampleTrackingUrl,
-  interpolatePostbackUrl,
-  formatINR,
   formatCompactNumber,
-  filterRecordsByQueryAndFacets,
-  type TrackerRecord,
   type TrackingMethod,
 } from '@/lib/crosx-logic';
-import { DataTable } from '@/components/shared/data-table';
-import { StatusIndicator } from '@/components/shared/status-indicator';
-import { GeminiAiOperationsPanel } from '@/components/shared/gemini-ai-panel';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input, Label } from '@/components/ui/input';
@@ -54,27 +44,18 @@ const METHOD_FILTER_OPTIONS = [
   { label: 'Offer Code', value: 'Offer Code' },
 ];
 
-const STATUS_FILTER_OPTIONS = [
-  { label: 'All Statuses', value: 'all' },
-  { label: 'Active', value: 'active' },
-  { label: 'Testing / Sandbox', value: 'testing' },
-  { label: 'Paused', value: 'paused' },
-];
-
 export function TrackerView() {
   const {
     trackers,
     campaigns,
+    trackerOpenEvents,
     addTracker,
-    updateTrackerStatus,
-    recordTrackerTestEvent,
-    deleteTracker,
   } = useCrosXStore();
 
-  const [searchQuery, setSearchQuery] = useState('');
-  const [methodFilter, setMethodFilter] = useState('all');
-  const [statusFilter, setStatusFilter] = useState('all');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [runtimeOrigin, setRuntimeOrigin] = useState<string>(
+    'https://admin.as.crosx.in'
+  );
 
   // Create Tracker Modal State
   const [createModalOpen, setCreateModalOpen] = useState(false);
@@ -82,24 +63,22 @@ export function TrackerView() {
   const [selectedCampaignId, setSelectedCampaignId] = useState(
     campaigns[0]?.id ?? 'CMP-8492'
   );
-  const [partnerSource, setPartnerSource] = useState('pub_aff_northstar');
+  const [partnerSource, setPartnerSource] = useState('pub_aff_partner');
   const [trackingMethod, setTrackingMethod] = useState<TrackingMethod>('S2S');
   const [postbackCallbackUrl, setPostbackCallbackUrl] = useState(
-    'https://relay.partner-network.in/cb?click_id={c}&sub={x}&payout={payout}&event={event}'
+    'https://admin.as.crosx.in/api/tracking/engine?click_id={c}&sub_id={x}&payout={payout}&event={event}'
   );
 
-  // Diagnostic Sandbox Modal State
-  const [sandboxTracker, setSandboxTracker] = useState<TrackerRecord | null>(
-    null
+  const shareableLinks = useMemo(
+    () => buildUniversalShareableTrackerLinks(runtimeOrigin),
+    [runtimeOrigin]
   );
-  const [sandboxEventType, setSandboxEventType] = useState<
-    'click' | 'conversion' | 'referral'
-  >('conversion');
-  const [sandboxClickId, setSandboxClickId] = useState('cx_clk_994821a');
-  const [sandboxSubId, setSandboxSubId] = useState('aff_in_top_01');
-  const [sandboxPayoutInr, setSandboxPayoutInr] = useState('420');
 
-  const summary = useMemo(() => calculateTrackerMetrics(trackers), [trackers]);
+  const universalKpis = useMemo(
+    () =>
+      calculateUniversalTrackerKpis(trackers, trackerOpenEvents, campaigns),
+    [trackers, trackerOpenEvents, campaigns]
+  );
 
   const selectedCampaign = useMemo(
     () =>
@@ -116,33 +95,12 @@ export function TrackerView() {
     [trackingMethod, selectedCampaign]
   );
 
-  const filteredTrackers = useMemo(() => {
-    return filterRecordsByQueryAndFacets(
-      trackers as unknown as Record<string, unknown>[],
-      {
-        searchQuery,
-        searchKeys: [
-          'id',
-          'name',
-          'campaignName',
-          'offerId',
-          'partnerSource',
-          'trackingMethod',
-        ],
-        facets: {
-          trackingMethod: methodFilter,
-          status: statusFilter,
-        },
-      }
-    ) as unknown as TrackerRecord[];
-  }, [trackers, searchQuery, methodFilter, statusFilter]);
-
   const handleCopyUrl = (url: string, id: string, label: string) => {
     if (typeof navigator !== 'undefined' && navigator.clipboard) {
       navigator.clipboard.writeText(url).catch(() => {});
     }
     setCopiedId(id);
-    toast.success(`Copied ${label} tracking URL`);
+    toast.success(`Copied ${label} URL to clipboard`);
     setTimeout(() => setCopiedId(null), 1800);
   };
 
@@ -176,191 +134,6 @@ export function TrackerView() {
     setTrackerName('');
   };
 
-  const handleExecuteSandboxPing = () => {
-    if (!sandboxTracker) return;
-    const payout = Number(sandboxPayoutInr) || 0;
-    recordTrackerTestEvent(sandboxTracker.id, sandboxEventType, payout);
-    toast.success(
-      `Dispatched ${sandboxEventType.toUpperCase()} diagnostic event on ${sandboxTracker.id} (HTTP 200 OK · 14ms)`
-    );
-    setSandboxTracker(null);
-  };
-
-  const columns = useMemo<ColumnDef<TrackerRecord>[]>(
-    () => [
-      {
-        accessorKey: 'name',
-        header: 'Tracker Name & ID',
-        cell: ({ row }) => (
-          <div>
-            <div className="font-semibold text-slate-900 dark:text-white">
-              {row.original.name}
-            </div>
-            <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
-              {row.original.id} · Source: {row.original.partnerSource}
-            </div>
-          </div>
-        ),
-      },
-      {
-        accessorKey: 'campaignName',
-        header: 'Campaign / Offer ID',
-        cell: ({ row }) => (
-          <div className="max-w-[200px]">
-            <div className="truncate font-medium text-slate-900 dark:text-white">
-              {row.original.campaignName}
-            </div>
-            <div className="font-mono text-[11px] text-blue-600 dark:text-blue-400">
-              {row.original.campaignId} · {row.original.offerId}
-            </div>
-          </div>
-        ),
-      },
-      {
-        accessorKey: 'trackingMethod',
-        header: 'Method & Sub-IDs',
-        cell: ({ row }) => (
-          <div>
-            <div className="font-mono text-xs font-semibold text-slate-900 dark:text-white">
-              {row.original.trackingMethod}
-            </div>
-            <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
-              {'{c} · {'}
-              {row.original.primarySubIdParam}
-              {'} · '}
-              {row.original.secondarySubIds.map((s) => `{${s}}`).join(' ')}
-            </div>
-          </div>
-        ),
-      },
-      {
-        id: 'telemetry',
-        header: 'Clicks / Conv. / Ref.',
-        cell: ({ row }) => (
-          <div className="font-mono text-xs tabular-nums">
-            <span className="text-slate-900 dark:text-white font-semibold">
-              {formatCompactNumber(row.original.clicks)}
-            </span>{' '}
-            /{' '}
-            <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
-              {formatCompactNumber(row.original.conversions)}
-            </span>{' '}
-            /{' '}
-            <span className="text-blue-600 dark:text-blue-400">
-              {formatCompactNumber(row.original.referralConversions)}
-            </span>
-          </div>
-        ),
-      },
-      {
-        accessorKey: 'avgLatencyMs',
-        header: 'Avg Latency',
-        cell: ({ row }) => (
-          <div>
-            <div className="font-mono text-xs font-semibold tabular-nums text-slate-900 dark:text-white">
-              {row.original.avgLatencyMs}ms
-            </div>
-            <div className="text-[11px] text-slate-400">
-              {row.original.lastPingAt}
-            </div>
-          </div>
-        ),
-      },
-      {
-        accessorKey: 'trackedPayoutInr',
-        header: 'Tracked Payout (INR)',
-        cell: ({ row }) => (
-          <div className="font-mono text-xs font-semibold tabular-nums text-slate-900 dark:text-white">
-            {formatINR(row.original.trackedPayoutInr)}
-          </div>
-        ),
-      },
-      {
-        accessorKey: 'status',
-        header: 'Status',
-        cell: ({ row }) => <StatusIndicator status={row.original.status} />,
-      },
-      {
-        id: 'actions',
-        header: 'Actions',
-        cell: ({ row }) => {
-          const item = row.original;
-          return (
-            <div className="flex items-center gap-1">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                aria-label={`Copy URL for tracker ${item.id}`}
-                onClick={() =>
-                  handleCopyUrl(item.trackingUrl, item.id, item.name)
-                }
-                className="h-7 px-2 text-xs"
-              >
-                {copiedId === item.id ? (
-                  <Check className="h-3.5 w-3.5 text-emerald-500" />
-                ) : (
-                  <Copy className="h-3.5 w-3.5" />
-                )}
-                <span>Copy Link</span>
-              </Button>
-
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                aria-label={`Test tracker ${item.id} in sandbox`}
-                onClick={() => setSandboxTracker(item)}
-                className="h-7 px-2 text-xs text-blue-600 dark:text-blue-400"
-              >
-                <Terminal className="h-3.5 w-3.5" />
-                <span>Test Ping</span>
-              </Button>
-
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                aria-label={
-                  item.status === 'active'
-                    ? `Pause tracker ${item.id}`
-                    : `Activate tracker ${item.id}`
-                }
-                onClick={() => {
-                  const next = item.status === 'active' ? 'paused' : 'active';
-                  updateTrackerStatus(item.id, next);
-                  toast.success(`Tracker ${item.id} set to ${next}`);
-                }}
-                className="h-7 px-2 text-xs"
-              >
-                {item.status === 'active' ? (
-                  <Pause className="h-3.5 w-3.5" />
-                ) : (
-                  <Play className="h-3.5 w-3.5 text-emerald-600" />
-                )}
-              </Button>
-
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                aria-label={`Delete tracker ${item.id}`}
-                onClick={() => {
-                  deleteTracker(item.id);
-                  toast.success(`Deleted tracker ${item.id}`);
-                }}
-                className="h-7 px-2 text-xs text-red-600 hover:text-red-700"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-              </Button>
-            </div>
-          );
-        },
-      },
-    ],
-    [copiedId, updateTrackerStatus, deleteTracker]
-  );
-
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -370,156 +143,272 @@ export function TrackerView() {
             Attribution & Referral Tracker Management
           </h1>
           <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-            Provision S2S, Redirect, Pixel, CRM, and Offer Code tracking links with dynamic Sub-ID macros and real-time INR callback telemetry.
+            Provision S2S, Redirect, Pixel, CRM, and Offer Code tracking links with dynamic Sub-ID macros and shareable public tracker experiences.
           </p>
         </div>
 
-        <Button
-          type="button"
-          size="sm"
-          onClick={() => setCreateModalOpen(true)}
-        >
-          <Plus className="h-3.5 w-3.5" />
-          <span>Provision Tracker</span>
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            href={shareableLinks.campaignTrackerRoute}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex h-8 items-center gap-1.5 rounded-md border border-black/[0.06] bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-white/[0.08] dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+          >
+            <span>Universal Campaign Tracker</span>
+            <ExternalLink className="h-3 w-3 text-[#D92D10] dark:text-[#FB7A24]" />
+          </Link>
+          <Link
+            href={shareableLinks.referralTrackerRoute}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex h-8 items-center gap-1.5 rounded-md border border-black/[0.06] bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-white/[0.08] dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+          >
+            <span>Universal Referral Tracker</span>
+            <ExternalLink className="h-3 w-3 text-amber-600 dark:text-amber-400" />
+          </Link>
+          <Button
+            type="button"
+            size="sm"
+            onClick={() => setCreateModalOpen(true)}
+          >
+            <Plus className="h-3.5 w-3.5" />
+            <span>Provision Tracker</span>
+          </Button>
+        </div>
       </div>
 
-      {/* 6 Telemetry Summary Cards */}
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-6">
-        <Card>
+      {/* 3 Primary Attribution Tracker KPI Cards */}
+      <div
+        className="grid grid-cols-1 gap-4 md:grid-cols-3"
+        data-testid="attribution-tracker-kpi-grid"
+      >
+        <Card data-testid="kpi-universal-campaign-tracker-clicks">
           <CardContent className="p-4">
-            <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-              <span>Active Trackers</span>
-              <Radar className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+            <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400">
+              <span>1. Universal Campaign Tracker Clicks</span>
+              <MousePointerClick className="h-4 w-4 text-[#D92D10] dark:text-[#FB7A24]" />
             </div>
-            <div className="mt-2 font-mono text-xl font-bold tabular-nums text-slate-900 dark:text-white">
-              {summary.activeTrackers} / {summary.totalTrackers}
+            <div className="mt-2 font-mono text-2xl font-bold tabular-nums text-slate-900 dark:text-white">
+              {formatCompactNumber(universalKpis.universalCampaignTrackerClicks)}
             </div>
-            <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-              Live routing endpoints
+            <div className="mt-1 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+              <span>
+                Deduplicated opens ({universalKpis.universalCampaignTrackerTotalVisits} total visits)
+              </span>
+              <span className="font-mono text-[10px] text-emerald-600 dark:text-emerald-400">
+                {universalKpis.universalCampaignTrackerBotFiltered} bots filtered
+              </span>
             </div>
           </CardContent>
         </Card>
 
-        <Card>
+        <Card data-testid="kpi-referral-tracker-clicks">
           <CardContent className="p-4">
-            <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-              <span>Tracked Clicks</span>
-              <MousePointerClick className="h-4 w-4 text-blue-500" />
+            <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400">
+              <span>2. Referral Tracker Clicks</span>
+              <Users className="h-4 w-4 text-amber-600 dark:text-amber-400" />
             </div>
-            <div className="mt-2 font-mono text-xl font-bold tabular-nums text-slate-900 dark:text-white">
-              {formatCompactNumber(summary.totalTrackedClicks)}
+            <div className="mt-2 font-mono text-2xl font-bold tabular-nums text-slate-900 dark:text-white">
+              {formatCompactNumber(universalKpis.referralTrackerClicks)}
             </div>
-            <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-              Deduplicated ingress
+            <div className="mt-1 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+              <span>
+                Deduplicated opens ({universalKpis.referralTrackerTotalVisits} total visits)
+              </span>
+              <span className="font-mono text-[10px] text-emerald-600 dark:text-emerald-400">
+                {universalKpis.referralTrackerBotFiltered} bots filtered
+              </span>
             </div>
           </CardContent>
         </Card>
 
-        <Card>
+        <Card data-testid="kpi-active-trackers">
           <CardContent className="p-4">
-            <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-              <span>Conversions</span>
-              <Repeat className="h-4 w-4 text-emerald-500" />
+            <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400">
+              <span>3. Active Trackers</span>
+              <Radar className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
             </div>
-            <div className="mt-2 font-mono text-xl font-bold tabular-nums text-slate-900 dark:text-white">
-              {formatCompactNumber(summary.totalTrackedConversions)}
+            <div className="mt-2 font-mono text-2xl font-bold tabular-nums text-slate-900 dark:text-white">
+              {universalKpis.activeTrackers}
             </div>
-            <div className="mt-1 font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
-              {summary.conversionRatePercent}% CVR
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardContent className="p-4">
-            <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-              <span>Referral Conv.</span>
-              <Users className="h-4 w-4 text-blue-500" />
-            </div>
-            <div className="mt-2 font-mono text-xl font-bold tabular-nums text-slate-900 dark:text-white">
-              {formatCompactNumber(summary.totalReferralConversions)}
-            </div>
-            <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-              Attributed via tracker
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardContent className="p-4">
-            <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-              <span>Avg S2S Latency</span>
-              <Activity className="h-4 w-4 text-emerald-500" />
-            </div>
-            <div className="mt-2 font-mono text-xl font-bold tabular-nums text-slate-900 dark:text-white">
-              {summary.avgLatencyMs}ms
-            </div>
-            <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-              HTTP 200 OK SLA
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardContent className="p-4">
-            <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-              <span>Tracked Payouts (INR)</span>
-              <IndianRupee className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-            </div>
-            <div className="mt-2 font-mono text-lg font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
-              {formatINR(summary.totalTrackedPayoutInr)}
-            </div>
-            <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-              Cumulative INR ledger
+            <div className="mt-1 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+              <span>
+                {universalKpis.activeTrackers} active of {universalKpis.totalTrackers} provisioned
+              </span>
+              <span className="font-mono text-[10px] text-[#D92D10] dark:text-[#FB7A24]">
+                Live campaign routing
+              </span>
             </div>
           </CardContent>
         </Card>
       </div>
 
-      {/* Gemini AI Studio Tracker & Attribution Intelligence */}
-      <GeminiAiOperationsPanel defaultFocus="tracker_diagnostics" compact />
+      {/* Directly Shareable Universal Tracker Links */}
+      <Card
+        data-testid="shareable-universal-trackers-card"
+      >
+        <CardContent className="p-4 sm:p-5 space-y-4">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between border-b border-black/[0.04] pb-3 dark:border-white/[0.06]">
+            <div className="flex items-start gap-2.5">
+              <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[#FDBA74]/60 bg-[#FFF3EC] text-[#D92D10] dark:border-[#E03609]/40 dark:bg-[#E03609]/20 dark:text-[#FB7A24]">
+                <Share2 className="h-4 w-4" />
+              </div>
+              <div>
+                <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                  Directly Shareable Universal Tracker Links
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Publicly accessible user-facing tracker URLs suitable for sharing on WhatsApp, Telegram, Instagram, and partner websites. Opens directly without admin login.
+                </p>
+              </div>
+            </div>
+            <div className="inline-flex items-center gap-1.5 rounded-md border border-emerald-200 bg-emerald-50/70 px-2.5 py-1 text-[11px] font-medium text-emerald-700 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-400">
+              <ShieldCheck className="h-3.5 w-3.5" />
+              <span>Public Routes · Bot-Filtered 30m Dedup</span>
+            </div>
+          </div>
 
-      {/* Trackers Table */}
-      <DataTable
-        data={trackers as unknown as Record<string, unknown>[]}
-        columns={columns as unknown as ColumnDef<Record<string, unknown>, unknown>[]}
-        searchPlaceholder="Search Tracker ID, Name, Offer ID, Source..."
-        searchKeys={[
-          'id',
-          'name',
-          'campaignName',
-          'offerId',
-          'partnerSource',
-          'trackingMethod',
-        ]}
-        dateKey="createdAt"
-        exportFilename="crosx-attribution-trackers-inr.csv"
-        facets={[
-          {
-            key: 'trackingMethod',
-            label: 'Method',
-            options: [
-              { label: 'S2S', value: 'S2S' },
-              { label: 'GET Redirect', value: 'GET' },
-              { label: 'Browser Pixel', value: 'Browser Pixel' },
-              { label: 'CRM Webhook', value: 'CRM' },
-              { label: 'Offer Code', value: 'Offer Code' },
-            ],
-          },
-          {
-            key: 'status',
-            label: 'Status',
-            options: [
-              { label: 'Active', value: 'active' },
-              { label: 'Testing', value: 'testing' },
-              { label: 'Paused', value: 'paused' },
-            ],
-          },
-        ]}
-        emptyTitle="No matching trackers found"
-        emptyDescription="Clear your filter criteria or provision a new campaign tracking endpoint."
-      />
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            {/* A. Universal Campaign Tracker */}
+            <div
+              className="rounded-xl border border-black/[0.04] bg-[#FAF8F5] p-3.5 space-y-2.5 dark:border-white/[0.06] dark:bg-[#090D16]/80"
+              data-testid="shareable-campaign-tracker-box"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-bold text-slate-900 dark:text-white">
+                    A. Universal Campaign Tracker
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Allows users to select an eligible campaign, submit their UPI ID, and inspect their live event timeline.
+                  </div>
+                </div>
+                <span className="shrink-0 rounded border border-[#FDBA74]/60 bg-[#FFF3EC] px-2 py-0.5 font-mono text-[10px] font-semibold text-[#B9160A] dark:border-[#E03609]/40 dark:bg-[#E03609]/15 dark:text-[#FB7A24]">
+                  /track/campaign
+                </span>
+              </div>
+
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                <input
+                  type="text"
+                  readOnly
+                  aria-label="Shareable Universal Campaign Tracker URL"
+                  data-testid="universal-campaign-tracker-url-input"
+                  value={shareableLinks.campaignTrackerUrl}
+                  onFocus={(e) => e.currentTarget.select()}
+                  className="h-8 w-full flex-1 rounded-md border border-black/[0.06] bg-white px-2.5 font-mono text-xs text-slate-800 focus:outline-none dark:border-white/[0.08] dark:bg-slate-900 dark:text-slate-100"
+                />
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    data-testid="copy-universal-campaign-tracker-btn"
+                    onClick={() =>
+                      handleCopyUrl(
+                        shareableLinks.campaignTrackerUrl,
+                        'shareable-campaign-tracker',
+                        'Universal Campaign Tracker'
+                      )
+                    }
+                    className="h-8 px-2.5 text-xs"
+                  >
+                    {copiedId === 'shareable-campaign-tracker' ? (
+                      <Check className="h-3.5 w-3.5 text-emerald-500" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )}
+                    <span>
+                      {copiedId === 'shareable-campaign-tracker'
+                        ? 'Copied'
+                        : 'Copy Link'}
+                    </span>
+                  </Button>
+                  <Link
+                    href={shareableLinks.campaignTrackerRoute}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    data-testid="open-universal-campaign-tracker-btn"
+                    className="inline-flex h-8 items-center gap-1.5 rounded-md bg-[#E03609] px-3 text-xs font-semibold text-white hover:bg-[#B9160A]"
+                  >
+                    <span>Open Tracker</span>
+                    <ExternalLink className="h-3.5 w-3.5" />
+                  </Link>
+                </div>
+              </div>
+            </div>
+
+            {/* B. Universal Referral Tracker */}
+            <div
+              className="rounded-xl border border-black/[0.04] bg-[#FAF8F5] p-3.5 space-y-2.5 dark:border-white/[0.06] dark:bg-[#090D16]/80"
+              data-testid="shareable-referral-tracker-box"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-bold text-slate-900 dark:text-white">
+                    B. Universal Referral Tracker
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Allows referrers to select eligible referral campaigns, enroll friends, and track verified INR referral payouts.
+                  </div>
+                </div>
+                <span className="shrink-0 rounded border border-amber-200 bg-amber-50 px-2 py-0.5 font-mono text-[10px] font-semibold text-amber-700 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-400">
+                  /track/referral
+                </span>
+              </div>
+
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                <input
+                  type="text"
+                  readOnly
+                  aria-label="Shareable Universal Referral Tracker URL"
+                  data-testid="universal-referral-tracker-url-input"
+                  value={shareableLinks.referralTrackerUrl}
+                  onFocus={(e) => e.currentTarget.select()}
+                  className="h-8 w-full flex-1 rounded-md border border-black/[0.06] bg-white px-2.5 font-mono text-xs text-slate-800 focus:outline-none dark:border-white/[0.08] dark:bg-slate-900 dark:text-slate-100"
+                />
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    data-testid="copy-universal-referral-tracker-btn"
+                    onClick={() =>
+                      handleCopyUrl(
+                        shareableLinks.referralTrackerUrl,
+                        'shareable-referral-tracker',
+                        'Universal Referral Tracker'
+                      )
+                    }
+                    className="h-8 px-2.5 text-xs"
+                  >
+                    {copiedId === 'shareable-referral-tracker' ? (
+                      <Check className="h-3.5 w-3.5 text-emerald-500" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )}
+                    <span>
+                      {copiedId === 'shareable-referral-tracker'
+                        ? 'Copied'
+                        : 'Copy Link'}
+                    </span>
+                  </Button>
+                  <Link
+                    href={shareableLinks.referralTrackerRoute}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    data-testid="open-universal-referral-tracker-btn"
+                    className="inline-flex h-8 items-center gap-1.5 rounded-md bg-amber-600 px-3 text-xs font-semibold text-white hover:bg-amber-700"
+                  >
+                    <span>Open Tracker</span>
+                    <ExternalLink className="h-3.5 w-3.5" />
+                  </Link>
+                </div>
+              </div>
+            </div>
+          </div>
+        </CardContent>
+      </Card>
 
       {/* Provision New Tracker Modal */}
       <Dialog open={createModalOpen} onOpenChange={setCreateModalOpen}>
@@ -627,120 +516,7 @@ export function TrackerView() {
           </form>
         </DialogContent>
       </Dialog>
-
-      {/* Diagnostic Test Ping Sandbox Modal */}
-      <Dialog
-        open={!!sandboxTracker}
-        onOpenChange={(open) => !open && setSandboxTracker(null)}
-      >
-        <DialogContent className="max-w-lg">
-          {sandboxTracker && (
-            <>
-              <DialogHeader>
-                <DialogTitle>
-                  Tracker Diagnostic Sandbox · {sandboxTracker.id}
-                </DialogTitle>
-                <DialogDescription>
-                  Simulate an ingress click, payable conversion, or referral event and verify macro interpolation.
-                </DialogDescription>
-              </DialogHeader>
-
-              <div className="space-y-4 text-xs">
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                  <div className="space-y-1">
-                    <Label htmlFor="sb-type">Simulated Event</Label>
-                    <ThemedSelect
-                      id="sb-type"
-                      ariaLabel="Simulated Event"
-                      value={sandboxEventType}
-                      onValueChange={(val) =>
-                        setSandboxEventType(
-                          val as 'click' | 'conversion' | 'referral'
-                        )
-                      }
-                      options={[
-                        { label: 'Conversion Event', value: 'conversion' },
-                        { label: 'Referral Conversion', value: 'referral' },
-                        { label: 'Click Only', value: 'click' },
-                      ]}
-                      searchable={false}
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <Label htmlFor="sb-click">Click ID {'{c}'}</Label>
-                    <Input
-                      id="sb-click"
-                      value={sandboxClickId}
-                      onChange={(e) => setSandboxClickId(e.target.value)}
-                      className="h-9 font-mono text-xs"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <Label htmlFor="sb-payout">Payout (INR ₹)</Label>
-                    <Input
-                      id="sb-payout"
-                      type="number"
-                      value={sandboxPayoutInr}
-                      onChange={(e) => setSandboxPayoutInr(e.target.value)}
-                      className="h-9 font-mono text-xs tabular-nums"
-                    />
-                  </div>
-                </div>
-
-                <div className="space-y-1">
-                  <Label htmlFor="sb-sub">Primary Sub ID {'{x}'}</Label>
-                  <Input
-                    id="sb-sub"
-                    value={sandboxSubId}
-                    onChange={(e) => setSandboxSubId(e.target.value)}
-                    className="h-9 font-mono text-xs"
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
-                    Resolved Partner Callback Payload
-                  </div>
-                  <div className="rounded-lg border border-slate-200 bg-slate-950 p-3 font-mono text-[11px] text-emerald-400 break-all dark:border-slate-800">
-                    {interpolatePostbackUrl(
-                      sandboxTracker.postbackCallbackUrl,
-                      {
-                        c: sandboxClickId,
-                        x: sandboxSubId,
-                        offer_id: sandboxTracker.offerId,
-                        payout: sandboxPayoutInr,
-                        event:
-                          sandboxEventType === 'referral'
-                            ? 'referral_kyc_approved'
-                            : 'kyc_approved',
-                      }
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              <DialogFooter>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setSandboxTracker(null)}
-                >
-                  Cancel
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  onClick={handleExecuteSandboxPing}
-                >
-                  <Terminal className="h-3.5 w-3.5" />
-                  <span>Execute Diagnostic Ping</span>
-                </Button>
-              </DialogFooter>
-            </>
-          )}
-        </DialogContent>
-      </Dialog>
     </div>
   );
 }
+

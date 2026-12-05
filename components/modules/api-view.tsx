@@ -43,12 +43,15 @@ const API_ENV_OPTIONS = [
 
 const API_REFERENCE_ENDPOINTS = [
   {
+    id: 'campaigns',
     method: 'GET',
     path: '/v1/campaigns',
+    liveApiRoute: '/api/v1/campaigns?status=active',
     summary: 'List active campaigns, INR-standardized payout rates, and daily conversion caps.',
-    curl: `curl -X GET "https://api.crosx.internal/v1/campaigns?status=active" \\
+    curl: `curl -X GET "https://api.crosx.internal/api/v1/campaigns?status=active" \\
   -H "Authorization: Bearer cx_live_98a4_secret" \\
   -H "Accept: application/json"`,
+    sampleBody: null,
     response: `{
   "object": "list",
   "data": [
@@ -64,19 +67,30 @@ const API_REFERENCE_ENDPOINTS = [
 }`,
   },
   {
+    id: 'conversions',
     method: 'POST',
     path: '/v1/conversions/ingest',
+    liveApiRoute: '/api/v1/conversions/ingest',
     summary: 'Record a verified server-to-server conversion event by click_id in INR.',
-    curl: `curl -X POST "https://api.crosx.internal/v1/conversions/ingest" \\
+    curl: `curl -X POST "https://api.crosx.internal/api/v1/conversions/ingest" \\
   -H "Authorization: Bearer cx_live_98a4_secret" \\
   -H "Content-Type: application/json" \\
   -d '{
     "click_id": "cx_clk_9948210a",
     "campaign_id": "CMP-8492",
-    "event_type": "KYC_Approved",
+    "event_type": "kyc_approved",
+    "mode": "simulation",
     "payout": 5712.00,
     "currency": "INR"
   }'`,
+    sampleBody: {
+      click_id: 'cx_clk_9948210a',
+      campaign_id: 'CMP-8492',
+      event_type: 'kyc_approved',
+      mode: 'simulation',
+      payout: 5712.0,
+      currency: 'INR',
+    },
     response: `{
   "conversion_id": "conv_8821909",
   "status": "approved",
@@ -86,10 +100,12 @@ const API_REFERENCE_ENDPOINTS = [
 }`,
   },
   {
+    id: 'submissions',
     method: 'POST',
     path: '/v1/submissions/validate',
+    liveApiRoute: '/api/v1/submissions/validate',
     summary: 'Validate and ingest lead attributes against a bound CrosX Template.',
-    curl: `curl -X POST "https://api.crosx.internal/v1/submissions/validate" \\
+    curl: `curl -X POST "https://api.crosx.internal/api/v1/submissions/validate" \\
   -H "Authorization: Bearer cx_live_98a4_secret" \\
   -H "Content-Type: application/json" \\
   -d '{
@@ -98,13 +114,26 @@ const API_REFERENCE_ENDPOINTS = [
     "payload": {
       "full_name": "Aarav Mehta",
       "work_email": "aarav@enterprise.in",
-      "annual_income_inr": 1800000
+      "phone_mobile": "+91 98201 44810",
+      "pan_tier": "Tier-1 Verified",
+      "consent_kyc": true
     }
   }'`,
+    sampleBody: {
+      template_id: 'TPL-401',
+      campaign_id: 'CMP-8492',
+      payload: {
+        full_name: 'Aarav Mehta',
+        work_email: 'aarav@enterprise.in',
+        phone_mobile: '+91 98201 44810',
+        pan_tier: 'Tier-1 Verified',
+        consent_kyc: true,
+      },
+    },
     response: `{
   "submission_id": "SUB-99219",
   "schema_valid": true,
-  "status": "verified"
+  "status": "pending"
 }`,
   },
 ];
@@ -121,6 +150,8 @@ export function ApiView() {
   ]);
   const [newlyCreatedSecret, setNewlyCreatedSecret] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [liveResponses, setLiveResponses] = useState<Record<string, string>>({});
+  const [testingEndpointId, setTestingEndpointId] = useState<string | null>(null);
 
   const handleCopyText = (text: string, label: string, id: string) => {
     if (typeof navigator !== 'undefined' && navigator.clipboard) {
@@ -129,6 +160,43 @@ export function ApiView() {
     setCopiedId(id);
     toast.success(`Copied ${label} to clipboard`);
     setTimeout(() => setCopiedId(null), 1800);
+  };
+
+  const handleTestLiveEndpoint = async (
+    ep: (typeof API_REFERENCE_ENDPOINTS)[number]
+  ) => {
+    setTestingEndpointId(ep.id);
+    try {
+      const activeKey =
+        apiKeys.find((k) => k.status === 'active') || apiKeys[0];
+      const bearerToken = activeKey
+        ? `${activeKey.prefix}_secret_token_${activeKey.id.toLowerCase()}`
+        : 'cx_live_98a4_secret';
+
+      const res = await fetch(ep.liveApiRoute, {
+        method: ep.method,
+        headers: {
+          Authorization: `Bearer ${bearerToken}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: ep.sampleBody ? JSON.stringify(ep.sampleBody) : undefined,
+      });
+      const json = await res.json();
+      setLiveResponses((prev) => ({
+        ...prev,
+        [ep.id]: JSON.stringify(json, null, 2),
+      }));
+      if (res.ok) {
+        toast.success(`Live ${ep.method} ${ep.path} returned HTTP ${res.status} OK`);
+      } else {
+        toast.error(json.error || `Endpoint returned HTTP ${res.status}`);
+      }
+    } catch {
+      toast.error(`Failed to execute live test against ${ep.path}`);
+    } finally {
+      setTestingEndpointId(null);
+    }
   };
 
   const handleCreateKeySubmit = (e: React.FormEvent) => {
@@ -265,7 +333,7 @@ export function ApiView() {
             <div>
               <CardTitle>CrosX Core API Reference (v1 · INR Standard)</CardTitle>
               <CardDescription>
-                Base URL: <code className="font-mono text-blue-600 dark:text-blue-400">https://api.crosx.internal/v1</code> · Content-Type: <code className="font-mono">application/json</code>
+                Base URL: <code className="font-mono text-[#D92D10] dark:text-[#FB7A24]">https://api.crosx.internal/v1</code> · Content-Type: <code className="font-mono">application/json</code>
               </CardDescription>
             </div>
             <Code2 className="h-5 w-5 text-slate-400" />
@@ -279,16 +347,34 @@ export function ApiView() {
             >
               <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between border-b border-slate-200 pb-3 dark:border-slate-800">
                 <div className="flex items-center gap-2.5">
-                  <span className="font-mono text-xs font-bold text-blue-600 dark:text-blue-400">
+                  <span className="font-mono text-xs font-bold text-[#D92D10] dark:text-[#FB7A24]">
                     {ep.method}
                   </span>
                   <span className="font-mono text-xs font-semibold text-slate-900 dark:text-white">
                     {ep.path}
                   </span>
                 </div>
-                <span className="text-xs text-slate-500 dark:text-slate-400">
-                  {ep.summary}
-                </span>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <span className="text-xs text-slate-500 dark:text-slate-400">
+                    {ep.summary}
+                  </span>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    data-testid={`run-live-api-${ep.id}`}
+                    disabled={testingEndpointId === ep.id}
+                    onClick={() => handleTestLiveEndpoint(ep)}
+                    className="h-7 px-2.5 text-xs"
+                  >
+                    <Terminal className="h-3 w-3 text-[#D92D10] dark:text-[#FB7A24]" />
+                    <span>
+                      {testingEndpointId === ep.id
+                        ? 'Executing...'
+                        : 'Test Live Endpoint'}
+                    </span>
+                  </Button>
+                </div>
               </div>
 
               <div className="mt-3 grid grid-cols-1 gap-4 lg:grid-cols-2">
@@ -302,7 +388,7 @@ export function ApiView() {
                       onClick={() =>
                         handleCopyText(ep.curl, `${ep.method} ${ep.path} snippet`, ep.path)
                       }
-                      className="text-blue-600 hover:underline dark:text-blue-400 cursor-pointer"
+                      className="text-[#D92D10] hover:underline dark:text-[#FB7A24] cursor-pointer"
                     >
                       Copy Snippet
                     </button>
@@ -313,11 +399,23 @@ export function ApiView() {
                 </div>
 
                 <div className="space-y-1.5">
-                  <div className="text-[11px] font-semibold text-slate-400">
-                    200 OK Response Payload
+                  <div className="flex items-center justify-between text-[11px] font-semibold text-slate-400">
+                    <span>
+                      {liveResponses[ep.id]
+                        ? 'Live Server 200 OK Response Payload'
+                        : '200 OK Response Payload'}
+                    </span>
+                    {liveResponses[ep.id] && (
+                      <span className="font-mono text-[10px] text-emerald-500">
+                        Verified from /api{ep.path}
+                      </span>
+                    )}
                   </div>
-                  <pre className="overflow-x-auto rounded-lg border border-slate-200 bg-slate-950 p-3 font-mono text-[11px] text-emerald-400 dark:border-slate-800">
-                    {ep.response}
+                  <pre
+                    data-testid={`api-response-${ep.id}`}
+                    className="overflow-x-auto rounded-lg border border-slate-200 bg-slate-950 p-3 font-mono text-[11px] text-emerald-400 dark:border-slate-800"
+                  >
+                    {liveResponses[ep.id] || ep.response}
                   </pre>
                 </div>
               </div>

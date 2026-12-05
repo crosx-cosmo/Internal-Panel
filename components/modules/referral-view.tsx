@@ -30,7 +30,6 @@ import {
 } from '@/lib/crosx-logic';
 import { DataTable } from '@/components/shared/data-table';
 import { StatusIndicator } from '@/components/shared/status-indicator';
-import { GeminiAiOperationsPanel } from '@/components/shared/gemini-ai-panel';
 import {
   Card,
   CardHeader,
@@ -362,7 +361,7 @@ export function ReferralView() {
             <div className="truncate font-medium text-slate-900 dark:text-white">
               {row.original.campaignName}
             </div>
-            <div className="font-mono text-[11px] text-blue-600 dark:text-blue-400">
+            <div className="font-mono text-[11px] text-[#D92D10] dark:text-[#FB7A24]">
               {row.original.campaignId} · {row.original.offerId}
             </div>
           </div>
@@ -522,7 +521,7 @@ export function ReferralView() {
           <CardContent className="p-4">
             <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
               <span>Total Referrals</span>
-              <Users className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+              <Users className="h-4 w-4 text-[#D92D10] dark:text-[#FB7A24]" />
             </div>
             <div className="mt-2 font-mono text-xl font-bold tabular-nums text-slate-900 dark:text-white">
               {metrics.totalReferrals}
@@ -582,7 +581,7 @@ export function ReferralView() {
           <CardContent className="p-4">
             <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
               <span>Referral Conversions</span>
-              <Repeat className="h-4 w-4 text-blue-500" />
+              <Repeat className="h-4 w-4 text-[#E03609]" />
             </div>
             <div className="mt-2 font-mono text-xl font-bold tabular-nums text-slate-900 dark:text-white">
               {metrics.referralConversions}
@@ -608,9 +607,6 @@ export function ReferralView() {
           </CardContent>
         </Card>
       </div>
-
-      {/* Gemini AI Studio Referral & Fraud Intelligence */}
-      <GeminiAiOperationsPanel defaultFocus="referral_audit" compact />
 
       {/* Referral Management Data Table */}
       <DataTable

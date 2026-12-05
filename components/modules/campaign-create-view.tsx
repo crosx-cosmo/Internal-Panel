@@ -246,36 +246,6 @@ const INITIAL_EVENT_ALERTS: CampaignEventAlert[] = [
   },
 ];
 
-function createSampleBrandLogoDataUrl(brandText: string, offerId: string): CampaignLogoAsset {
-  const initials = (brandText || 'CX')
-    .trim()
-    .split(/\s+/)
-    .map((w) => w[0])
-    .join('')
-    .slice(0, 2)
-    .toUpperCase();
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160" viewBox="0 0 160 160">
-    <defs>
-      <linearGradient id="g" x1="0%" y1="0%" x2="100%" y2="100%">
-        <stop offset="0%" stop-color="#1d4ed8"/>
-        <stop offset="100%" stop-color="#0f172a"/>
-      </linearGradient>
-    </defs>
-    <rect width="160" height="160" rx="32" fill="url(#g)"/>
-    <text x="50%" y="54%" dominant-baseline="middle" text-anchor="middle" fill="#ffffff" font-family="sans-serif" font-weight="700" font-size="56">${initials}</text>
-  </svg>`;
-  const encoded = `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
-  const cleanFile = `${(brandText || 'campaign').toLowerCase().replace(/[^a-z0-9]+/g, '-')}-emblem.png`;
-  return {
-    fileName: cleanFile,
-    mimeType: 'image/png',
-    sizeBytes: 18432,
-    storagePath: `storage://crosx-assets/campaigns/${offerId || 'OFR-NEW'}/${cleanFile}`,
-    dataUrl: encoded,
-    uploadedAt: new Date().toISOString(),
-  };
-}
-
 export function CampaignCreateView() {
   const {
     campaigns,
@@ -327,15 +297,12 @@ export function CampaignCreateView() {
   const [newEvtPayoutInr, setNewEvtPayoutInr] = useState<number>(1500);
 
   // Local inputs for adding an Event Alert in Step 02
-  const [newAlertEventId, setNewAlertEventId] = useState<string>(
-    INITIAL_CONVERSION_EVENTS[0]?.identifier ?? 'kyc_approved'
-  );
   const [newAlertCondition, setNewAlertCondition] =
     useState<CampaignEventAlert['triggerCondition']>('repeated_tracking_failures');
   const [newAlertThreshold, setNewAlertThreshold] = useState('5 failures in 15 mins');
   const [newAlertSeverity, setNewAlertSeverity] =
     useState<CampaignEventAlert['severity']>('warning');
-  const [newAlertChannel, setNewAlertChannel] =
+  const [newAlertChannel] =
     useState<CampaignEventAlert['channel']>('slack_ops');
 
   // Local inputs for adding a Custom Payout Override in Step 05
@@ -666,7 +633,8 @@ export function CampaignCreateView() {
     }
     const alertItem: CampaignEventAlert = {
       id: `alt_${Date.now()}`,
-      eventIdentifier: newAlertEventId || conversionEvents[0]?.identifier || 'kyc_approved',
+      eventIdentifier:
+        watched.payableEventId || conversionEvents[0]?.identifier || 'kyc_approved',
       triggerCondition: newAlertCondition,
       thresholdValue: newAlertThreshold.trim(),
       severity: newAlertSeverity,
@@ -892,7 +860,7 @@ export function CampaignCreateView() {
       {/* Enterprise Header */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between border-b border-slate-200 pb-4 dark:border-slate-800/90">
         <div>
-          <div className="flex items-center gap-2 text-xs font-medium text-blue-600 dark:text-blue-400">
+          <div className="flex items-center gap-2 text-xs font-medium text-[#D92D10] dark:text-[#FB7A24]">
             <span>Campaign Wizard V2 · Enterprise Provisioning</span>
             <span>·</span>
             <span>Step 0{currentStep} of 06</span>
@@ -932,13 +900,13 @@ export function CampaignCreateView() {
           <span className="font-semibold text-slate-700 dark:text-slate-300">
             Campaign Wizard V2 Progress
           </span>
-          <span className="font-mono text-xs font-semibold text-blue-600 dark:text-blue-400 tabular-nums">
+          <span className="font-mono text-xs font-semibold text-[#D92D10] dark:text-[#FB7A24] tabular-nums">
             Step 0{currentStep} / 06 ({progressPercentage}%)
           </span>
         </div>
         <div className="mb-4 h-1.5 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
           <div
-            className="h-full rounded-full bg-blue-600 transition-all duration-300"
+            className="h-full rounded-full bg-[#E03609] transition-all duration-300"
             style={{ width: `${progressPercentage}%` }}
           />
         </div>
@@ -959,7 +927,7 @@ export function CampaignCreateView() {
                 className={cn(
                   'group flex items-center gap-2.5 rounded-xl border px-3 py-2.5 text-left transition-all duration-150 cursor-pointer',
                   isCurrent
-                    ? 'border-blue-600 bg-blue-50/50 shadow-2xs dark:border-blue-500 dark:bg-blue-950/30'
+                    ? 'border-[#E03609] bg-[#FFF3EC]/50 shadow-2xs dark:border-[#E03609] dark:bg-[#E03609]/15'
                     : isCompleted
                     ? 'border-emerald-500/40 bg-emerald-50/20 dark:border-emerald-500/30 dark:bg-emerald-950/10'
                     : 'border-slate-200 bg-slate-50/40 opacity-85 hover:opacity-100 hover:border-slate-300 dark:border-slate-800 dark:bg-[#090D16]/60'
@@ -969,7 +937,7 @@ export function CampaignCreateView() {
                   className={cn(
                     'flex h-7 w-7 shrink-0 items-center justify-center rounded-lg font-mono text-[11px] font-bold transition-colors',
                     isCurrent
-                      ? 'bg-blue-600 text-white shadow-xs'
+                      ? 'bg-[#E03609] text-white shadow-xs'
                       : isCompleted
                       ? 'bg-emerald-600 text-white'
                       : 'bg-slate-200/80 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
@@ -1001,9 +969,9 @@ export function CampaignCreateView() {
         </div>
       )}
 
-      {/* Main Builder + Live Summary Split */}
-      <form onSubmit={handlePublishCampaign} className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        <Card className="lg:col-span-8 shadow-2xs">
+      {/* Main Builder (Full-Width — Live Contract Summary Removed) */}
+      <form onSubmit={handlePublishCampaign} className="grid grid-cols-1 gap-6">
+        <Card className="w-full shadow-2xs">
           <motion.div
             key={currentStep}
             initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0, y: 4 }}
@@ -1129,7 +1097,7 @@ export function CampaignCreateView() {
                           className={cn(
                             'rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer',
                             watched.category.trim().toLowerCase() === vert.toLowerCase()
-                              ? 'border-blue-600 bg-blue-50 text-blue-700 dark:border-blue-500 dark:bg-blue-950/50 dark:text-blue-300'
+                              ? 'border-[#E03609] bg-[#FFF3EC] text-[#B9160A] dark:border-[#E03609] dark:bg-[#E03609]/20 dark:text-[#FDBA74]'
                               : 'border-slate-200 bg-slate-50 text-slate-600 hover:border-slate-300 dark:border-slate-800 dark:bg-[#090D16] dark:text-slate-300'
                           )}
                         >
@@ -1140,14 +1108,14 @@ export function CampaignCreateView() {
                   </div>
 
                   {/* Total Caps Configuration */}
-                  <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-4 dark:border-slate-800 dark:bg-[#090D16]/60">
+                  <div className="rounded-xl border border-black/[0.04] bg-slate-50/50 p-4 dark:border-white/[0.06] dark:bg-[#090D16]/60">
                     <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                       <div>
                         <Label htmlFor="cmp-total-cap" className="text-xs font-semibold">
-                          Total Campaign Conversion Cap *
+                          Total Campaign Main Payable Event Cap *
                         </Label>
                         <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                          Maximum permitted conversions across the campaign lifecycle. Enforced across attribution and reporting.
+                          Maximum permitted main payable events across the campaign lifecycle. Enforced across attribution and reporting.
                         </p>
                       </div>
                       <div className="flex items-center gap-2">
@@ -1182,14 +1150,14 @@ export function CampaignCreateView() {
                         </div>
                       </div>
                     ) : (
-                      <div className="mt-2 rounded-lg border border-blue-500/20 bg-blue-500/5 px-3 py-2 text-xs text-blue-600 dark:text-blue-400">
-                        Unlimited Conversion Cap active — campaign will accept uncapped qualified conversions during the active flight window.
+                      <div className="mt-2 rounded-lg border border-[#E03609]/20 bg-[#FFF3EC]/70 px-3 py-2 text-xs text-[#D92D10] dark:text-[#FB7A24]">
+                        Unlimited Main Payable Event Cap active — campaign will accept uncapped qualified payable events during the active flight window.
                       </div>
                     )}
                   </div>
 
                   {/* Campaign Logo Upload */}
-                  <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-4 dark:border-slate-800 dark:bg-[#090D16]/60">
+                  <div className="rounded-xl border border-black/[0.04] bg-slate-50/50 p-4 dark:border-white/[0.06] dark:bg-[#090D16]/60">
                     <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                       <div>
                         <div className="text-xs font-semibold text-slate-900 dark:text-white">
@@ -1202,7 +1170,7 @@ export function CampaignCreateView() {
                       <div className="flex items-center gap-2">
                         <label
                           htmlFor="cmp-logo-upload"
-                          className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700 shadow-2xs transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-[#0F1623] dark:text-slate-200 dark:hover:bg-slate-800 cursor-pointer"
+                          className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-black/[0.06] bg-white px-3 text-xs font-medium text-slate-700 shadow-2xs transition-colors hover:bg-slate-50 dark:border-white/[0.08] dark:bg-[#0F1623] dark:text-slate-200 dark:hover:bg-slate-800 cursor-pointer"
                         >
                           <Upload className="h-3.5 w-3.5" />
                           <span>{logoAsset ? 'Replace Logo' : 'Upload Image'}</span>
@@ -1214,24 +1182,6 @@ export function CampaignCreateView() {
                             className="sr-only"
                           />
                         </label>
-                        {!logoAsset && (
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            onClick={() => {
-                              const sample = createSampleBrandLogoDataUrl(
-                                watched.brand || watched.name || 'CrosX',
-                                watched.offerId
-                              );
-                              setLogoAsset(sample);
-                              toast.success(`Generated brand emblem "${sample.fileName}"`);
-                            }}
-                          >
-                            <Sparkles className="h-3.5 w-3.5" />
-                            <span>Use Brand Emblem</span>
-                          </Button>
-                        )}
                         {logoAsset && (
                           <Button
                             type="button"
@@ -1282,7 +1232,7 @@ export function CampaignCreateView() {
 
                   <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-4 dark:border-slate-800 dark:bg-[#090D16]/60">
                     <div className="mb-3 flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-300">
-                      <Calendar className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                      <Calendar className="h-3.5 w-3.5 text-[#D92D10] dark:text-[#FB7A24]" />
                       <span>Campaign Flight Schedule</span>
                     </div>
                     <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -1353,7 +1303,7 @@ export function CampaignCreateView() {
                             buildExampleTrackingUrl(watched.trackingMethod, watched.offerId)
                           )
                         }
-                        className="text-[11px] font-medium text-blue-600 hover:underline dark:text-blue-400 cursor-pointer"
+                        className="text-[11px] font-medium text-[#D92D10] hover:underline dark:text-[#FB7A24] cursor-pointer"
                       >
                         Reset to {watched.trackingMethod} Template
                       </button>
@@ -1372,7 +1322,7 @@ export function CampaignCreateView() {
                         Macro Token Library (Click to Append to Tracking URL)
                       </div>
                       <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                        Primary Sub ID <code className="font-mono text-blue-600 dark:text-blue-400">&#123;x&#125;</code> is distinct from secondary parameter slots <code className="font-mono">&#123;x1&#125;</code> through <code className="font-mono">&#123;x10&#125;</code>. Server-resolved tokens (<code className="font-mono">&#123;payout&#125;</code>, <code className="font-mono">&#123;ip&#125;</code>, <code className="font-mono">&#123;timestamp&#125;</code>) are populated from trusted backend state.
+                        Primary Sub ID <code className="font-mono text-[#D92D10] dark:text-[#FB7A24]">&#123;x&#125;</code> is distinct from secondary parameter slots <code className="font-mono">&#123;x1&#125;</code> through <code className="font-mono">&#123;x10&#125;</code>. Server-resolved tokens (<code className="font-mono">&#123;payout&#125;</code>, <code className="font-mono">&#123;ip&#125;</code>, <code className="font-mono">&#123;timestamp&#125;</code>) are populated from trusted backend state.
                       </p>
                     </div>
 
@@ -1388,9 +1338,9 @@ export function CampaignCreateView() {
                             type="button"
                             title={m.description}
                             onClick={() => handleInsertMacro(m.syntax, m.token)}
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-left transition-colors hover:border-blue-500 hover:bg-blue-50/40 dark:border-slate-800 dark:bg-[#0F1623] dark:hover:border-blue-500 cursor-pointer"
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-left transition-colors hover:border-[#E03609] hover:bg-[#FFF3EC]/40 dark:border-slate-800 dark:bg-[#0F1623] dark:hover:border-[#E03609] cursor-pointer"
                           >
-                            <span className="font-mono text-xs font-bold text-blue-600 dark:text-blue-400">
+                            <span className="font-mono text-xs font-bold text-[#D92D10] dark:text-[#FB7A24]">
                               {m.syntax}
                             </span>
                             <span className="text-[11px] font-medium text-slate-700 dark:text-slate-300">
@@ -1418,9 +1368,9 @@ export function CampaignCreateView() {
                             type="button"
                             title={m.description}
                             onClick={() => handleInsertMacro(m.syntax, m.token)}
-                            className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 font-mono text-[11px] text-slate-700 transition-colors hover:border-blue-500 hover:text-blue-600 dark:border-slate-800 dark:bg-[#0F1623] dark:text-slate-300 cursor-pointer"
+                            className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 font-mono text-[11px] text-slate-700 transition-colors hover:border-[#E03609] hover:text-[#D92D10] dark:border-slate-800 dark:bg-[#0F1623] dark:text-slate-300 cursor-pointer"
                           >
-                            <span className="font-bold text-blue-600 dark:text-blue-400">
+                            <span className="font-bold text-[#D92D10] dark:text-[#FB7A24]">
                               {m.syntax}
                             </span>
                             <span className="text-[10px] text-slate-400">{m.label}</span>
@@ -1465,36 +1415,6 @@ export function CampaignCreateView() {
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                    <div className="space-y-1.5">
-                      <Label htmlFor="cmp-attr-model">Attribution Model</Label>
-                      <ThemedSelect
-                        id="cmp-attr-model"
-                        ariaLabel="Attribution Model"
-                        value={watched.attributionModel}
-                        onValueChange={(val) =>
-                          form.setValue(
-                            'attributionModel',
-                            val as 'last_touch' | 'first_touch' | 'linear' | 'time_decay'
-                          )
-                        }
-                        options={ATTRIBUTION_MODEL_OPTIONS}
-                        searchable={false}
-                      />
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <Label htmlFor="cmp-attr-window">Attribution Lookback Window (Days)</Label>
-                      <Input
-                        id="cmp-attr-window"
-                        type="number"
-                        min={1}
-                        max={90}
-                        {...form.register('attributionWindowDays', { valueAsNumber: true })}
-                      />
-                    </div>
-                  </div>
-
                   {/* Multi-Stage Conversion Events Builder */}
                   <div className="rounded-xl border border-slate-200 bg-slate-50/40 p-4 space-y-4 dark:border-slate-800 dark:bg-[#090D16]/60">
                     <div className="flex items-center justify-between">
@@ -1519,7 +1439,7 @@ export function CampaignCreateView() {
                               <span className="text-xs font-semibold text-slate-900 dark:text-white">
                                 {evt.name}
                               </span>
-                              <code className="rounded bg-blue-500/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-blue-600 dark:text-blue-400">
+                              <code className="rounded bg-[#E03609]/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#D92D10] dark:text-[#FB7A24]">
                                 {evt.identifier}
                               </code>
                               {evt.isProtectedHistorical && (
@@ -1606,12 +1526,12 @@ export function CampaignCreateView() {
                   </div>
 
                   {/* Operational Event Alerting Builder */}
-                  <div className="rounded-xl border border-slate-200 bg-slate-50/40 p-4 space-y-4 dark:border-slate-800 dark:bg-[#090D16]/60">
+                  <div className="rounded-xl border border-black/[0.04] bg-slate-50/40 p-4 space-y-4 dark:border-white/[0.06] dark:bg-[#090D16]/60">
                     <div className="flex items-center gap-2">
-                      <Bell className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+                      <Bell className="h-4 w-4 text-[#D92D10] dark:text-[#FB7A24]" />
                       <div>
                         <div className="text-xs font-semibold text-slate-900 dark:text-white">
-                          Event Telemetry & Anomaly Alerts ({eventAlerts.length})
+                          Event Alerts ({eventAlerts.length})
                         </div>
                         <div className="text-[11px] text-slate-500 dark:text-slate-400">
                           Trigger automated notifications on tracking failures, volume drops, or cap thresholds.
@@ -1624,7 +1544,7 @@ export function CampaignCreateView() {
                         {eventAlerts.map((alt) => (
                           <div
                             key={alt.id}
-                            className="flex flex-col gap-2 rounded-lg border border-slate-200 bg-white p-3 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800 dark:bg-[#0F1623]"
+                            className="flex flex-col gap-2 rounded-lg border border-black/[0.04] bg-white p-3 sm:flex-row sm:items-center sm:justify-between dark:border-white/[0.06] dark:bg-[#0F1623]"
                           >
                             <div className="space-y-0.5 text-xs">
                               <div className="flex items-center gap-2">
@@ -1682,17 +1602,8 @@ export function CampaignCreateView() {
                       </div>
                     )}
 
-                    <div className="grid grid-cols-1 gap-2.5 pt-2 border-t border-slate-200 sm:grid-cols-12 dark:border-slate-800">
-                      <div className="sm:col-span-3">
-                        <ThemedSelect
-                          ariaLabel="Alert Event Target"
-                          value={newAlertEventId}
-                          onValueChange={setNewAlertEventId}
-                          options={payableEventOptions}
-                          searchable={false}
-                        />
-                      </div>
-                      <div className="sm:col-span-3">
+                    <div className="grid grid-cols-1 gap-2.5 pt-2 border-t border-black/[0.04] sm:grid-cols-12 dark:border-white/[0.06]">
+                      <div className="sm:col-span-4">
                         <ThemedSelect
                           ariaLabel="Alert Trigger Condition"
                           value={newAlertCondition}
@@ -1705,7 +1616,7 @@ export function CampaignCreateView() {
                           searchable={false}
                         />
                       </div>
-                      <div className="sm:col-span-2">
+                      <div className="sm:col-span-3">
                         <ThemedSelect
                           ariaLabel="Alert Severity"
                           value={newAlertSeverity}
@@ -1716,7 +1627,7 @@ export function CampaignCreateView() {
                           searchable={false}
                         />
                       </div>
-                      <div className="sm:col-span-2">
+                      <div className="sm:col-span-3">
                         <Input
                           aria-label="Alert Threshold"
                           placeholder="Threshold..."
@@ -1730,7 +1641,7 @@ export function CampaignCreateView() {
                           variant="outline"
                           size="sm"
                           onClick={handleAddEventAlert}
-                          className="w-full h-9"
+                          className="w-full h-11"
                         >
                           <Plus className="h-3.5 w-3.5" />
                           <span>Add Alert</span>
@@ -1810,7 +1721,7 @@ export function CampaignCreateView() {
                           }}
                           className="h-9 text-xs flex-1 md:flex-initial"
                         >
-                          <Sparkles className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                          <Sparkles className="h-3.5 w-3.5 text-[#D92D10] dark:text-[#FB7A24]" />
                           <span>Sample Fill</span>
                         </Button>
                         <Button
@@ -1843,7 +1754,7 @@ export function CampaignCreateView() {
                             {selectedTemplate.type}
                           </span>
                           <span className="text-slate-400">·</span>
-                          <span className="font-mono text-[11px] text-blue-600 dark:text-blue-400">
+                          <span className="font-mono text-[11px] text-[#D92D10] dark:text-[#FB7A24]">
                             {selectedTemplate.fields.length} schema fields ({selectedTemplate.fields.filter((f) => f.required).length} required)
                           </span>
                         </div>
@@ -1871,7 +1782,7 @@ export function CampaignCreateView() {
                           </div>
                           <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
                             Bound to Offer ID{' '}
-                            <code className="font-mono font-semibold text-blue-600 dark:text-blue-400">
+                            <code className="font-mono font-semibold text-[#D92D10] dark:text-[#FB7A24]">
                               {watched.offerId}
                             </code>{' '}
                             · {watched.trackingMethod} Ingestion · Payable Event{' '}
@@ -1896,7 +1807,7 @@ export function CampaignCreateView() {
                                 className={cn(
                                   'inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer',
                                   templatePreviewViewport === 'desktop'
-                                    ? 'bg-blue-600 text-white'
+                                    ? 'bg-[#E03609] text-white'
                                     : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
                                 )}
                               >
@@ -1910,7 +1821,7 @@ export function CampaignCreateView() {
                                 className={cn(
                                   'inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer',
                                   templatePreviewViewport === 'tablet'
-                                    ? 'bg-blue-600 text-white'
+                                    ? 'bg-[#E03609] text-white'
                                     : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
                                 )}
                               >
@@ -1924,7 +1835,7 @@ export function CampaignCreateView() {
                                 className={cn(
                                   'inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer',
                                   templatePreviewViewport === 'mobile'
-                                    ? 'bg-blue-600 text-white'
+                                    ? 'bg-[#E03609] text-white'
                                     : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
                                 )}
                               >
@@ -1942,7 +1853,7 @@ export function CampaignCreateView() {
                               className={cn(
                                 'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer',
                                 templatePreviewTab === 'live_form'
-                                  ? 'bg-slate-900 text-white dark:bg-blue-600 dark:text-white'
+                                  ? 'bg-slate-900 text-white dark:bg-[#E03609] dark:text-white'
                                   : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
                               )}
                             >
@@ -1955,7 +1866,7 @@ export function CampaignCreateView() {
                               className={cn(
                                 'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer',
                                 templatePreviewTab === 'schema_json'
-                                  ? 'bg-slate-900 text-white dark:bg-blue-600 dark:text-white'
+                                  ? 'bg-slate-900 text-white dark:bg-[#E03609] dark:text-white'
                                   : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
                               )}
                             >
@@ -1981,7 +1892,7 @@ export function CampaignCreateView() {
                             <div className="flex flex-col gap-2 border-b border-slate-200 pb-3 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800">
                               <div>
                                 <div className="flex items-center gap-2">
-                                  <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-blue-600 dark:text-blue-400">
+                                  <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#D92D10] dark:text-[#FB7A24]">
                                     {watched.offerId} · {selectedTemplate.type}
                                   </span>
                                 </div>
@@ -2037,7 +1948,7 @@ export function CampaignCreateView() {
                                           </Label>
                                           <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
                                             <span>{field.placeholder}</span>
-                                            <span className="font-mono text-[10px] text-blue-600 dark:text-blue-400">
+                                            <span className="font-mono text-[10px] text-[#D92D10] dark:text-[#FB7A24]">
                                               key: &quot;{field.key}&quot;
                                             </span>
                                           </div>
@@ -2059,7 +1970,7 @@ export function CampaignCreateView() {
                                           <span className="text-red-500">*</span>
                                         )}
                                       </Label>
-                                      <span className="font-mono text-[10px] text-blue-600 dark:text-blue-400">
+                                      <span className="font-mono text-[10px] text-[#D92D10] dark:text-[#FB7A24]">
                                         {field.key} ({field.type})
                                       </span>
                                     </div>
@@ -2192,7 +2103,7 @@ export function CampaignCreateView() {
                                       className={cn(
                                         'rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold',
                                         field.required
-                                          ? 'bg-blue-600/10 text-blue-600 dark:bg-blue-500/20 dark:text-blue-400'
+                                          ? 'bg-[#E03609]/10 text-[#D92D10] dark:bg-[#E03609]/20 dark:text-[#FB7A24]'
                                           : 'bg-slate-200/70 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
                                       )}
                                     >
@@ -2200,7 +2111,7 @@ export function CampaignCreateView() {
                                     </span>
                                   </div>
                                   <div className="mt-1.5 flex items-center justify-between font-mono text-[11px]">
-                                    <span className="text-blue-600 dark:text-blue-400">
+                                    <span className="text-[#D92D10] dark:text-[#FB7A24]">
                                       key: &quot;{field.key}&quot;
                                     </span>
                                     <span className="text-slate-400 truncate max-w-[180px]">
@@ -2249,7 +2160,7 @@ export function CampaignCreateView() {
                 <CardHeader className="border-b border-slate-100 dark:border-slate-800/80 pb-4">
                   <CardTitle>04. Payout Configuration, Profit Margin Engine & Payable Event</CardTitle>
                   <CardDescription>
-                    Configure custom Payout Model, Advertiser/User/Referral unit economics, real-time INR profit margin audit, and mandatory Payable Event binding.
+                    Configure custom Payout Model, Advertiser & User unit economics, real-time INR profit margin audit, and mandatory Payable Event binding.
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-5 pt-5">
@@ -2270,7 +2181,7 @@ export function CampaignCreateView() {
                             className={cn(
                               'rounded border px-2 py-0.5 font-mono text-[10px] transition-colors cursor-pointer',
                               watched.payoutType.trim().toLowerCase() === preset.toLowerCase()
-                                ? 'border-blue-600 bg-blue-50 text-blue-700 dark:border-blue-500 dark:bg-blue-950/50 dark:text-blue-300'
+                                ? 'border-[#E03609] bg-[#FFF3EC] text-[#B9160A] dark:border-[#E03609] dark:bg-[#E03609]/20 dark:text-[#FDBA74]'
                                 : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-800 dark:bg-[#090D16] dark:text-slate-400'
                             )}
                           >
@@ -2295,8 +2206,8 @@ export function CampaignCreateView() {
                     </div>
                   </div>
 
-                  {/* Three-Tier Unit Economics: Advertiser Payout, User Payout, Referral Payout */}
-                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                  {/* Unit Economics: Advertiser Payout & User Payout */}
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                     <div className="space-y-1.5">
                       <Label htmlFor="cmp-advertiser-payout">
                         Advertiser Payout ({watched.currency}) *
@@ -2330,32 +2241,15 @@ export function CampaignCreateView() {
                         INR: {formatINR(userConversion.amountInInr)}
                       </p>
                     </div>
-
-                    <div className="space-y-1.5">
-                      <Label htmlFor="cmp-referral-payout">
-                        Referral Payout ({watched.currency})
-                      </Label>
-                      <Input
-                        id="cmp-referral-payout"
-                        type="number"
-                        step="0.5"
-                        min={0}
-                        className="font-mono tabular-nums"
-                        {...form.register('referralPayout', { valueAsNumber: true })}
-                      />
-                      <p className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                        INR: {formatINR(refConversion.amountInInr)}
-                      </p>
-                    </div>
                   </div>
 
                   {/* Auto-Calculated Profit Margin (%) Engine Card */}
                   <div
                     className={cn(
                       'rounded-xl border p-4 space-y-3',
-                      profitMargins.isNegativeGross || profitMargins.isNegativeNet
+                      profitMargins.isNegativeGross
                         ? 'border-red-500/40 bg-red-500/10'
-                        : 'border-blue-500/30 bg-blue-500/5 dark:bg-blue-500/10'
+                        : 'border-[#E03609]/30 bg-[#FFF3EC]/70 dark:bg-[#E03609]/10'
                     )}
                   >
                     <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
@@ -2364,10 +2258,10 @@ export function CampaignCreateView() {
                           Auto-Calculated Profit Margin (%) & Unit Economics (INR)
                         </div>
                         <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                          Gross Formula: ((Advertiser − User) / Advertiser) × 100 · Net Formula includes Referral Payout.
+                          Formula: ((Advertiser Payout − User Payout) / Advertiser Payout) × 100
                         </div>
                       </div>
-                      {(profitMargins.isNegativeGross || profitMargins.isNegativeNet) && (
+                      {profitMargins.isNegativeGross && (
                         <Badge variant="danger">Negative Margin Warning</Badge>
                       )}
                     </div>
@@ -2375,7 +2269,7 @@ export function CampaignCreateView() {
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       <div className="rounded-lg border border-slate-200/80 bg-white/90 p-3 dark:border-slate-800 dark:bg-[#0F1623]">
                         <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                          Gross Profit Margin (Excl. Referral)
+                          Gross Profit Margin (%)
                         </div>
                         <div
                           className={cn(
@@ -2393,14 +2287,14 @@ export function CampaignCreateView() {
 
                       <div className="rounded-lg border border-slate-200/80 bg-white/90 p-3 dark:border-slate-800 dark:bg-[#0F1623]">
                         <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                          Net Profit Margin (Incl. Referral Payout)
+                          Net Profit per Confirmed Conversion (INR)
                         </div>
                         <div
                           className={cn(
                             'mt-1 font-mono text-lg font-bold tabular-nums',
                             profitMargins.isNegativeNet
                               ? 'text-red-600 dark:text-red-400'
-                              : 'text-blue-600 dark:text-blue-400'
+                              : 'text-[#D92D10] dark:text-[#FB7A24]'
                           )}
                         >
                           {profitMargins.isZeroAdvertiser
@@ -2452,9 +2346,9 @@ export function CampaignCreateView() {
             {currentStep === 5 && (
               <>
                 <CardHeader className="border-b border-slate-100 dark:border-slate-800/80 pb-4">
-                  <CardTitle>05. Advanced Options, Referral Rules & Fraud Controls</CardTitle>
+                  <CardTitle>05. Advanced Options & Fraud Controls</CardTitle>
                   <CardDescription>
-                    Configure restricted IP simulation, referral program rules, custom payout overrides, payable event verification, shelf referral, and Same UPI ID policy.
+                    Configure restricted IP simulation, custom payout overrides, payable event verification, and Same UPI ID policy.
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-5 pt-5">
@@ -2520,91 +2414,12 @@ export function CampaignCreateView() {
                     )}
                   </div>
 
-                  {/* B. Referral Features */}
+                  {/* B. Custom Payout Overrides */}
                   <div className="rounded-xl border border-slate-200 bg-slate-50/40 p-4 space-y-3 dark:border-slate-800 dark:bg-[#090D16]/60">
                     <div className="flex items-center justify-between">
                       <div>
                         <div className="text-xs font-semibold text-slate-900 dark:text-white">
-                          B. Referral Features & Multi-Level Attribution
-                        </div>
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                          Enable partner/user referral commissions ({formatINR(refConversion.amountInInr)} configured in Step 04).
-                        </div>
-                      </div>
-                      <Switch
-                        aria-label="Enable Referral Features"
-                        checked={advancedOptions.referralFeaturesEnabled}
-                        onCheckedChange={(val) =>
-                          setAdvancedOptions((prev) => ({
-                            ...prev,
-                            referralFeaturesEnabled: val,
-                          }))
-                        }
-                      />
-                    </div>
-
-                    {advancedOptions.referralFeaturesEnabled && (
-                      <div className="grid grid-cols-1 gap-3 border-t border-slate-200 pt-3 sm:grid-cols-3 dark:border-slate-800">
-                        <div className="space-y-1">
-                          <Label>Referral Eligibility</Label>
-                          <ThemedSelect
-                            ariaLabel="Referral Eligibility Rule"
-                            value={advancedOptions.referralEligibilityRule}
-                            onValueChange={(val) =>
-                              setAdvancedOptions((prev) => ({
-                                ...prev,
-                                referralEligibilityRule:
-                                  val as CampaignAdvancedOptions['referralEligibilityRule'],
-                              }))
-                            }
-                            options={REFERRAL_ELIGIBILITY_OPTIONS}
-                            searchable={false}
-                          />
-                        </div>
-                        <div className="space-y-1">
-                          <Label>Referral Attribution</Label>
-                          <ThemedSelect
-                            ariaLabel="Referral Attribution Model"
-                            value={advancedOptions.referralAttributionModel}
-                            onValueChange={(val) =>
-                              setAdvancedOptions((prev) => ({
-                                ...prev,
-                                referralAttributionModel:
-                                  val as CampaignAdvancedOptions['referralAttributionModel'],
-                              }))
-                            }
-                            options={REFERRAL_ATTRIBUTION_OPTIONS}
-                            searchable={false}
-                          />
-                        </div>
-                        <div className="space-y-1">
-                          <Label>Linked Referral Event</Label>
-                          <ThemedSelect
-                            ariaLabel="Linked Referral Event"
-                            value={
-                              advancedOptions.referralLinkedEventId ||
-                              watched.payableEventId
-                            }
-                            onValueChange={(val) =>
-                              setAdvancedOptions((prev) => ({
-                                ...prev,
-                                referralLinkedEventId: val,
-                              }))
-                            }
-                            options={payableEventOptions}
-                            searchable={false}
-                          />
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* C. Custom Payout Overrides */}
-                  <div className="rounded-xl border border-slate-200 bg-slate-50/40 p-4 space-y-3 dark:border-slate-800 dark:bg-[#090D16]/60">
-                    <div className="flex items-center justify-between">
-                      <div>
-                        <div className="text-xs font-semibold text-slate-900 dark:text-white">
-                          C. Custom Payout Overrides (Event-Level Tiering)
+                          B. Custom Payout Overrides (Event-Level Tiering)
                         </div>
                         <div className="text-[11px] text-slate-500 dark:text-slate-400">
                           Override default campaign payouts for specific funnel events with full audit logging.
@@ -2632,12 +2447,11 @@ export function CampaignCreateView() {
                                 className="flex items-center justify-between rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs dark:border-slate-800 dark:bg-[#0F1623]"
                               >
                                 <div className="font-mono">
-                                  <span className="font-semibold text-blue-600 dark:text-blue-400">
+                                  <span className="font-semibold text-[#D92D10] dark:text-[#FB7A24]">
                                     {ovr.eventIdentifier}
                                   </span>{' '}
                                   · Adv: {formatINR(ovr.advertiserPayoutInr)} · User:{' '}
-                                  {formatINR(ovr.userPayoutInr)} · Ref:{' '}
-                                  {formatINR(ovr.referralPayoutInr)}
+                                  {formatINR(ovr.userPayoutInr)}
                                 </div>
                                 <Button
                                   type="button"
@@ -2661,8 +2475,8 @@ export function CampaignCreateView() {
                           </div>
                         )}
 
-                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-12">
-                          <div className="sm:col-span-3">
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-10">
+                          <div className="sm:col-span-4">
                             <ThemedSelect
                               ariaLabel="Override Event"
                               value={overrideEventId}
@@ -2671,7 +2485,7 @@ export function CampaignCreateView() {
                               searchable={false}
                             />
                           </div>
-                          <div className="sm:col-span-3">
+                          <div className="sm:col-span-2">
                             <Input
                               aria-label="Override Advertiser INR"
                               type="number"
@@ -2687,15 +2501,6 @@ export function CampaignCreateView() {
                               placeholder="User ₹"
                               value={overrideUserInr}
                               onChange={(e) => setOverrideUserInr(Number(e.target.value))}
-                            />
-                          </div>
-                          <div className="sm:col-span-2">
-                            <Input
-                              aria-label="Override Referral INR"
-                              type="number"
-                              placeholder="Ref ₹"
-                              value={overrideRefInr}
-                              onChange={(e) => setOverrideRefInr(Number(e.target.value))}
                             />
                           </div>
                           <div className="sm:col-span-2">
@@ -2715,16 +2520,16 @@ export function CampaignCreateView() {
                     )}
                   </div>
 
-                  {/* D. Payable Events Verification (Always Visible) */}
-                  <div className="rounded-xl border border-blue-500/30 bg-blue-500/5 p-4 space-y-3 dark:bg-blue-500/10">
+                  {/* C. Payable Events Verification (Always Visible) */}
+                  <div className="rounded-xl border border-[#E03609]/30 bg-[#FFF3EC]/70 p-4 space-y-3 dark:bg-[#E03609]/10">
                     <div className="flex items-center justify-between">
                       <div>
                         <div className="text-xs font-semibold text-slate-900 dark:text-white">
-                          D. Payable Events Verification (Always Active)
+                          C. Payable Events Verification (Always Active)
                         </div>
                         <div className="text-[11px] text-slate-500 dark:text-slate-400">
                           Primary Payable Event bound in Step 04:{' '}
-                          <code className="font-mono font-bold text-blue-600 dark:text-blue-400">
+                          <code className="font-mono font-bold text-[#D92D10] dark:text-[#FB7A24]">
                             {watched.payableEventId}
                           </code>
                         </div>
@@ -2767,69 +2572,44 @@ export function CampaignCreateView() {
                     </div>
                   </div>
 
-                  {/* E. Shelf Referral & F. Same UPI ID Policy */}
-                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                    <div className="rounded-xl border border-slate-200 bg-slate-50/40 p-4 space-y-2 dark:border-slate-800 dark:bg-[#090D16]/60">
-                      <div className="flex items-center justify-between">
-                        <div>
-                          <div className="text-xs font-semibold text-slate-900 dark:text-white">
-                            E. Shelf Referral
-                          </div>
-                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                            Configuration-only flag persisted in campaign record (pending downstream spec).
-                          </div>
+                  {/* D. Same UPI ID Policy */}
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/40 p-4 space-y-3 dark:border-slate-800 dark:bg-[#090D16]/60">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <div className="text-xs font-semibold text-slate-900 dark:text-white">
+                          D. Same UPI ID Policy
                         </div>
-                        <Switch
-                          aria-label="Enable Shelf Referral"
-                          checked={advancedOptions.shelfReferralEnabled}
-                          onCheckedChange={(val) =>
-                            setAdvancedOptions((prev) => ({
-                              ...prev,
-                              shelfReferralEnabled: val,
-                            }))
-                          }
-                        />
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Privacy-safe SHA-256 VPA deduplication policy across conversions.
+                        </div>
                       </div>
+                      <Switch
+                        aria-label="Enable Same UPI ID Policy"
+                        checked={advancedOptions.sameUpiIdEnabled}
+                        onCheckedChange={(val) =>
+                          setAdvancedOptions((prev) => ({
+                            ...prev,
+                            sameUpiIdEnabled: val,
+                          }))
+                        }
+                      />
                     </div>
 
-                    <div className="rounded-xl border border-slate-200 bg-slate-50/40 p-4 space-y-3 dark:border-slate-800 dark:bg-[#090D16]/60">
-                      <div className="flex items-center justify-between">
-                        <div>
-                          <div className="text-xs font-semibold text-slate-900 dark:text-white">
-                            F. Same UPI ID Policy
-                          </div>
-                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                            Privacy-safe SHA-256 VPA deduplication policy across conversions.
-                          </div>
-                        </div>
-                        <Switch
-                          aria-label="Enable Same UPI ID Policy"
-                          checked={advancedOptions.sameUpiIdEnabled}
-                          onCheckedChange={(val) =>
-                            setAdvancedOptions((prev) => ({
-                              ...prev,
-                              sameUpiIdEnabled: val,
-                            }))
-                          }
-                        />
-                      </div>
-
-                      {advancedOptions.sameUpiIdEnabled && (
-                        <ThemedSelect
-                          ariaLabel="Same UPI ID Policy Action"
-                          value={advancedOptions.sameUpiPolicyAction}
-                          onValueChange={(val) =>
-                            setAdvancedOptions((prev) => ({
-                              ...prev,
-                              sameUpiPolicyAction:
-                                val as CampaignAdvancedOptions['sameUpiPolicyAction'],
-                            }))
-                          }
-                          options={SAME_UPI_POLICY_OPTIONS}
-                          searchable={false}
-                        />
-                      )}
-                    </div>
+                    {advancedOptions.sameUpiIdEnabled && (
+                      <ThemedSelect
+                        ariaLabel="Same UPI ID Policy Action"
+                        value={advancedOptions.sameUpiPolicyAction}
+                        onValueChange={(val) =>
+                          setAdvancedOptions((prev) => ({
+                            ...prev,
+                            sameUpiPolicyAction:
+                              val as CampaignAdvancedOptions['sameUpiPolicyAction'],
+                          }))
+                        }
+                        options={SAME_UPI_POLICY_OPTIONS}
+                        searchable={false}
+                      />
+                    )}
                   </div>
                 </CardContent>
               </>
@@ -2858,7 +2638,7 @@ export function CampaignCreateView() {
                         variant="ghost"
                         size="sm"
                         onClick={() => setCurrentStep(1)}
-                        className="h-7 text-xs text-blue-600"
+                        className="h-7 text-xs text-[#D92D10]"
                       >
                         Edit Step 01
                       </Button>
@@ -2872,16 +2652,16 @@ export function CampaignCreateView() {
                       </div>
                       <div>
                         <div className="text-[11px] text-slate-400">Offer ID & Vertical</div>
-                        <div className="font-mono font-semibold text-blue-600 dark:text-blue-400">
+                        <div className="font-mono font-semibold text-[#D92D10] dark:text-[#FB7A24]">
                           {watched.offerId} · {watched.category}
                         </div>
                       </div>
                       <div>
-                        <div className="text-[11px] text-slate-400">Total Conversion Cap</div>
+                        <div className="text-[11px] text-slate-400">Total Campaign Main Payable Event Cap</div>
                         <div className="font-mono font-semibold text-slate-900 dark:text-white">
                           {watched.unlimitedCap
                             ? 'Unlimited Cap'
-                            : `${formatCompactNumber(Number(watched.totalCap) || 0)} conversions`}
+                            : `${formatCompactNumber(Number(watched.totalCap) || 0)} payable events`}
                         </div>
                       </div>
                     </div>
@@ -2898,7 +2678,7 @@ export function CampaignCreateView() {
                         variant="ghost"
                         size="sm"
                         onClick={() => setCurrentStep(2)}
-                        className="h-7 text-xs text-blue-600"
+                        className="h-7 text-xs text-[#D92D10]"
                       >
                         Edit Step 02
                       </Button>
@@ -2907,10 +2687,7 @@ export function CampaignCreateView() {
                       <div className="flex flex-wrap items-center gap-2">
                         <Badge variant="info">{watched.trackingMethod}</Badge>
                         <span className="text-slate-500">
-                          Attribution: {watched.attributionModel.replace('_', ' ')} ({watched.attributionWindowDays}d)
-                        </span>
-                        <span className="text-slate-500">
-                          · {conversionEvents.length} Conversion Event(s) · {eventAlerts.length} Alert Rule(s)
+                          {conversionEvents.length} Conversion Event(s) · {eventAlerts.length} Alert Rule(s)
                         </span>
                       </div>
                       <div className="rounded-lg border border-slate-200 bg-white p-2.5 font-mono text-[11px] text-slate-700 break-all dark:border-slate-800 dark:bg-[#0F1623] dark:text-slate-300">
@@ -2930,7 +2707,7 @@ export function CampaignCreateView() {
                         variant="ghost"
                         size="sm"
                         onClick={() => setCurrentStep(4)}
-                        className="h-7 text-xs text-blue-600"
+                        className="h-7 text-xs text-[#D92D10]"
                       >
                         Edit Step 04
                       </Button>
@@ -2950,7 +2727,7 @@ export function CampaignCreateView() {
                       </div>
                       <div>
                         <div className="text-[11px] text-slate-400">User Payout (INR)</div>
-                        <div className="font-mono font-semibold text-blue-600 dark:text-blue-400">
+                        <div className="font-mono font-semibold text-[#D92D10] dark:text-[#FB7A24]">
                           {formatINR(userConversion.amountInInr)}
                         </div>
                       </div>
@@ -2983,18 +2760,12 @@ export function CampaignCreateView() {
                         variant="ghost"
                         size="sm"
                         onClick={() => setCurrentStep(5)}
-                        className="h-7 text-xs text-blue-600"
+                        className="h-7 text-xs text-[#D92D10]"
                       >
                         Edit Step 05
                       </Button>
                     </div>
-                    <div className="mt-3 grid grid-cols-2 gap-2.5 sm:grid-cols-3 text-[11px]">
-                      <div>
-                        <span className="text-slate-400">Referral Features:</span>{' '}
-                        <span className="font-semibold text-slate-800 dark:text-slate-200">
-                          {advancedOptions.referralFeaturesEnabled ? 'Enabled' : 'Disabled'}
-                        </span>
-                      </div>
+                    <div className="mt-3 grid grid-cols-2 gap-2.5 sm:grid-cols-4 text-[11px]">
                       <div>
                         <span className="text-slate-400">Custom Payout Overrides:</span>{' '}
                         <span className="font-semibold text-slate-800 dark:text-slate-200">
@@ -3009,12 +2780,6 @@ export function CampaignCreateView() {
                           {advancedOptions.sameUpiIdEnabled
                             ? advancedOptions.sameUpiPolicyAction.replace(/_/g, ' ')
                             : 'Disabled'}
-                        </span>
-                      </div>
-                      <div>
-                        <span className="text-slate-400">Shelf Referral Flag:</span>{' '}
-                        <span className="font-semibold text-slate-800 dark:text-slate-200">
-                          {advancedOptions.shelfReferralEnabled ? 'Enabled (Config)' : 'Off'}
                         </span>
                       </div>
                       <div>
@@ -3072,117 +2837,6 @@ export function CampaignCreateView() {
               </Button>
             )}
           </div>
-        </Card>
-
-        {/* Live Configuration Summary Sidebar */}
-        <Card className="lg:col-span-4 h-fit shadow-2xs">
-          <CardHeader className="border-b border-slate-100 pb-3 dark:border-slate-800/80">
-            <div className="flex items-center justify-between">
-              <CardTitle>Live Contract Summary</CardTitle>
-              <StatusIndicator status={watched.status} />
-            </div>
-            <CardDescription>
-              Real-time Offer ID, Tracking Method & INR margin telemetry.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-4 pt-4 text-xs">
-            <div className="flex items-center gap-3 border-b border-slate-200 pb-3 dark:border-slate-800">
-              {logoAsset ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img
-                  src={logoAsset.dataUrl}
-                  alt={logoAsset.fileName}
-                  className="h-10 w-10 rounded-lg border border-slate-200 object-cover dark:border-slate-700"
-                />
-              ) : (
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-blue-600/10 font-mono text-xs font-bold text-blue-600 dark:bg-blue-500/20 dark:text-blue-400">
-                  {(watched.brand || watched.name || 'CX').slice(0, 2).toUpperCase()}
-                </div>
-              )}
-              <div className="min-w-0 flex-1">
-                <div className="font-mono text-[11px] font-semibold text-blue-600 dark:text-blue-400">
-                  {watched.offerId || 'OFR-PENDING'} · {watched.trackingMethod}
-                </div>
-                <div className="font-semibold text-sm text-slate-900 dark:text-white truncate">
-                  {watched.name || 'Untitled Campaign'}
-                </div>
-                <div className="text-slate-500 dark:text-slate-400 truncate">
-                  {watched.brand || 'Unassigned Brand'} · {watched.category || 'Uncategorized'}
-                </div>
-              </div>
-            </div>
-
-            <div className="space-y-1 border-b border-slate-200 pb-3 dark:border-slate-800">
-              <div className="text-[11px] font-medium text-slate-400">
-                Flight Schedule & Total Caps
-              </div>
-              <div className="font-mono text-slate-700 dark:text-slate-300 tabular-nums">
-                {watched.startDate} → {watched.endDate}
-              </div>
-              <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                Total Cap:{' '}
-                {watched.unlimitedCap
-                  ? 'Unlimited'
-                  : `${formatCompactNumber(Number(watched.totalCap) || 0)} conversions`}
-              </div>
-            </div>
-
-            <div className="space-y-1 border-b border-slate-200 pb-3 dark:border-slate-800">
-              <div className="text-[11px] font-medium text-slate-400">
-                Payable Event & Schema Template
-              </div>
-              <div className="font-mono font-semibold text-slate-800 dark:text-slate-200">
-                Event: {watched.payableEventId || 'None'} ({conversionEvents.length} total)
-              </div>
-              <div className="text-slate-500 dark:text-slate-400">
-                Template: {selectedTemplate?.name} ({selectedTemplate?.id})
-              </div>
-            </div>
-
-            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2 dark:border-slate-800 dark:bg-[#090D16]">
-              <div className="flex items-center justify-between text-[11px] text-slate-400">
-                <span>Unit Economics (INR)</span>
-                <span className="font-mono font-semibold text-blue-600 dark:text-blue-400">
-                  {watched.payoutType || 'CPA'}
-                </span>
-              </div>
-              <div className="grid grid-cols-3 gap-2 pt-1 font-mono tabular-nums">
-                <div>
-                  <div className="text-[10px] text-slate-400">Advertiser</div>
-                  <div className="text-xs font-bold text-slate-900 dark:text-white">
-                    {formatINR(advConversion.amountInInr)}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[10px] text-slate-400">User</div>
-                  <div className="text-xs font-bold text-blue-600 dark:text-blue-400">
-                    {formatINR(userConversion.amountInInr)}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[10px] text-slate-400">Referral</div>
-                  <div className="text-xs font-bold text-slate-700 dark:text-slate-300">
-                    {formatINR(refConversion.amountInInr)}
-                  </div>
-                </div>
-              </div>
-              <div className="border-t border-slate-200 pt-2 flex items-center justify-between font-mono text-[11px] dark:border-slate-800 tabular-nums">
-                <span className="text-slate-500">Gross / Net Margin:</span>
-                <span
-                  className={cn(
-                    'font-bold',
-                    profitMargins.isNegativeNet
-                      ? 'text-red-600 dark:text-red-400'
-                      : 'text-emerald-600 dark:text-emerald-400'
-                  )}
-                >
-                  {profitMargins.isZeroAdvertiser
-                    ? 'N/A'
-                    : `${profitMargins.grossMarginPercent}% / ${profitMargins.netMarginPercent}%`}
-                </span>
-              </div>
-            </div>
-          </CardContent>
         </Card>
       </form>
     </div>

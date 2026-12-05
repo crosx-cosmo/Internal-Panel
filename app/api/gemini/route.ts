@@ -8,6 +8,7 @@ export interface GeminiInsightPayload {
   keyFindings: string[];
   recommendedActions: string[];
   modelUsed: string;
+  executionMode: 'live_ai' | 'deterministic_preview';
   generatedAt: string;
 }
 
@@ -44,7 +45,8 @@ function buildDeterministicOperationalInsight(
         'Keep Same UPI ID Policy set to Manual Fraud Review or Restrict Payout Until KYC on high-velocity insurance and fintech offers.',
         'Bind referral payouts strictly to downstream verified events (kyc_approved, mid_approved) rather than top-of-funnel signups.',
       ],
-      modelUsed: 'gemini-3-flash-preview',
+      modelUsed: 'Deterministic Telemetry Engine (Preview)',
+      executionMode: 'deterministic_preview',
       generatedAt: now,
     };
   }
@@ -64,7 +66,8 @@ function buildDeterministicOperationalInsight(
         'Enforce server-resolved {payout} and {ip} macros on partner postback callbacks to prevent client-side query tampering.',
         'Use Sub-ID slots {x1}–{x3} to segment publisher placement IDs separately from primary affiliate Sub-ID {x}.',
       ],
-      modelUsed: 'gemini-3-flash-preview',
+      modelUsed: 'Deterministic Telemetry Engine (Preview)',
+      executionMode: 'deterministic_preview',
       generatedAt: now,
     };
   }
@@ -87,7 +90,8 @@ function buildDeterministicOperationalInsight(
       'Run a diagnostic ping in Management → Tracker before onboarding new S2S publisher sub-affiliates.',
       'Audit custom event payout overrides in Campaign Wizard V2 Step 05 when scaling tier-1 partner caps.',
     ],
-    modelUsed: 'gemini-3-flash-preview',
+    modelUsed: 'Deterministic Telemetry Engine (Preview)',
+    executionMode: 'deterministic_preview',
     generatedAt: now,
   };
 }
@@ -214,6 +218,7 @@ export async function POST(req: NextRequest) {
         ? parsed.recommendedActions
         : [],
       modelUsed: 'gemini-3-flash-preview',
+      executionMode: 'live_ai',
       generatedAt: new Date().toISOString(),
     };
 

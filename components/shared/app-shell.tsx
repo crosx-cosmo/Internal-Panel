@@ -1,16 +1,15 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useTheme } from 'next-themes';
 import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
+import gsap from 'gsap';
 import {
   LayoutDashboard,
   Megaphone,
   PlusCircle,
   FileSpreadsheet,
-  MousePointerClick,
   Repeat,
-  Users,
   Radar,
   Globe,
   ShieldCheck,
@@ -26,13 +25,21 @@ import {
   ChevronRight,
   ChevronDown,
   Command,
-  Cpu,
+  Bell,
   X,
+  CreditCard,
+  IndianRupee,
+  LogOut,
 } from 'lucide-react';
 import { CrosXLogo } from './crosx-logo';
 import { GeminiAiOperationsPanel } from './gemini-ai-panel';
 import { useCrosXStore, type NavSectionId } from '@/lib/store-context';
-import { Button } from '@/components/ui/button';
+import { useRouter } from 'next/navigation';
+import {
+  getClientSessionHeaders,
+  saveClientSessionToken,
+  type VerifiedAdminSession,
+} from '@/lib/auth-rbac';
 import {
   Dialog,
   DialogContent,
@@ -40,7 +47,16 @@ import {
   DialogTitle,
   DialogDescription,
 } from '@/components/ui/dialog';
+import {
+  DropdownMenu,
+  DropdownMenuTrigger,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+} from '@/components/ui/controls';
+import { CrosXWorkspaceSkeleton } from '@/components/ui/skeleton';
 import { cn } from '@/lib/utils';
+import { toast } from 'sonner';
 
 interface NavGroup {
   id: string;
@@ -56,7 +72,7 @@ interface NavGroup {
 export const NAV_GROUPS: NavGroup[] = [
   {
     id: 'overview',
-    label: 'Overview',
+    label: 'Dashboard',
     items: [
       {
         id: 'dashboard',
@@ -68,19 +84,19 @@ export const NAV_GROUPS: NavGroup[] = [
   },
   {
     id: 'campaign',
-    label: 'Campaign',
+    label: 'Campaigns',
     items: [
-      {
-        id: 'campaign-create',
-        label: 'Create Campaign',
-        breadcrumb: ['Campaign', 'Create Campaign'],
-        icon: PlusCircle,
-      },
       {
         id: 'campaign-all',
         label: 'All Campaigns',
         breadcrumb: ['Campaign', 'All Campaigns'],
         icon: Megaphone,
+      },
+      {
+        id: 'campaign-create',
+        label: 'Create Campaign',
+        breadcrumb: ['Campaign', 'Create Campaign'],
+        icon: PlusCircle,
       },
     ],
   },
@@ -95,12 +111,6 @@ export const NAV_GROUPS: NavGroup[] = [
         icon: FileSpreadsheet,
       },
       {
-        id: 'reports-click',
-        label: 'Click',
-        breadcrumb: ['Reports', 'Click Stream'],
-        icon: MousePointerClick,
-      },
-      {
         id: 'reports-conversion',
         label: 'Conversion',
         breadcrumb: ['Reports', 'Conversion Ledger'],
@@ -110,19 +120,31 @@ export const NAV_GROUPS: NavGroup[] = [
   },
   {
     id: 'management',
-    label: 'Management',
+    label: 'Tracker',
     items: [
-      {
-        id: 'management-referral',
-        label: 'Referral',
-        breadcrumb: ['Management', 'Referral Management'],
-        icon: Users,
-      },
       {
         id: 'management-tracker',
         label: 'Tracker',
         breadcrumb: ['Management', 'Attribution Tracker'],
         icon: Radar,
+      },
+    ],
+  },
+  {
+    id: 'earning',
+    label: 'Earning',
+    items: [
+      {
+        id: 'earning-payments',
+        label: 'Payments',
+        breadcrumb: ['Earning', 'Payments'],
+        icon: CreditCard,
+      },
+      {
+        id: 'earning-revenue',
+        label: 'Revenue',
+        breadcrumb: ['Earning', 'Revenue'],
+        icon: IndianRupee,
       },
     ],
   },
@@ -146,25 +168,25 @@ export const NAV_GROUPS: NavGroup[] = [
   },
   {
     id: 'template',
-    label: 'Template',
+    label: 'Templates',
     items: [
-      {
-        id: 'template-create',
-        label: 'Create Template',
-        breadcrumb: ['Template', 'Create Template'],
-        icon: FileCode2,
-      },
       {
         id: 'template-all',
         label: 'All Templates',
         breadcrumb: ['Template', 'All Templates'],
         icon: FolderKanban,
       },
+      {
+        id: 'template-create',
+        label: 'Create Template',
+        breadcrumb: ['Template', 'Create Template'],
+        icon: FileCode2,
+      },
     ],
   },
   {
     id: 'administration',
-    label: 'Administration',
+    label: 'Settings',
     items: [
       {
         id: 'profile',
@@ -196,55 +218,128 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     referrals,
     trackers,
     templates,
+    payments,
     profile,
+    updateProfile,
   } = useCrosXStore();
+  const router = useRouter();
   const { resolvedTheme, setTheme } = useTheme();
   const prefersReducedMotion = useReducedMotion();
-  const [mounted, setMounted] = useState(false);
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [sidebarDrawerOpen, setSidebarDrawerOpen] = useState(false);
   const [commandOpen, setCommandOpen] = useState(false);
   const [geminiModalOpen, setGeminiModalOpen] = useState(false);
   const [commandQuery, setCommandQuery] = useState('');
 
-  // Collapsible section state: all sections expanded initially, and active parent group always stays expanded
+  const heroGreetingRef = useRef<HTMLDivElement>(null);
+
+  // Server-verified session state
+  const [verifiedSession, setVerifiedSession] =
+    useState<VerifiedAdminSession | null>(null);
+  const [authChecking, setAuthChecking] = useState(true);
+
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({
     overview: true,
     campaign: true,
     reports: true,
     management: true,
+    earning: true,
     postback: true,
     template: true,
     administration: true,
   });
 
+  const updateProfileRef = useRef(updateProfile);
   useEffect(() => {
-    setMounted(true);
-  }, []);
+    updateProfileRef.current = updateProfile;
+  });
 
-  // Automatically expand the active page's parent section when navigating
+  // Verify signed session with server on mount
   useEffect(() => {
-    const parentGroup = NAV_GROUPS.find((g) =>
-      g.items.some((item) => item.id === activeSection)
-    );
-    if (parentGroup) {
-      setExpandedGroups((prev) =>
-        prev[parentGroup.id] ? prev : { ...prev, [parentGroup.id]: true }
-      );
+    let active = true;
+    fetch('/api/auth', {
+      cache: 'no-store',
+      headers: getClientSessionHeaders(),
+    })
+      .then((res) => res.json())
+      .then((data) => {
+        if (!active) return;
+        if (!data?.authenticated || !data?.session) {
+          saveClientSessionToken(null);
+          router.replace('/login');
+          return;
+        }
+        const ses = data.session as VerifiedAdminSession;
+        setVerifiedSession(ses);
+        updateProfileRef.current({
+          fullName: ses.fullName,
+          email: ses.email,
+          role: 'Administrator',
+          department: ses.department,
+          timezone: ses.timezone,
+          twoFactorEnabled: ses.twoFactorEnabled,
+          ...(typeof data.avatarUrl === 'string' && data.avatarUrl
+            ? { avatarUrl: data.avatarUrl }
+            : {}),
+        });
+        setAuthChecking(false);
+      })
+      .catch(() => {
+        if (active) {
+          router.replace('/login');
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [router]);
+
+  // GSAP Hero Entrance Animation (once after initial auth check)
+  useEffect(() => {
+    if (authChecking || prefersReducedMotion) return;
+    const ctx = gsap.context(() => {
+      if (heroGreetingRef.current) {
+        gsap.fromTo(
+          heroGreetingRef.current,
+          { opacity: 0, y: 14 },
+          { opacity: 1, y: 0, duration: 0.45, ease: 'power3.out' }
+        );
+      }
+    });
+    return () => ctx.revert();
+  }, [authChecking, prefersReducedMotion]);
+
+  const handleSignOut = async () => {
+    try {
+      const { getSupabaseBrowserClient } = await import('@/lib/supabase');
+      const sb = getSupabaseBrowserClient();
+      if (sb) {
+        await sb.auth.signOut();
+      }
+      await fetch('/api/auth', {
+        method: 'POST',
+        headers: getClientSessionHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ action: 'logout' }),
+      });
+      toast.success('Signed out of CrosX Panel');
+    } catch {
+      // Redirect to login regardless
     }
-  }, [activeSection]);
+    saveClientSessionToken(null);
+    router.replace('/login');
+  };
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setCommandOpen((prev) => !prev);
-      } else if (e.key === 'Escape' && mobileMenuOpen) {
-        setMobileMenuOpen(false);
+      } else if (e.key === 'Escape' && sidebarDrawerOpen) {
+        setSidebarDrawerOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [mobileMenuOpen]);
+  }, [sidebarDrawerOpen]);
 
   const toggleGroup = (groupId: string) => {
     setExpandedGroups((prev) => ({
@@ -256,10 +351,21 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const allNavItems = NAV_GROUPS.flatMap((g) => g.items);
   const currentNav =
     allNavItems.find((item) => item.id === activeSection) ?? allNavItems[0];
+  const currentGroup =
+    NAV_GROUPS.find((g) => g.items.some((item) => item.id === activeSection)) ??
+    NAV_GROUPS[0];
 
   const handleNavigate = (section: NavSectionId) => {
     setActiveSection(section);
-    setMobileMenuOpen(false);
+    const parentGroup = NAV_GROUPS.find((g) =>
+      g.items.some((item) => item.id === section)
+    );
+    if (parentGroup) {
+      setExpandedGroups((prev) =>
+        prev[parentGroup.id] ? prev : { ...prev, [parentGroup.id]: true }
+      );
+    }
+    setSidebarDrawerOpen(false);
     setCommandOpen(false);
   };
 
@@ -282,41 +388,49 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     if (itemId === 'campaign-all') return campaigns.length;
     if (itemId === 'management-referral') return referrals.length;
     if (itemId === 'management-tracker') return trackers.length;
+    if (itemId === 'earning-payments') return payments.length;
     if (itemId === 'template-all') return templates.length;
     return null;
   };
 
-  const SidebarContent = (
-    <div className="flex h-full flex-col justify-between bg-white dark:bg-[#090D16] border-r border-slate-200 dark:border-slate-800/90 select-none">
+  const displayFullName = verifiedSession?.fullName || profile.fullName;
+  const displayEmail = verifiedSession?.email || profile.email;
+  const firstName =
+    displayFullName.split(/[\s.@]+/)[0]?.replace(/^./, (c) => c.toUpperCase()) ||
+    'Administrator';
+  const displayInitials = displayFullName
+    .split(' ')
+    .map((n) => n[0])
+    .join('')
+    .slice(0, 2)
+    .toUpperCase();
+
+  const SidebarDrawerContent = (
+    <div className="flex h-full flex-col justify-between bg-white dark:bg-[#140F0D] border-r border-neutral-200/80 dark:border-neutral-800/90 select-none">
       <div className="flex-1 min-h-0 flex flex-col">
         {/* Brand Header */}
-        <div className="flex h-14 shrink-0 items-center justify-between px-4 sm:px-5 border-b border-slate-200 dark:border-slate-800/90">
+        <div className="flex h-16 shrink-0 items-center justify-between px-5 border-b border-neutral-200/80 dark:border-neutral-800/90">
           <button
             type="button"
             onClick={() => handleNavigate('dashboard')}
-            className="flex items-center gap-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 rounded-md cursor-pointer"
+            className="flex items-center gap-2.5 text-left focus-visible:outline-none rounded-md cursor-pointer"
           >
             <CrosXLogo />
           </button>
-          <div className="flex items-center gap-2">
-            <span className="font-mono text-[10px] font-semibold tracking-wider text-slate-400 dark:text-slate-500">
-              INR · OPS
-            </span>
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen(false)}
-              aria-label="Close navigation menu"
-              className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-200 text-slate-500 hover:bg-slate-100 hover:text-slate-900 lg:hidden dark:border-slate-800 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white cursor-pointer"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => setSidebarDrawerOpen(false)}
+            aria-label="Close navigation menu"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-neutral-200 text-neutral-500 hover:bg-neutral-100 hover:text-[#111111] dark:border-neutral-800 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-white cursor-pointer"
+          >
+            <X className="h-4 w-4" />
+          </button>
         </div>
 
         {/* Collapsible Navigation Groups */}
         <nav
           aria-label="Primary Sidebar Navigation"
-          className="flex-1 space-y-2.5 px-3 py-4 overflow-y-auto"
+          className="flex-1 space-y-2.5 px-3.5 py-4 overflow-y-auto"
         >
           {NAV_GROUPS.map((group) => {
             const isExpanded = !!expandedGroups[group.id];
@@ -332,16 +446,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   aria-controls={`sidebar-group-${group.id}`}
                   onClick={() => toggleGroup(group.id)}
                   className={cn(
-                    'group flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-[11px] font-semibold tracking-wide transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/60',
+                    'group flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs font-bold uppercase tracking-wider transition-colors cursor-pointer',
                     hasActiveChild
-                      ? 'text-slate-900 dark:text-slate-200'
-                      : 'text-slate-500 hover:bg-slate-100/70 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-800/40 dark:hover:text-slate-200'
+                      ? 'text-[#111111] dark:text-neutral-100'
+                      : 'text-neutral-500 hover:bg-neutral-100/70 hover:text-neutral-800 dark:text-neutral-400 dark:hover:bg-neutral-800/40 dark:hover:text-neutral-200'
                   )}
                 >
                   <span>{group.label}</span>
                   <ChevronDown
                     className={cn(
-                      'h-3.5 w-3.5 shrink-0 text-slate-400 transition-transform duration-200 group-hover:text-slate-600 dark:text-slate-500 dark:group-hover:text-slate-300',
+                      'h-4 w-4 shrink-0 text-neutral-400 transition-transform duration-200',
                       !isExpanded && '-rotate-90'
                     )}
                   />
@@ -370,7 +484,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                         duration: prefersReducedMotion ? 0 : 0.18,
                         ease: [0.16, 1, 0.3, 1],
                       }}
-                      className="overflow-hidden space-y-0.5 pl-1"
+                      className="overflow-hidden space-y-1 pl-1"
                     >
                       {group.items.map((item) => {
                         const Icon = item.icon;
@@ -382,10 +496,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                             type="button"
                             onClick={() => handleNavigate(item.id)}
                             className={cn(
-                              'group flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-xs font-medium transition-all duration-150 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/60',
+                              'group flex w-full items-center justify-between rounded-full px-3.5 py-2.5 text-sm font-medium transition-all duration-150 cursor-pointer whitespace-nowrap',
                               isActive
-                                ? 'bg-blue-600 text-white shadow-xs'
-                                : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/60 dark:hover:text-slate-100'
+                                ? 'bg-gradient-to-r from-[#B9160A] to-[#EA4310] text-white shadow-xs font-semibold'
+                                : 'text-neutral-600 hover:bg-neutral-100 hover:text-[#111111] dark:text-neutral-400 dark:hover:bg-neutral-800/60 dark:hover:text-neutral-100'
                             )}
                           >
                             <span className="flex items-center gap-2.5 truncate">
@@ -394,23 +508,23 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                                   'h-4 w-4 shrink-0 transition-colors',
                                   isActive
                                     ? 'text-white'
-                                    : 'text-slate-400 group-hover:text-slate-700 dark:text-slate-500 dark:group-hover:text-slate-300'
+                                    : 'text-neutral-400 group-hover:text-neutral-700 dark:text-neutral-500 dark:group-hover:text-neutral-300'
                                 )}
                               />
                               <span className="truncate">{item.label}</span>
                             </span>
-                            {badgeCount !== null && (
+                            {badgeCount !== null ? (
                               <span
                                 className={cn(
-                                  'font-mono text-[11px] tabular-nums',
+                                  'font-mono text-xs tabular-nums',
                                   isActive
-                                    ? 'text-blue-100 font-semibold'
-                                    : 'text-slate-400 dark:text-slate-500'
+                                    ? 'text-white/90 font-semibold'
+                                    : 'text-neutral-400 dark:text-neutral-500'
                                 )}
                               >
                                 {badgeCount}
                               </span>
-                            )}
+                            ) : null}
                           </button>
                         );
                       })}
@@ -424,112 +538,164 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       </div>
 
       {/* Operator Footer */}
-      <div className="border-t border-slate-200 dark:border-slate-800/90 p-3 shrink-0">
-        <button
-          type="button"
-          onClick={() => handleNavigate('profile')}
-          className="flex w-full items-center gap-3 rounded-lg p-2 text-left transition-colors hover:bg-slate-100 dark:hover:bg-slate-800/60 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/60"
-        >
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-900 text-xs font-semibold text-white dark:bg-blue-600">
-            EV
-          </div>
-          <div className="min-w-0 flex-1">
-            <div className="truncate text-xs font-semibold text-slate-900 dark:text-slate-100">
-              {profile.fullName}
+      <div className="border-t border-neutral-200/80 dark:border-neutral-800/90 p-3.5 shrink-0">
+        <div className="flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => handleNavigate('profile')}
+            className="flex flex-1 min-w-0 items-center gap-3 rounded-2xl p-2 text-left transition-colors hover:bg-neutral-100 dark:hover:bg-neutral-800/60 cursor-pointer"
+          >
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full bg-[#111111] text-xs font-bold text-white">
+              {profile.avatarUrl ? (
+                <img
+                  src={profile.avatarUrl}
+                  alt={displayFullName}
+                  referrerPolicy="no-referrer"
+                  className="h-full w-full object-cover"
+                />
+              ) : (
+                displayInitials
+              )}
             </div>
-            <div className="truncate text-[11px] text-slate-500 dark:text-slate-400">
-              {profile.email}
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-sm font-semibold text-[#111111] dark:text-neutral-100">
+                {displayFullName}
+              </div>
+              <div className="truncate text-xs font-mono text-neutral-500 dark:text-neutral-400">
+                {displayEmail}
+              </div>
             </div>
-          </div>
-        </button>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleSignOut}
+            aria-label="Sign out of CrosX Internal Panel"
+            title="Sign Out"
+            className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-neutral-200 text-neutral-500 hover:bg-rose-50 hover:text-rose-600 hover:border-rose-200 dark:border-neutral-800 dark:text-neutral-400 cursor-pointer"
+          >
+            <LogOut className="h-4 w-4" />
+          </button>
+        </div>
       </div>
     </div>
   );
 
-  return (
-    <div className="flex min-h-screen w-full bg-slate-50 dark:bg-[#090D16]">
-      {/* Desktop Sidebar */}
-      <aside className="hidden lg:fixed lg:inset-y-0 lg:z-30 lg:flex lg:w-64 lg:flex-col">
-        {SidebarContent}
-      </aside>
+  if (authChecking) {
+    return <CrosXWorkspaceSkeleton />;
+  }
 
-      {/* Mobile Sidebar Overlay */}
+  return (
+    <div className="min-h-dvh w-full bg-[#F5F1EC] dark:bg-[#0D0908] text-[#111111] dark:text-neutral-100">
+      {/* Collapsible Sidebar Drawer (Accessible from Top Bar Menu button on all viewports) */}
       <AnimatePresence>
-        {mobileMenuOpen && (
+        {sidebarDrawerOpen && (
           <>
             <motion.div
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
-              transition={{ duration: 0.15 }}
-              onClick={() => setMobileMenuOpen(false)}
-              className="fixed inset-0 z-40 bg-black/60 lg:hidden"
+              transition={{ duration: 0.16 }}
+              onClick={() => setSidebarDrawerOpen(false)}
+              className="fixed inset-0 z-40 bg-black/55 backdrop-blur-2xs"
             />
             <motion.aside
-              initial={{ x: -280 }}
+              initial={{ x: -300 }}
               animate={{ x: 0 }}
-              exit={{ x: -280 }}
-              transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-              className="fixed inset-y-0 left-0 z-50 w-64 lg:hidden"
+              exit={{ x: -300 }}
+              transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+              className="fixed inset-y-0 left-0 z-50 w-76 shadow-2xl"
             >
-              {SidebarContent}
+              {SidebarDrawerContent}
             </motion.aside>
           </>
         )}
       </AnimatePresence>
 
-      {/* Main Content Area */}
-      <div className="flex flex-1 flex-col lg:pl-64 min-w-0">
-        {/* Top Bar Contract: Breadcrumb trail on left, primary controls on right */}
-        <header className="sticky top-0 z-20 flex h-14 items-center justify-between gap-4 border-b border-slate-200 bg-white/95 px-4 sm:px-6 backdrop-blur-xs dark:border-slate-800/90 dark:bg-[#090D16]/95">
-          {/* Zone 1: Mobile Menu Trigger + Breadcrumb Trail */}
-          <div className="flex items-center gap-3 min-w-0">
+      {/* Signature CrosX Crimson -> Vermilion -> Warm Orange -> Cream Hero Shell */}
+      <div className="crosx-hero-shell w-full pb-20 sm:pb-24">
+        {/* Top Bar Contract inside Crimson Hero */}
+        <header className="mx-auto max-w-[1520px] px-4 sm:px-8 pt-4 sm:pt-6 flex items-center justify-between gap-4">
+          {/* Left: Menu Trigger + Geometric White Brand Logo */}
+          <div className="flex items-center gap-3 shrink-0">
             <button
               type="button"
-              aria-label="Open navigation menu"
-              onClick={() => setMobileMenuOpen(true)}
-              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100 lg:hidden dark:border-slate-800 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer"
+              aria-label="Open full module drawer"
+              onClick={() => setSidebarDrawerOpen(true)}
+              className="inline-flex h-10.5 w-10.5 items-center justify-center rounded-full bg-white/12 hover:bg-white/20 text-white backdrop-blur-md transition-all cursor-pointer"
             >
-              <Menu className="h-4 w-4" />
+              <Menu className="h-4.5 w-4.5" />
             </button>
 
-            <nav
-              aria-label="Breadcrumb"
-              className="flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400 truncate"
+            <button
+              type="button"
+              onClick={() => handleNavigate('dashboard')}
+              className="cursor-pointer focus-visible:outline-none"
             >
-              <span className="hidden sm:inline">CrosX</span>
-              <ChevronRight className="hidden sm:inline h-3.5 w-3.5 text-slate-400 shrink-0" />
-              <span>{currentNav.breadcrumb[0]}</span>
-              <ChevronRight className="h-3.5 w-3.5 text-slate-400 shrink-0" />
-              <span className="font-semibold text-slate-900 dark:text-slate-100 truncate">
-                {currentNav.breadcrumb[1]}
-              </span>
-            </nav>
+              <CrosXLogo onDarkHero />
+            </button>
           </div>
 
-          {/* Zone 2 & 3: Quick Command Search + Gemini AI Studio + Theme Toggle + Primary Action */}
-          <div className="flex items-center gap-2.5 shrink-0">
+          {/* Center: Floating Translucent Pill Navigation Bar */}
+          <nav
+            aria-label="Top Primary Navigation"
+            className="hidden lg:flex items-center gap-1 rounded-full bg-black/15 p-1.5 backdrop-blur-md border border-white/10"
+          >
+            {NAV_GROUPS.map((group) => {
+              const isGroupActive = currentGroup.id === group.id;
+              const targetSection = group.items[0].id;
+              return (
+                <button
+                  key={group.id}
+                  type="button"
+                  onClick={() => handleNavigate(targetSection)}
+                  className={cn(
+                    'relative rounded-full px-5 py-2 text-[13px] sm:text-sm font-medium transition-colors cursor-pointer whitespace-nowrap',
+                    isGroupActive
+                      ? 'text-white font-semibold'
+                      : 'text-white/80 hover:text-white'
+                  )}
+                >
+                  {isGroupActive && (
+                    <motion.span
+                      layoutId="crosx-active-top-nav-pill"
+                      transition={{
+                        type: 'spring',
+                        stiffness: 380,
+                        damping: 32,
+                      }}
+                      className="absolute inset-0 rounded-full bg-white/18 backdrop-blur-md shadow-xs border border-white/15"
+                    />
+                  )}
+                  <span className="relative z-10">{group.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* Right: Command Search + Notification/Gemini Bell + Theme + Obsidian Profile Avatar Menu (with Logout Shortcut) */}
+          <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
             <button
               type="button"
               aria-label="Quick search and command palette"
               onClick={() => setCommandOpen(true)}
-              className="inline-flex h-8 items-center gap-2.5 rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs text-slate-500 transition-colors hover:border-slate-300 hover:text-slate-900 dark:border-slate-800 dark:bg-[#0F1623] dark:text-slate-400 dark:hover:border-slate-700 dark:hover:text-slate-200 cursor-pointer"
+              className="hidden sm:inline-flex h-10.5 items-center gap-2 rounded-full bg-white/12 hover:bg-white/20 px-4 text-sm text-white/90 backdrop-blur-md border border-white/10 transition-colors cursor-pointer"
             >
-              <Search className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Search panel...</span>
-              <kbd className="hidden sm:inline-flex items-center gap-0.5 rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[10px] text-slate-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400">
+              <Search className="h-4 w-4" />
+              <span className="hidden xl:inline font-medium">Search</span>
+              <kbd className="hidden xl:inline-flex items-center rounded-full bg-black/25 px-2 py-0.5 font-mono text-xs text-white/85">
                 ⌘K
               </kbd>
             </button>
 
             <button
               type="button"
-              aria-label="Open Gemini AI Studio Operations Intelligence"
+              aria-label="Open Gemini AI Operations Intelligence"
               onClick={() => setGeminiModalOpen(true)}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-800 dark:bg-[#0F1623] dark:text-slate-200 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap shrink-0"
+              className="inline-flex h-10.5 w-10.5 items-center justify-center rounded-full bg-white/14 hover:bg-white/22 text-white backdrop-blur-md border border-white/15 transition-all cursor-pointer"
+              title="Operations Intelligence & Alerts"
             >
-              <Cpu className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
-              <span className="hidden md:inline">Gemini AI</span>
+              <Bell className="h-4.5 w-4.5" />
             </button>
 
             <button
@@ -538,47 +704,251 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               onClick={() =>
                 setTheme(resolvedTheme === 'dark' ? 'light' : 'dark')
               }
-              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-800 dark:bg-[#0F1623] dark:text-slate-200 dark:hover:bg-slate-800 cursor-pointer"
+              className="inline-flex h-10.5 w-10.5 items-center justify-center rounded-full bg-white/12 hover:bg-white/20 text-white backdrop-blur-md border border-white/10 transition-all cursor-pointer"
             >
-              {mounted && resolvedTheme === 'dark' ? (
-                <Sun className="h-4 w-4 text-amber-400 transition-transform duration-150" />
+              {resolvedTheme === 'dark' ? (
+                <Sun className="h-4.5 w-4.5 text-amber-300" />
               ) : (
-                <Moon className="h-4 w-4 text-slate-700 transition-transform duration-150" />
+                <Moon className="h-4.5 w-4.5 text-white" />
               )}
             </button>
 
-            <Button
-              size="sm"
-              onClick={() => handleNavigate('campaign-create')}
-              className="h-8 text-xs"
-            >
-              <PlusCircle className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">New Campaign</span>
-            </Button>
+            {/* Profile Icon Dropdown Menu with Operator Shortcuts & Logout */}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  data-testid="top-profile-menu-trigger"
+                  aria-label="Open operator profile & logout shortcuts"
+                  title={`${displayFullName} (${displayEmail})`}
+                  className="inline-flex h-10.5 items-center gap-2 rounded-full bg-[#111111] pl-1.5 pr-3 text-white text-sm font-bold shadow-lg ring-2 ring-white/25 hover:scale-103 hover:ring-white/40 transition-all cursor-pointer focus-visible:outline-none"
+                >
+                  <span className="flex h-7.5 w-7.5 items-center justify-center overflow-hidden rounded-full bg-gradient-to-br from-[#B9160A] to-[#EA4310] text-xs font-bold text-white shadow-xs">
+                    {profile.avatarUrl ? (
+                      <img
+                        data-testid="top-profile-avatar-img"
+                        src={profile.avatarUrl}
+                        alt={displayFullName}
+                        referrerPolicy="no-referrer"
+                        className="h-full w-full object-cover"
+                      />
+                    ) : (
+                      displayInitials
+                    )}
+                  </span>
+                  <span className="hidden sm:inline text-[13px] font-semibold text-white/95">
+                    {firstName}
+                  </span>
+                  <ChevronDown className="h-3.5 w-3.5 text-white/70" />
+                </button>
+              </DropdownMenuTrigger>
+
+              <DropdownMenuContent
+                align="end"
+                sideOffset={10}
+                className="w-68 rounded-[24px] p-2 shadow-[0_26px_60px_-12px_rgba(24,8,4,0.32)]"
+              >
+                {/* Operator Identity Header inside Dropdown */}
+                <div className="flex items-center gap-3 rounded-2xl bg-[#F8F5F0] dark:bg-neutral-900/90 px-3.5 py-3 mb-1.5 border border-black/[0.04] dark:border-white/[0.06]">
+                  <div className="flex h-10.5 w-10.5 shrink-0 items-center justify-center overflow-hidden rounded-full bg-[#111111] text-sm font-bold text-white shadow-sm">
+                    {profile.avatarUrl ? (
+                      <img
+                        src={profile.avatarUrl}
+                        alt={displayFullName}
+                        referrerPolicy="no-referrer"
+                        className="h-full w-full object-cover"
+                      />
+                    ) : (
+                      displayInitials
+                    )}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-sm font-bold text-[#111111] dark:text-white">
+                      {displayFullName}
+                    </div>
+                    <div className="truncate text-xs font-mono text-neutral-500 dark:text-neutral-400">
+                      {displayEmail}
+                    </div>
+                    <span className="mt-1 inline-flex items-center rounded-full bg-[#FFE4E0] px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#B9160A] dark:bg-[#D92D10]/20 dark:text-[#FB7A24]">
+                      Administrator
+                    </span>
+                  </div>
+                </div>
+
+                <DropdownMenuItem
+                  onClick={() => handleNavigate('profile')}
+                  className="justify-between"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <UserCircle className="h-4 w-4 text-[#EA4310]" />
+                    <span>Operator Profile</span>
+                  </span>
+                  <kbd className="font-mono text-xs text-neutral-400">⌘P</kbd>
+                </DropdownMenuItem>
+
+                <DropdownMenuItem
+                  onClick={() => handleNavigate('api')}
+                  className="justify-between"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <KeyRound className="h-4 w-4 text-neutral-500" />
+                    <span>API &amp; Security Keys</span>
+                  </span>
+                  <kbd className="font-mono text-xs text-neutral-400">⌘A</kbd>
+                </DropdownMenuItem>
+
+                <DropdownMenuItem
+                  onClick={() => handleNavigate('settings')}
+                  className="justify-between"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Settings className="h-4 w-4 text-neutral-500" />
+                    <span>System Settings</span>
+                  </span>
+                  <kbd className="font-mono text-xs text-neutral-400">⌘,</kbd>
+                </DropdownMenuItem>
+
+                <DropdownMenuSeparator />
+
+                <DropdownMenuItem
+                  data-testid="profile-dropdown-logout"
+                  onClick={handleSignOut}
+                  className="justify-between text-[#D92D10] focus:bg-rose-50 focus:text-rose-700 dark:text-rose-400 dark:focus:bg-rose-950/50 font-semibold"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <LogOut className="h-4 w-4" />
+                    <span>Log Out of CrosX</span>
+                  </span>
+                  <kbd className="rounded-md bg-rose-100/80 dark:bg-rose-950 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-[#D92D10] dark:text-rose-300">
+                    ⇧⌘Q
+                  </kbd>
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
           </div>
         </header>
 
-        {/* Main Viewport */}
-        <main className="flex-1 overflow-x-hidden px-3 py-4 sm:px-6 sm:py-6 lg:px-8 max-w-[1440px] w-full mx-auto min-w-0">
-          <motion.div
-            key={activeSection}
-            initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0, y: 4 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: prefersReducedMotion ? 0 : 0.16, ease: [0.16, 1, 0.3, 1] }}
-            className="min-w-0"
-          >
-            {children}
-          </motion.div>
-        </main>
+        {/* Sub-Navigation Pill Strip when current group has multiple sub-views */}
+        {currentGroup.items.length > 1 && (
+          <div className="mx-auto max-w-[1520px] px-4 sm:px-8 pt-3.5 flex items-center justify-center">
+            <div className="inline-flex items-center gap-1.5 rounded-full bg-black/20 p-1.5 backdrop-blur-md border border-white/15">
+              {currentGroup.items.map((sub) => {
+                const Icon = sub.icon;
+                const isSubActive = activeSection === sub.id;
+                const badgeCount = getItemBadgeCount(sub.id);
+                return (
+                  <button
+                    key={sub.id}
+                    type="button"
+                    onClick={() => handleNavigate(sub.id)}
+                    className={cn(
+                      'relative inline-flex items-center gap-2 rounded-full px-4.5 py-2 text-[13px] sm:text-sm font-medium transition-colors cursor-pointer',
+                      isSubActive
+                        ? 'text-[#111111] font-semibold'
+                        : 'text-white/85 hover:text-white'
+                    )}
+                  >
+                    {isSubActive && (
+                      <motion.span
+                        layoutId="crosx-active-sub-nav-pill"
+                        transition={{
+                          type: 'spring',
+                          stiffness: 420,
+                          damping: 34,
+                        }}
+                        className="absolute inset-0 rounded-full bg-white shadow-xs"
+                      />
+                    )}
+                    <Icon className="relative z-10 h-4 w-4" />
+                    <span className="relative z-10">{sub.label}</span>
+                    {badgeCount !== null && (
+                      <span
+                        className={cn(
+                          'relative z-10 font-mono text-xs tabular-nums',
+                          isSubActive ? 'text-[#D92D10] font-bold' : 'text-white/75'
+                        )}
+                      >
+                        ({badgeCount})
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Hero Section: Clean Executive Welcome & Slogan on Dashboard */}
+        {activeSection === 'dashboard' ? (
+          <div className="mx-auto max-w-[1520px] px-4 sm:px-8 pt-6 sm:pt-8 pb-2">
+            <div ref={heroGreetingRef} className="max-w-3xl">
+              <p
+                data-testid="dashboard-hero-slogan"
+                className="text-sm sm:text-base font-medium text-white/90 tracking-normal"
+              >
+                Track Your Campaigns, Reports &amp; Revenue
+              </p>
+              <h1 className="mt-1.5 text-3xl sm:text-5xl font-semibold tracking-tight text-white leading-[1.08]">
+                Welcome Back, {firstName}!
+              </h1>
+            </div>
+          </div>
+        ) : (
+          /* Compact Hero Header for Inner Operational Modules */
+          <div className="mx-auto max-w-[1520px] px-4 sm:px-8 pt-5">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div className="inline-flex items-center gap-2 rounded-full bg-black/15 border border-white/12 px-4 py-2 text-xs sm:text-sm text-white/90 backdrop-blur-md self-start">
+                <span>CrosX</span>
+                <ChevronRight className="h-4 w-4 text-white/60" />
+                <span>{currentNav.breadcrumb[0]}</span>
+                <ChevronRight className="h-4 w-4 text-white/60" />
+                <span className="font-semibold text-white">
+                  {currentNav.breadcrumb[1]}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => handleNavigate('dashboard')}
+                  className="inline-flex h-10 items-center gap-2 rounded-full bg-white/15 hover:bg-white/25 border border-white/15 px-4.5 text-sm font-medium text-white backdrop-blur-md transition-colors cursor-pointer"
+                >
+                  <LayoutDashboard className="h-4 w-4" />
+                  <span>Dashboard</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
+
+      {/* Main Overlapping Bento Content Viewport — GPU-Composited Zero-Latency SPA Rendering */}
+      <main className="mx-auto max-w-[1520px] w-full px-4 sm:px-8 -mt-12 sm:-mt-14 pb-16 min-w-0 relative z-10">
+        <motion.div
+          key={activeSection}
+          initial={prefersReducedMotion ? false : { opacity: 0, y: 6 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{
+            duration: prefersReducedMotion ? 0 : 0.18,
+            ease: [0.16, 1, 0.3, 1],
+          }}
+          className={cn(
+            'min-w-0 will-change-transform',
+            activeSection !== 'dashboard' &&
+              'rounded-[30px] border border-white/70 bg-[#F7F4EF]/95 backdrop-blur-xl p-6 sm:p-8 shadow-[0_20px_50px_-15px_rgba(40,12,4,0.1)] dark:border-white/10 dark:bg-[#130E0C]/95'
+          )}
+        >
+          {children}
+        </motion.div>
+      </main>
 
       {/* Gemini AI Studio Operations Modal */}
       <Dialog open={geminiModalOpen} onOpenChange={setGeminiModalOpen}>
-        <DialogContent className="max-w-2xl">
+        <DialogContent className="max-w-2xl rounded-[26px]">
           <DialogHeader>
-            <DialogTitle>Gemini AI Studio — Operations Intelligence</DialogTitle>
+            <DialogTitle>Operations Intelligence &amp; Telemetry</DialogTitle>
             <DialogDescription>
-              Run server-side Gemini AI diagnostics on live CrosX campaigns, referral ledgers, Same-UPI fraud flags, and attribution trackers.
+              Run server-side diagnostics on live CrosX campaigns, referral ledgers, Same-UPI fraud flags, and attribution trackers.
             </DialogDescription>
           </DialogHeader>
           <GeminiAiOperationsPanel defaultFocus="campaign_economics" />
@@ -587,28 +957,28 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
       {/* Command Palette Modal */}
       <Dialog open={commandOpen} onOpenChange={setCommandOpen}>
-        <DialogContent className="p-0 overflow-hidden max-w-lg">
+        <DialogContent className="p-0 overflow-hidden max-w-lg rounded-[26px]">
           <DialogHeader className="sr-only">
             <DialogTitle>CrosX Command Palette</DialogTitle>
             <DialogDescription>
               Quickly jump to any module, campaign, report, or configuration page.
             </DialogDescription>
           </DialogHeader>
-          <div className="flex items-center border-b border-slate-200 px-4 py-3 dark:border-slate-800">
-            <Command className="mr-2.5 h-4 w-4 text-slate-400 shrink-0" />
+          <div className="flex items-center border-b border-neutral-200 px-4 py-3.5 dark:border-neutral-800">
+            <Command className="mr-2.5 h-4 w-4 text-neutral-400 shrink-0" />
             <input
               type="text"
               placeholder="Jump to module, campaign ID, referral, or tracker..."
               value={commandQuery}
               onChange={(e) => setCommandQuery(e.target.value)}
-              className="w-full bg-transparent text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none dark:text-slate-100"
+              className="w-full bg-transparent text-sm text-[#111111] placeholder:text-neutral-400 focus:outline-none dark:text-neutral-100"
               autoFocus
             />
           </div>
-          <div className="max-h-80 overflow-y-auto p-2 space-y-3">
+          <div className="max-h-80 overflow-y-auto p-2.5 space-y-3">
             <div>
-              <div className="px-2.5 py-1 text-[11px] font-semibold text-slate-400">
-                Modules & Navigation
+              <div className="px-2.5 py-1 text-[11px] font-semibold text-neutral-400">
+                Modules &amp; Navigation
               </div>
               {filteredCommandNav.map((item) => {
                 const Icon = item.icon;
@@ -617,13 +987,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     key={item.id}
                     type="button"
                     onClick={() => handleNavigate(item.id)}
-                    className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800 cursor-pointer"
+                    className="flex w-full items-center justify-between rounded-2xl px-3 py-2 text-xs font-medium text-neutral-700 hover:bg-neutral-100 dark:text-neutral-200 dark:hover:bg-neutral-800 cursor-pointer"
                   >
                     <span className="flex items-center gap-2.5">
-                      <Icon className="h-4 w-4 text-slate-400" />
+                      <Icon className="h-4 w-4 text-neutral-400" />
                       <span>{item.label}</span>
                     </span>
-                    <span className="text-[11px] text-slate-400">
+                    <span className="text-[11px] text-neutral-400">
                       {item.breadcrumb.join(' / ')}
                     </span>
                   </button>
@@ -633,7 +1003,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
             {filteredCommandCampaigns.length > 0 && (
               <div>
-                <div className="px-2.5 py-1 text-[11px] font-semibold text-slate-400">
+                <div className="px-2.5 py-1 text-[11px] font-semibold text-neutral-400">
                   Active Campaigns
                 </div>
                 {filteredCommandCampaigns.map((camp) => (
@@ -641,10 +1011,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     key={camp.id}
                     type="button"
                     onClick={() => handleNavigate('campaign-all')}
-                    className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800 cursor-pointer"
+                    className="flex w-full items-center justify-between rounded-2xl px-3 py-2 text-xs font-medium text-neutral-700 hover:bg-neutral-100 dark:text-neutral-200 dark:hover:bg-neutral-800 cursor-pointer"
                   >
                     <span className="truncate">{camp.name}</span>
-                    <span className="font-mono text-[11px] text-slate-400">
+                    <span className="font-mono text-[11px] text-neutral-400">
                       {camp.id} · {camp.brand}
                     </span>
                   </button>

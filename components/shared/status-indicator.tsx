@@ -29,91 +29,130 @@ interface StatusIndicatorProps {
 export function StatusIndicator({ status, className }: StatusIndicatorProps) {
   const config: Record<
     StatusValue,
-    { label: string; colorClass: string; Icon: React.ComponentType<{ className?: string }> }
+    {
+      label: string;
+      pillClass: string;
+      dotClass: string;
+      Icon: React.ComponentType<{ className?: string }>;
+    }
   > = {
     active: {
       label: 'Active',
-      colorClass: 'text-emerald-600 dark:text-emerald-400',
+      pillClass:
+        'bg-[#ECFDF5] text-[#059669] border border-[#A7F3D0]/70 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800/60',
+      dotClass: 'bg-[#10B981]',
       Icon: CheckCircle2,
     },
     testing: {
       label: 'Testing',
-      colorClass: 'text-blue-600 dark:text-blue-400',
+      pillClass:
+        'bg-[#FFF3E6] text-[#D95B16] border border-[#FDBA74]/60 dark:bg-[#E03609]/20 dark:text-[#FB7A24] dark:border-[#E03609]/40',
+      dotClass: 'bg-[#F2541B]',
       Icon: Clock,
     },
     flagged: {
       label: 'Flagged',
-      colorClass: 'text-red-600 dark:text-red-400',
+      pillClass:
+        'bg-[#FEF2F2] text-[#DC2626] border border-[#FECACA]/80 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800/60',
+      dotClass: 'bg-[#EF4444]',
       Icon: AlertTriangle,
     },
     verified: {
       label: 'Verified',
-      colorClass: 'text-emerald-600 dark:text-emerald-400',
+      pillClass:
+        'bg-[#ECFDF5] text-[#059669] border border-[#A7F3D0]/70 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800/60',
+      dotClass: 'bg-[#10B981]',
       Icon: CheckCircle2,
     },
     approved: {
       label: 'Approved',
-      colorClass: 'text-emerald-600 dark:text-emerald-400',
+      pillClass:
+        'bg-[#ECFDF5] text-[#059669] border border-[#A7F3D0]/70 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800/60',
+      dotClass: 'bg-[#10B981]',
       Icon: CheckCircle2,
     },
     unique: {
       label: 'Unique',
-      colorClass: 'text-emerald-600 dark:text-emerald-400',
+      pillClass:
+        'bg-[#ECFDF5] text-[#059669] border border-[#A7F3D0]/70 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800/60',
+      dotClass: 'bg-[#10B981]',
       Icon: CheckCircle2,
     },
     paused: {
       label: 'Paused',
-      colorClass: 'text-amber-600 dark:text-amber-400',
+      pillClass:
+        'bg-[#FFF3E6] text-[#D95B16] border border-[#FDBA74]/60 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800/60',
+      dotClass: 'bg-[#F59E0B]',
       Icon: PauseCircle,
     },
     pending: {
       label: 'Pending',
-      colorClass: 'text-amber-600 dark:text-amber-400',
+      pillClass:
+        'bg-[#FFF3E6] text-[#D95B16] border border-[#FDBA74]/60 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800/60',
+      dotClass: 'bg-[#F2541B]',
       Icon: Clock,
     },
     duplicate: {
       label: 'Duplicate',
-      colorClass: 'text-amber-600 dark:text-amber-400',
+      pillClass:
+        'bg-[#FFF3E6] text-[#D95B16] border border-[#FDBA74]/60 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800/60',
+      dotClass: 'bg-[#F59E0B]',
       Icon: AlertTriangle,
     },
     draft: {
       label: 'Draft',
-      colorClass: 'text-slate-600 dark:text-slate-400',
+      pillClass:
+        'bg-[#F3EFEA] text-[#52525B] border border-[#E5DFD6] dark:bg-neutral-800 dark:text-neutral-300 dark:border-neutral-700',
+      dotClass: 'bg-[#71717A]',
       Icon: FileEdit,
     },
     completed: {
       label: 'Completed',
-      colorClass: 'text-blue-600 dark:text-blue-400',
+      pillClass:
+        'bg-[#111111] text-white border border-[#111111] dark:bg-white dark:text-[#111111] dark:border-white',
+      dotClass: 'bg-[#10B981]',
       Icon: CheckCircle2,
     },
     archived: {
       label: 'Archived',
-      colorClass: 'text-slate-500 dark:text-slate-400',
+      pillClass:
+        'bg-[#F3EFEA] text-[#71717A] border border-[#E5DFD6] dark:bg-neutral-800 dark:text-neutral-400 dark:border-neutral-700',
+      dotClass: 'bg-[#A1A1AA]',
       Icon: Archive,
     },
     disabled: {
       label: 'Disabled',
-      colorClass: 'text-slate-500 dark:text-slate-400',
+      pillClass:
+        'bg-[#F3EFEA] text-[#71717A] border border-[#E5DFD6] dark:bg-neutral-800 dark:text-neutral-400 dark:border-neutral-700',
+      dotClass: 'bg-[#A1A1AA]',
       Icon: PauseCircle,
     },
     rejected: {
       label: 'Rejected',
-      colorClass: 'text-red-600 dark:text-red-400',
+      pillClass:
+        'bg-[#FEF2F2] text-[#DC2626] border border-[#FECACA]/80 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800/60',
+      dotClass: 'bg-[#EF4444]',
       Icon: XCircle,
     },
     filtered: {
       label: 'Filtered',
-      colorClass: 'text-red-600 dark:text-red-400',
+      pillClass:
+        'bg-[#FEF2F2] text-[#DC2626] border border-[#FECACA]/80 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800/60',
+      dotClass: 'bg-[#EF4444]',
       Icon: XCircle,
     },
     chargeback: {
       label: 'Chargeback',
-      colorClass: 'text-red-600 dark:text-red-400',
+      pillClass:
+        'bg-[#FEF2F2] text-[#DC2626] border border-[#FECACA]/80 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800/60',
+      dotClass: 'bg-[#EF4444]',
       Icon: XCircle,
     },
     revoked: {
       label: 'Revoked',
-      colorClass: 'text-red-600 dark:text-red-400',
+      pillClass:
+        'bg-[#FEF2F2] text-[#DC2626] border border-[#FECACA]/80 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800/60',
+      dotClass: 'bg-[#EF4444]',
       Icon: XCircle,
     },
   };
@@ -124,8 +163,8 @@ export function StatusIndicator({ status, className }: StatusIndicatorProps) {
   return (
     <span
       className={cn(
-        'inline-flex items-center gap-1.5 text-xs font-medium whitespace-nowrap',
-        entry.colorClass,
+        'inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs sm:text-[13px] font-semibold tracking-tight whitespace-nowrap shadow-2xs transition-colors',
+        entry.pillClass,
         className
       )}
     >
