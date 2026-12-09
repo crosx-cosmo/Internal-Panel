@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useMemo, useRef, useEffect } from 'react';
+import React, { useState, useMemo, useRef } from 'react';
 import * as PopoverPrimitive from '@radix-ui/react-popover';
 import { ChevronDown, Check, Search } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -69,8 +69,9 @@ export function ThemedSelect({
     );
   }, [options, query]);
 
-  useEffect(() => {
-    if (open) {
+  const handleOpenChange = (nextOpen: boolean) => {
+    setOpen(nextOpen);
+    if (nextOpen) {
       setQuery('');
       const idx = options.findIndex((o) => o.value === value);
       setFocusedIndex(idx >= 0 ? idx : 0);
@@ -78,11 +79,11 @@ export function ThemedSelect({
         setTimeout(() => searchInputRef.current?.focus(), 10);
       }
     }
-  }, [open, options, value, shouldShowSearch]);
+  };
 
   const handleSelect = (val: string) => {
     onValueChange(val);
-    setOpen(false);
+    handleOpenChange(false);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -90,7 +91,7 @@ export function ThemedSelect({
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       if (!open) {
-        setOpen(true);
+        handleOpenChange(true);
       } else {
         setFocusedIndex((prev) =>
           filteredOptions.length > 0 ? (prev + 1) % filteredOptions.length : 0
@@ -99,7 +100,7 @@ export function ThemedSelect({
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       if (!open) {
-        setOpen(true);
+        handleOpenChange(true);
       } else {
         setFocusedIndex((prev) =>
           filteredOptions.length > 0
@@ -115,12 +116,12 @@ export function ThemedSelect({
       }
     } else if (e.key === 'Escape' && open) {
       e.preventDefault();
-      setOpen(false);
+      handleOpenChange(false);
     }
   };
 
   return (
-    <PopoverPrimitive.Root open={open} onOpenChange={setOpen}>
+    <PopoverPrimitive.Root open={open} onOpenChange={handleOpenChange}>
       <PopoverPrimitive.Trigger asChild>
         <button
           id={id}

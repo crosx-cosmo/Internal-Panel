@@ -1,39 +1,99 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
 import {
-  getBackendStore,
+  loadBackendStoreFromSupabase,
   processTrackingSubmissionIntake,
   resolveTrackingRequestMetadata,
   verifyProvisionedApiKey,
 } from '@/lib/backend-tracking-engine';
 import { readSessionFromRequest } from '@/lib/session-server';
+import {
+  UpstashConfigurationError,
+  checkUpstashRateLimit,
+} from '@/lib/upstash-redis';
+
+export const runtime = 'nodejs';
+export const maxDuration = 30;
+
+const SubmissionValidateSchema = z
+  .object({
+    campaign_id: z.string().trim().max(128).optional(),
+    campaignId: z.string().trim().max(128).optional(),
+    template_id: z.string().trim().max(128).optional(),
+    templateId: z.string().trim().max(128).optional(),
+    payload: z
+      .record(z.string(), z.union([z.string(), z.number(), z.boolean()]))
+      .optional(),
+    user_name: z.string().trim().max(160).optional(),
+    userName: z.string().trim().max(160).optional(),
+    lead_email: z.string().trim().max(254).optional(),
+    leadEmail: z.string().trim().max(254).optional(),
+    mobile_number: z.string().trim().max(32).optional(),
+    mobileNumber: z.string().trim().max(32).optional(),
+    upi_id: z.string().trim().max(128).optional(),
+    upiId: z.string().trim().max(128).optional(),
+    sub_id: z.string().trim().max(128).optional(),
+    click_id: z.string().trim().max(128).optional(),
+    ip_address: z.string().trim().max(64).optional(),
+    ipAddress: z.string().trim().max(64).optional(),
+    persist: z.boolean().optional(),
+  })
+  .passthrough();
 
 export async function POST(req: NextRequest) {
-  const authHeader =
-    req.headers.get('authorization') || req.headers.get('x-api-key');
-  const session = readSessionFromRequest(req);
-
-  if (!session) {
-    const verify = verifyProvisionedApiKey(authHeader);
-    if (!verify.valid) {
+  try {
+    const meta = resolveTrackingRequestMetadata(req);
+    const rl = await checkUpstashRateLimit('api_v1', meta.ip);
+    if (!rl.allowed) {
       return NextResponse.json(
         {
           schema_valid: false,
-          code: 401,
-          error: verify.error || 'Unauthorized API key.',
+          code: 429,
+          error: `API v1 rate limit exceeded (${rl.limit} req/min). Retry after ${rl.retryAfterSeconds}s.`,
         },
-        { status: 401 }
+        { status: 429, headers: rl.headers }
       );
     }
-  }
 
-  try {
-    const body = (await req.json()) as Record<string, unknown>;
-    const meta = resolveTrackingRequestMetadata(req);
-    const store = getBackendStore();
+    const authHeader =
+      req.headers.get('authorization') || req.headers.get('x-api-key');
+    const session = await readSessionFromRequest(req);
+
+    if (!session) {
+      const verify = await verifyProvisionedApiKey(authHeader);
+      if (!verify.valid) {
+        return NextResponse.json(
+          {
+            schema_valid: false,
+            code: 401,
+            error: verify.error || 'Unauthorized API key.',
+          },
+          { status: 401, headers: rl.headers }
+        );
+      }
+    }
+
+    const rawBody = await req.json();
+    const parsed = SubmissionValidateSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return NextResponse.json(
+        {
+          schema_valid: false,
+          error: parsed.error.issues.map((i) => i.message).join(' '),
+        },
+        { status: 400, headers: rl.headers }
+      );
+    }
+
+    const body = parsed.data;
+    const store = await loadBackendStoreFromSupabase();
 
     const campaignId = String(body.campaign_id || body.campaignId || 'CMP-8492');
-    const templateId = body.template_id || body.templateId ? String(body.template_id || body.templateId) : undefined;
-    const rawPayload = (body.payload || {}) as Record<string, string | number | boolean>;
+    const templateId =
+      body.template_id || body.templateId
+        ? String(body.template_id || body.templateId)
+        : undefined;
+    const rawPayload = body.payload || {};
     const userName =
       body.user_name || body.userName
         ? String(body.user_name || body.userName)
@@ -65,23 +125,27 @@ export async function POST(req: NextRequest) {
 
     const persist = body.persist !== false;
     if (persist) {
-      const intake = processTrackingSubmissionIntake({
-        campaignId,
-        templateId,
-        userName,
-        leadEmail,
-        mobileNumber,
-        upiId,
-        subId: body.sub_id ? String(body.sub_id) : undefined,
-        clickId: body.click_id ? String(body.click_id) : undefined,
-        userData: Object.keys(rawPayload).length > 0 ? rawPayload : undefined,
-        ipAddress,
-        userAgent: meta.userAgent,
-      });
+      const intake = await processTrackingSubmissionIntake(
+        {
+          campaignId,
+          templateId,
+          userName,
+          leadEmail,
+          mobileNumber,
+          upiId,
+          subId: body.sub_id ? String(body.sub_id) : undefined,
+          clickId: body.click_id ? String(body.click_id) : undefined,
+          userData: Object.keys(rawPayload).length > 0 ? rawPayload : undefined,
+          ipAddress,
+          userAgent: meta.userAgent,
+        },
+        store
+      );
 
       return NextResponse.json(
         {
-          submission_id: intake.submission?.id || `SUB-${49300 + store.submissions.length}`,
+          submission_id:
+            intake.submission?.id || `SUB-${49300 + store.submissions.length}`,
           schema_valid: intake.ok,
           click_id: intake.clickId,
           normalized_upi: intake.normalizedUpi,
@@ -89,17 +153,26 @@ export async function POST(req: NextRequest) {
           confirmation_window_days: 15,
           errors: intake.errors,
         },
-        { status: intake.ok ? 200 : intake.statusCode }
+        { status: intake.ok ? 200 : intake.statusCode, headers: rl.headers }
       );
     }
 
-    return NextResponse.json({
-      submission_id: `SUB-${49300 + store.submissions.length}`,
-      schema_valid: true,
-      status: 'pending',
-      confirmation_window_days: 15,
-    });
+    return NextResponse.json(
+      {
+        submission_id: `SUB-${49300 + store.submissions.length}`,
+        schema_valid: true,
+        status: 'pending',
+        confirmation_window_days: 15,
+      },
+      { headers: rl.headers }
+    );
   } catch (err) {
+    if (err instanceof UpstashConfigurationError) {
+      return NextResponse.json(
+        { schema_valid: false, code: err.statusCode, error: err.message },
+        { status: err.statusCode }
+      );
+    }
     return NextResponse.json(
       {
         schema_valid: false,

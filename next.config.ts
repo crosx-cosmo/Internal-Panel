@@ -3,17 +3,18 @@ import { PHASE_DEVELOPMENT_SERVER } from 'next/constants';
 
 export default function nextConfig(phase: string): NextConfig {
   const isDevServer = phase === PHASE_DEVELOPMENT_SERVER;
+  const isVercel = Boolean(process.env.VERCEL);
 
   return {
     distDir: isDevServer ? '.next-dev' : '.next',
+    deploymentId: isDevServer ? `dev-${Date.now()}` : undefined,
     reactStrictMode: true,
     eslint: {
-      ignoreDuringBuilds: true,
+      ignoreDuringBuilds: false,
     },
     typescript: {
-      ignoreBuildErrors: true,
+      ignoreBuildErrors: false,
     },
-    // Allow access to remote image placeholder.
     images: {
       remotePatterns: [
         {
@@ -24,7 +25,7 @@ export default function nextConfig(phase: string): NextConfig {
         },
       ],
     },
-    output: 'standalone',
+    output: isVercel ? undefined : 'standalone',
     productionBrowserSourceMaps: false,
     outputFileTracingExcludes: {
       '*': [
@@ -35,7 +36,6 @@ export default function nextConfig(phase: string): NextConfig {
         'node_modules/autoprefixer/**',
         'node_modules/tailwindcss/**',
         'node_modules/@tailwindcss/**',
-        'node_modules/firebase-tools/**',
         'node_modules/eslint/**',
         'node_modules/eslint-config-next/**',
         'node_modules/typescript/**',
@@ -45,11 +45,9 @@ export default function nextConfig(phase: string): NextConfig {
       ],
     },
     experimental: {
-      webpackMemoryOptimizations: true,
       webpackBuildWorker: true,
       parallelServerCompiles: true,
       parallelServerBuildTraces: true,
-      serverMinification: false,
     },
     transpilePackages: ['motion'],
     webpack: (config, { dev }) => {
@@ -88,7 +86,9 @@ export default function nextConfig(phase: string): NextConfig {
           headers: [
             {
               key: 'Cache-Control',
-              value: 'public, max-age=31536000, immutable',
+              value: isDevServer
+                ? 'no-store, no-cache, must-revalidate'
+                : 'public, max-age=31536000, immutable',
             },
           ],
         },

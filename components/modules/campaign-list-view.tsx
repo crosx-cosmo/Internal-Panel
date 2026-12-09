@@ -121,27 +121,30 @@ export function CampaignListView() {
     [campaigns, submissionModalCampaignId]
   );
 
-  const openLiveSubmissionModal = (campaign: CampaignRecord, prefilledClickId?: string) => {
-    const boundTpl = templates.find((t) => t.id === campaign.templateId);
-    if (!boundTpl) {
-      toast.error(
-        `Campaign ${campaign.id} has no valid bound Template ID (${campaign.templateId || 'None'}).`
+  const openLiveSubmissionModal = React.useCallback(
+    (campaign: CampaignRecord, prefilledClickId?: string) => {
+      const boundTpl = templates.find((t) => t.id === campaign.templateId);
+      if (!boundTpl) {
+        toast.error(
+          `Campaign ${campaign.id} has no valid bound Template ID (${campaign.templateId || 'None'}).`
+        );
+        return;
+      }
+      const latestCampaignClick = clicks.find((c) => c.campaignId === campaign.id);
+      setActiveClickContextId(
+        prefilledClickId || latestCampaignClick?.clickId || 'cx_clk_9948210a'
       );
-      return;
-    }
-    const latestCampaignClick = clicks.find((c) => c.campaignId === campaign.id);
-    setActiveClickContextId(
-      prefilledClickId || latestCampaignClick?.clickId || 'cx_clk_9948210a'
-    );
-    setActiveSubIdContext(latestCampaignClick?.subId || 'ns_in_search_88');
-    const latestCampaignRef = referrals.find(
-      (r) => r.campaignId === campaign.id && r.status !== 'rejected'
-    );
-    setActiveReferralContextId(latestCampaignRef?.id || '');
-    setSubmissionFormValues(buildDefaultTemplatePreviewValues(boundTpl.fields, true));
-    setSubmissionErrors([]);
-    setSubmissionModalCampaignId(campaign.id);
-  };
+      setActiveSubIdContext(latestCampaignClick?.subId || 'ns_in_search_88');
+      const latestCampaignRef = referrals.find(
+        (r) => r.campaignId === campaign.id && r.status !== 'rejected'
+      );
+      setActiveReferralContextId(latestCampaignRef?.id || '');
+      setSubmissionFormValues(buildDefaultTemplatePreviewValues(boundTpl.fields, true));
+      setSubmissionErrors([]);
+      setSubmissionModalCampaignId(campaign.id);
+    },
+    [templates, clicks, referrals]
+  );
 
   const handleTriggerTrackedClick = (campaign: CampaignRecord) => {
     if (!campaign.clickTrackingEnabled) {
@@ -657,6 +660,7 @@ export function CampaignListView() {
       settings.exchangeRates,
       setEditingWizardCampaignId,
       setActiveSection,
+      openLiveSubmissionModal,
     ]
   );
 

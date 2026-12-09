@@ -49,6 +49,9 @@ const IGNORED_FILES = new Set([
   '.eslintcache',
   '.DS_Store',
   '.dev.pid',
+  '.env.example',
+  'DEPLOY.md',
+  'crosx_supabase_setup.sql',
 ]);
 
 function shouldIgnoreEntry(name) {
@@ -119,8 +122,12 @@ function writeSourceHash(hashValue) {
   try {
     fs.writeFileSync(SOURCE_HASH_FILE, hashValue, 'utf8');
     const now = new Date();
-    fs.utimesSync(STANDALONE_SERVER, now, now);
-    fs.utimesSync(BUILD_ID_FILE, now, now);
+    if (fs.existsSync(STANDALONE_SERVER)) {
+      fs.utimesSync(STANDALONE_SERVER, now, now);
+    }
+    if (fs.existsSync(BUILD_ID_FILE)) {
+      fs.utimesSync(BUILD_ID_FILE, now, now);
+    }
   } catch {
     // Ignore write/utimes errors
   }
@@ -142,7 +149,15 @@ function runNextBuild(currentHash) {
     process.exit(result.status ?? 1);
   }
 
-  writeSourceHash(currentHash);
+  if (currentHash) {
+    writeSourceHash(currentHash);
+  }
+}
+
+// On Vercel, always execute a direct `next build` with zero local caching
+if (process.env.VERCEL) {
+  runNextBuild('');
+  process.exit(0);
 }
 
 const sourceFiles = collectSourceFiles(ROOT_DIR);

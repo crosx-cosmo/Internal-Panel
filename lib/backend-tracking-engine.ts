@@ -1,8 +1,12 @@
 import crypto from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
 import type { NextRequest } from 'next/server';
-import { getSupabaseServerClient } from './supabase';
+import { getSupabaseServerClient } from './supabase-server';
+import {
+  REDIS_CACHE_KEYS,
+  getRedisCache,
+  invalidateSupabaseReadCaches,
+  setRedisCache,
+} from './upstash-redis';
 import {
   inspectPayloadForMaliciousPatterns,
   sanitizeUntrustedString,
@@ -35,6 +39,7 @@ import {
 } from './mock-data';
 import {
   DEFAULT_EXCHANGE_RATES_TO_INR,
+  DEFAULT_ADVANCED_OPTIONS,
   roundPaise,
   validateAndNormalizeUpiId,
   maskIpAddress,
@@ -151,16 +156,11 @@ export function hashApiKeySecret(rawSecret: string): string {
     .digest('hex');
 }
 
-declare global {
-  var __CROSX_BACKEND_STORE__: BackendOperationalStore | undefined;
-}
-
-const BACKEND_STORE_DISK_PATH = path.join(
-  '/tmp',
-  'crosx_production_backend_store_v1.json'
-);
-
-function createInitialBackendStore(): BackendOperationalStore {
+/**
+ * Creates a clean, empty request-scoped operational store structure.
+ * Never attached to globalThis or module-level variables.
+ */
+export function createEmptyBackendStore(): BackendOperationalStore {
   return {
     campaigns: structuredClone(INITIAL_CAMPAIGNS),
     referrals: structuredClone(INITIAL_REFERRALS),
@@ -184,109 +184,778 @@ function createInitialBackendStore(): BackendOperationalStore {
   };
 }
 
-function loadBackendStoreFromDisk(): BackendOperationalStore | null {
-  try {
-    if (!fs.existsSync(BACKEND_STORE_DISK_PATH)) return null;
-    const raw = fs.readFileSync(BACKEND_STORE_DISK_PATH, 'utf8');
-    if (!raw.trim()) return null;
-    const parsed = JSON.parse(raw) as Partial<BackendOperationalStore>;
-    if (!parsed || typeof parsed !== 'object') return null;
-    const base = createInitialBackendStore();
-    return {
-      ...base,
-      ...parsed,
-      campaigns: Array.isArray(parsed.campaigns) ? parsed.campaigns : base.campaigns,
-      referrals: Array.isArray(parsed.referrals) ? parsed.referrals : base.referrals,
-      trackers: Array.isArray(parsed.trackers) ? parsed.trackers : base.trackers,
-      trackerOpenEvents: Array.isArray(parsed.trackerOpenEvents)
-        ? parsed.trackerOpenEvents
-        : base.trackerOpenEvents,
-      submissions: Array.isArray(parsed.submissions) ? parsed.submissions : base.submissions,
-      clicks: Array.isArray(parsed.clicks) ? parsed.clicks : base.clicks,
-      conversions: Array.isArray(parsed.conversions) ? parsed.conversions : base.conversions,
-      postbackConfig: parsed.postbackConfig
-        ? {
-            ...base.postbackConfig,
-            ...parsed.postbackConfig,
-            canonicalIngestUrl:
-              parsed.postbackConfig.canonicalIngestUrl?.startsWith('http')
-                ? parsed.postbackConfig.canonicalIngestUrl
-                : base.postbackConfig.canonicalIngestUrl,
-            url:
-              parsed.postbackConfig.url?.startsWith('http')
-                ? parsed.postbackConfig.url
-                : base.postbackConfig.url,
-            methodAdapters: base.postbackConfig.methodAdapters,
-          }
-        : base.postbackConfig,
-      ipWhitelist: Array.isArray(parsed.ipWhitelist) ? parsed.ipWhitelist : base.ipWhitelist,
-      templates: Array.isArray(parsed.templates) ? parsed.templates : base.templates,
-      apiKeys: Array.isArray(parsed.apiKeys) ? parsed.apiKeys : base.apiKeys,
-      apiKeySecrets: Array.isArray(parsed.apiKeySecrets)
-        ? parsed.apiKeySecrets
-        : base.apiKeySecrets,
-      payments: Array.isArray(parsed.payments) ? parsed.payments : base.payments,
-      billings: Array.isArray(parsed.billings) ? parsed.billings : base.billings,
-      activityLogs: Array.isArray(parsed.activityLogs)
-        ? parsed.activityLogs
-        : base.activityLogs,
-      trackingTelemetryLogs: Array.isArray(parsed.trackingTelemetryLogs)
-        ? parsed.trackingTelemetryLogs
-        : base.trackingTelemetryLogs,
-      settings: parsed.settings
-        ? { ...base.settings, ...parsed.settings }
-        : base.settings,
-      totalProcessedEvents:
-        typeof parsed.totalProcessedEvents === 'number'
-          ? parsed.totalProcessedEvents
-          : 0,
-    };
-  } catch {
-    return null;
+// ============================================================================
+// SUPABASE POSTGRESQL ROW <-> RECORD MAPPERS
+// ============================================================================
+
+function parseRecordJson<T>(row: Record<string, unknown>): T | null {
+  if (row.record_json && typeof row.record_json === 'object') {
+    return row.record_json as T;
   }
+  return null;
 }
 
-export function persistBackendStoreToDisk(): void {
-  try {
-    const store = globalThis.__CROSX_BACKEND_STORE__;
-    if (!store) return;
-    fs.writeFileSync(BACKEND_STORE_DISK_PATH, JSON.stringify(store), 'utf8');
-  } catch {
-    // Non-fatal in read-only serverless environments
-  }
+function mapCampaignToRow(c: CampaignRecord): Record<string, unknown> {
+  return {
+    id: c.id,
+    offer_id: c.offerId,
+    name: c.name,
+    brand: c.brand,
+    category: c.category || 'CPA / Fintech',
+    status: c.status,
+    currency: c.currency || 'INR',
+    exchange_rate_to_inr: c.exchangeRateToInr || 1,
+    advertiser_payout_original: c.advertiserPayout || 0,
+    publisher_payout_original: c.payoutAmount || 0,
+    referral_payout_inr: c.referralPayout || 0,
+    daily_cap: c.dailyCap || 500,
+    total_cap: c.totalCap || 10000,
+    start_date: c.startDate || null,
+    end_date: c.endDate || null,
+    preview_url: c.logoAsset || null,
+    tracking_url: c.trackingUrl || 'https://admin.as.crosx.in/api/tracking/engine',
+    attribution_method: c.trackingMethod || 'S2S',
+    payable_event_id: c.payableEventId || 'kyc_approved',
+    events: c.conversionEvents || [],
+    event_alerts: c.eventAlerts || [],
+    advanced_options: c.advancedOptions || DEFAULT_ADVANCED_OPTIONS,
+    record_json: c,
+    updated_at: new Date().toISOString(),
+  };
 }
 
-function syncRecordToSupabaseAsync(
-  table: string,
-  operation: 'upsert' | 'delete',
-  recordOrId: Record<string, unknown> | string
-): void {
+function mapRowToCampaign(row: Record<string, unknown>): CampaignRecord {
+  const fromJson = parseRecordJson<CampaignRecord>(row);
+  if (fromJson && fromJson.id) return fromJson;
+  return {
+    id: String(row.id || ''),
+    offerId: String(row.offer_id || row.id || ''),
+    name: String(row.name || 'Untitled Campaign'),
+    brand: String(row.brand || 'Enterprise Brand'),
+    category: String(row.category || 'CPA / Fintech'),
+    description: String(row.description || ''),
+    status: (row.status as CampaignRecord['status']) || 'active',
+    startDate: String(row.start_date || '2026-01-01'),
+    endDate: String(row.end_date || '2026-12-31'),
+    totalCap: Number(row.total_cap ?? 10000),
+    unlimitedCap: false,
+    logoAsset: null,
+    trackingMethod: (row.attribution_method as TrackingMethod) || 'S2S',
+    trackingUrl: String(
+      row.tracking_url || 'https://admin.as.crosx.in/api/tracking/engine'
+    ),
+    clickTrackingEnabled: true,
+    conversionTrackingEnabled: true,
+    attributionWindowDays: 30,
+    attributionModel: 'last_touch',
+    conversionEvents: Array.isArray(row.events)
+      ? (row.events as CampaignRecord['conversionEvents'])
+      : [],
+    eventAlerts: Array.isArray(row.event_alerts)
+      ? (row.event_alerts as CampaignRecord['eventAlerts'])
+      : [],
+    templateId: 'TPL-401',
+    payoutType: 'CPA',
+    advertiserPayout: Number(row.advertiser_payout_original ?? 0),
+    payoutAmount: Number(row.publisher_payout_original ?? 0),
+    referralPayout: Number(row.referral_payout_inr ?? 0),
+    currency: (row.currency as SupportedCurrency) || 'INR',
+    exchangeRateToInr: Number(row.exchange_rate_to_inr ?? 1),
+    payableEventId: String(row.payable_event_id || 'kyc_approved'),
+    conversionCondition: 'Verified Payable Event',
+    dailyCap: Number(row.daily_cap ?? 500),
+    advancedOptions:
+      row.advanced_options && typeof row.advanced_options === 'object'
+        ? { ...DEFAULT_ADVANCED_OPTIONS, ...(row.advanced_options as object) }
+        : { ...DEFAULT_ADVANCED_OPTIONS },
+    clicks: 0,
+    conversions: 0,
+    revenue: 0,
+    payoutTotal: 0,
+    createdAt: String(row.created_at || new Date().toISOString()),
+  };
+}
+
+function mapClickToRow(clk: ClickRecord): Record<string, unknown> {
+  return {
+    id: clk.id,
+    click_id: clk.clickId,
+    campaign_id: clk.campaignId,
+    offer_id: clk.offerId,
+    campaign_name: clk.campaignName,
+    source: clk.source,
+    sub_id: clk.subId,
+    ip_address: clk.ipAddress,
+    country: clk.country,
+    device: clk.device,
+    os: clk.os,
+    status: clk.status || (clk.unique ? 'unique' : 'filtered'),
+    latency_ms: clk.latencyMs ?? clk.redirectLatencyMs ?? 12,
+    record_json: clk,
+    created_at: clk.timestamp,
+  };
+}
+
+function mapRowToClick(row: Record<string, unknown>): ClickRecord {
+  const fromJson = parseRecordJson<ClickRecord>(row);
+  if (fromJson && fromJson.id) return fromJson;
+  const status = row.status === 'filtered' ? 'filtered' : 'unique';
+  const latency = Number(row.latency_ms ?? 12);
+  return {
+    id: String(row.id || ''),
+    clickId: String(row.click_id || ''),
+    campaignId: String(row.campaign_id || ''),
+    offerId: String(row.offer_id || ''),
+    campaignName: String(row.campaign_name || ''),
+    source: String(row.source || 'direct_traffic'),
+    subId: String(row.sub_id || 'direct_s2s'),
+    ipAddress: String(row.ip_address || '0.0.0.0'),
+    country: String(row.country || 'IN'),
+    device: (row.device as ClickRecord['device']) || 'Desktop',
+    os: String(row.os || 'Linux / Unix'),
+    redirectLatencyMs: latency,
+    latencyMs: latency,
+    unique: status === 'unique',
+    status,
+    timestamp: String(row.created_at || new Date().toISOString()),
+  };
+}
+
+function mapSubmissionToRow(sub: SubmissionRecord): Record<string, unknown> {
+  const upiVal =
+    sub.userData && typeof sub.userData.upi_id === 'string'
+      ? sub.userData.upi_id
+      : null;
+  return {
+    id: sub.id,
+    campaign_id: sub.campaignId,
+    offer_id: sub.offerId,
+    click_id: sub.clickId,
+    sub_id: sub.subId,
+    user_identifier: sub.leadEmail || 'applicant@crosx.in',
+    upi_id: upiVal,
+    user_data: sub.userData || {},
+    referral_id: sub.referralId || null,
+    template_id: sub.templateId || null,
+    ip_address: sub.ipAddress || '0.0.0.0',
+    device_os: `${sub.device} · ${sub.os}`,
+    status: sub.status,
+    record_json: sub,
+    submitted_at: sub.timestamp,
+  };
+}
+
+function mapRowToSubmission(row: Record<string, unknown>): SubmissionRecord {
+  const fromJson = parseRecordJson<SubmissionRecord>(row);
+  if (fromJson && fromJson.id) return fromJson;
+  const userData =
+    row.user_data && typeof row.user_data === 'object'
+      ? (row.user_data as Record<string, string | number | boolean>)
+      : {};
+  return {
+    id: String(row.id || ''),
+    campaignId: String(row.campaign_id || ''),
+    offerId: String(row.offer_id || ''),
+    campaignName: String(row.campaign_id || ''),
+    clickId: String(row.click_id || ''),
+    source: 'direct_submission',
+    subId: String(row.sub_id || ''),
+    leadEmail: String(row.user_identifier || 'applicant@crosx.in'),
+    userData,
+    referralId: typeof row.referral_id === 'string' ? row.referral_id : null,
+    referralStatus: row.referral_id ? 'pending' : 'none',
+    templateId: String(row.template_id || 'TPL-DEFAULT'),
+    templateName: 'Standard Intake Schema',
+    os: 'Android 15',
+    country: 'IN',
+    device: 'Mobile',
+    ipAddress: String(row.ip_address || '0.0.0.0'),
+    status: (row.status as SubmissionRecord['status']) || 'pending',
+    payloadSummary: 'schema_valid=true',
+    timestamp: String(row.submitted_at || new Date().toISOString()),
+  };
+}
+
+function mapConversionToRow(
+  conv: ConversionRecord,
+  matchedSubmissionId: string | null = null
+): Record<string, unknown> {
+  return {
+    id: conv.id,
+    conversion_id: conv.conversionId,
+    submission_id: matchedSubmissionId,
+    campaign_id: conv.campaignId,
+    offer_id: conv.offerId,
+    click_id: conv.clickId,
+    sub_id: conv.subId || null,
+    event_name: conv.eventType,
+    tracking_method: conv.trackingMethod || 'S2S',
+    status: conv.status,
+    revenue_inr: conv.revenue,
+    payout_inr: conv.payout,
+    ip_address: conv.ipAddress,
+    transaction_id: conv.conversionId,
+    is_simulation: false,
+    record_json: conv,
+    converted_at: conv.timestamp,
+  };
+}
+
+function mapRowToConversion(row: Record<string, unknown>): ConversionRecord {
+  const fromJson = parseRecordJson<ConversionRecord>(row);
+  if (fromJson && fromJson.id) return fromJson;
+  return {
+    id: String(row.id || ''),
+    conversionId: String(row.conversion_id || row.transaction_id || ''),
+    clickId: String(row.click_id || ''),
+    campaignId: String(row.campaign_id || ''),
+    offerId: String(row.offer_id || ''),
+    campaignName: String(row.campaign_id || ''),
+    source: 'direct_s2s',
+    subId: String(row.sub_id || ''),
+    eventType: String(row.event_name || 'kyc_approved'),
+    payout: Number(row.payout_inr ?? 0),
+    revenue: Number(row.revenue_inr ?? 0),
+    sourceCurrency: 'INR',
+    exchangeRateToInr: 1,
+    status: (row.status as ConversionRecord['status']) || 'approved',
+    postbackFired: true,
+    trackingMethod: (row.tracking_method as TrackingMethod) || 'S2S',
+    trackingStatus: 'Delivered',
+    ipAddress: String(row.ip_address || '0.0.0.0'),
+    timestamp: String(row.converted_at || new Date().toISOString()),
+  };
+}
+
+function mapReferralToRow(
+  ref: ReferralRecord,
+  referrerUpi = 'partner@upi',
+  referredUpi = 'applicant@upi'
+): Record<string, unknown> {
+  return {
+    id: ref.id,
+    campaign_id: ref.campaignId,
+    offer_id: ref.offerId,
+    referrer_code: ref.referrerId,
+    referrer_name: ref.referrerName,
+    referrer_upi: referrerUpi,
+    referred_user: ref.referredUserName,
+    referred_upi: referredUpi,
+    referred_upi_hash: ref.referredUpiHash,
+    same_upi_allowed: !ref.sameUpiFlagged,
+    same_upi_flagged: ref.sameUpiFlagged,
+    conversion_completed: ref.conversionCompleted,
+    qualification_status: ref.status,
+    reward_inr: ref.payoutAmount,
+    payout_status: ref.status === 'approved' ? 'approved' : 'pending',
+    record_json: ref,
+    created_at: ref.createdAt,
+  };
+}
+
+function mapRowToReferral(row: Record<string, unknown>): ReferralRecord {
+  const fromJson = parseRecordJson<ReferralRecord>(row);
+  if (fromJson && fromJson.id) return fromJson;
+  return {
+    id: String(row.id || ''),
+    campaignId: String(row.campaign_id || ''),
+    offerId: String(row.offer_id || ''),
+    campaignName: String(row.campaign_id || ''),
+    referrerName: String(row.referrer_name || 'Partner Referrer'),
+    referrerId: String(row.referrer_code || 'PRT-001'),
+    referrerEmail: 'partner@crosx.in',
+    referredUserName: String(row.referred_user || 'Referred User'),
+    referredUserEmail: 'referred@crosx.in',
+    referredUpiHash: String(row.referred_upi_hash || ''),
+    sameUpiFlagged: Boolean(row.same_upi_flagged),
+    linkedEventIdentifier: 'kyc_approved',
+    attributionModel: 'first_referrer',
+    conversionCompleted: Boolean(row.conversion_completed),
+    payoutAmount: Number(row.reward_inr ?? 0),
+    currency: 'INR',
+    exchangeRateToInr: 1,
+    status: (row.qualification_status as ReferralStatus) || 'pending',
+    notes: 'Synced from Supabase PostgreSQL',
+    createdAt: String(row.created_at || new Date().toISOString()),
+  };
+}
+
+function mapTrackerToRow(trk: TrackerRecord): Record<string, unknown> {
+  return {
+    id: trk.id,
+    name: trk.name,
+    campaign_id: trk.campaignId,
+    offer_id: trk.offerId,
+    tracker_type: trk.trackingMethod,
+    partner_source: trk.partnerSource,
+    endpoint_url: trk.trackingUrl,
+    postback_callback_url: trk.postbackCallbackUrl,
+    status: trk.status,
+    total_clicks: trk.clicks,
+    unique_clicks: trk.clicks,
+    conversions: trk.conversions,
+    referral_conversions: trk.referralConversions ?? 0,
+    payout_inr: trk.trackedPayoutInr,
+    record_json: trk,
+  };
+}
+
+function mapRowToTracker(row: Record<string, unknown>): TrackerRecord {
+  const fromJson = parseRecordJson<TrackerRecord>(row);
+  if (fromJson && fromJson.id) return fromJson;
+  return {
+    id: String(row.id || ''),
+    name: String(row.name || 'Attribution Tracker'),
+    campaignId: String(row.campaign_id || ''),
+    offerId: String(row.offer_id || ''),
+    campaignName: String(row.campaign_id || ''),
+    trackingMethod: (row.tracker_type as TrackingMethod) || 'S2S',
+    partnerSource: String(row.partner_source || 'Affiliate Partner'),
+    primarySubIdParam: 'x',
+    secondarySubIds: ['x1', 'x2'],
+    trackingUrl: String(row.endpoint_url || ''),
+    postbackCallbackUrl: String(row.postback_callback_url || ''),
+    status: (row.status as TrackerStatus) || 'active',
+    clicks: Number(row.total_clicks ?? 0),
+    conversions: Number(row.conversions ?? 0),
+    referralConversions: Number(row.referral_conversions ?? 0),
+    trackedPayoutInr: Number(row.payout_inr ?? 0),
+    avgLatencyMs: 14,
+    lastPingAt: 'Recently',
+    createdAt: String(row.created_at || new Date().toISOString()),
+  };
+}
+
+function mapPaymentToRow(pay: PaymentRecord): Record<string, unknown> {
+  return {
+    id: pay.id,
+    recipient_name: pay.recipientName,
+    recipient_upi: pay.recipientIdentifier,
+    recipient_type: pay.recipientType,
+    campaign_id: pay.campaignId || null,
+    conversion_id: pay.relatedConversionId || null,
+    payment_method: pay.paymentMethod,
+    amount_inr: pay.amountInr,
+    status: pay.status,
+    execution_mode: pay.executionMode || 'live_reconciled',
+    gateway_reference: pay.gatewayReference || null,
+    idempotency_key: pay.idempotencyKey || null,
+    record_json: pay,
+    paid_at: pay.paidDate || null,
+  };
+}
+
+function mapRowToPayment(row: Record<string, unknown>): PaymentRecord {
+  const fromJson = parseRecordJson<PaymentRecord>(row);
+  if (fromJson && fromJson.id) return fromJson;
+  return {
+    id: String(row.id || ''),
+    recipientName: String(row.recipient_name || ''),
+    recipientIdentifier: String(row.recipient_upi || ''),
+    recipientType: (row.recipient_type as PaymentRecord['recipientType']) || 'User',
+    campaignId: String(row.campaign_id || ''),
+    offerId: String(row.campaign_id || ''),
+    campaignName: String(row.campaign_id || ''),
+    advertiserName: 'Enterprise Partner',
+    relatedConversionId: String(row.conversion_id || ''),
+    paymentMethod: (row.payment_method as PaymentRecord['paymentMethod']) || 'UPI Instant',
+    amountInr: Number(row.amount_inr ?? 0),
+    sourceCurrency: 'INR',
+    sourceAmount: Number(row.amount_inr ?? 0),
+    exchangeRateToInr: 1,
+    status: (row.status as PaymentRecord['status']) || 'Pending',
+    executionMode:
+      (row.execution_mode as PaymentRecord['executionMode']) || 'live_reconciled',
+    gatewayReference: String(row.gateway_reference || ''),
+    idempotencyKey: String(row.idempotency_key || ''),
+    createdDate: String(row.created_at || new Date().toISOString()),
+    paidDate: typeof row.paid_at === 'string' ? row.paid_at : null,
+    auditTrail: [],
+  };
+}
+
+function mapBillingToRow(bill: BillingTransactionRecord): Record<string, unknown> {
+  return {
+    id: bill.id,
+    invoice_number: bill.invoiceNumber,
+    advertiser_name: bill.advertiserName,
+    campaign_id: bill.campaignId || null,
+    billing_period: bill.billingPeriod || 'Current Cycle',
+    billed_amount_inr: bill.amountInr,
+    received_amount_inr: bill.amountInr,
+    status: bill.status,
+    payment_method: bill.paymentMethod,
+    gateway_reference: bill.gatewayReference,
+    record_json: bill,
+  };
+}
+
+function mapRowToBilling(row: Record<string, unknown>): BillingTransactionRecord {
+  const fromJson = parseRecordJson<BillingTransactionRecord>(row);
+  if (fromJson && fromJson.id) return fromJson;
+  const amount = Number(row.received_amount_inr ?? row.billed_amount_inr ?? 0);
+  return {
+    id: String(row.id || ''),
+    invoiceNumber: String(row.invoice_number || ''),
+    advertiserName: String(row.advertiser_name || ''),
+    campaignId: String(row.campaign_id || ''),
+    offerId: String(row.campaign_id || ''),
+    campaignName: String(row.campaign_id || ''),
+    sourceAmount: amount,
+    sourceCurrency: 'INR',
+    exchangeRateToInr: 1,
+    amountInr: amount,
+    status: (row.status as BillingTransactionStatus) || 'Received',
+    paymentMethod: String(row.payment_method || 'NEFT / RTGS Wire'),
+    gatewayReference: String(row.gateway_reference || ''),
+    idempotencyKey: String(row.id || ''),
+    billingPeriod: String(row.billing_period || 'Current Cycle'),
+    transactionDate: String(row.issued_date || new Date().toISOString()),
+  };
+}
+
+/**
+ * Queries all operational tracking tables from Supabase PostgreSQL and constructs
+ * a fresh request-scoped BackendOperationalStore.
+ */
+export async function loadBackendStoreFromSupabase(): Promise<BackendOperationalStore> {
+  const store = createEmptyBackendStore();
+  const supabase = getSupabaseServerClient();
+  if (!supabase) {
+    return store;
+  }
+
   try {
-    const supabase = getSupabaseServerClient();
-    if (!supabase) return;
-    if (operation === 'delete' && typeof recordOrId === 'string') {
-      void supabase
-        .from(table)
-        .delete()
-        .eq('id', recordOrId)
-        .then(() => undefined, () => undefined);
-    } else if (operation === 'upsert' && typeof recordOrId === 'object') {
-      void supabase
-        .from(table)
-        .upsert(recordOrId)
-        .then(() => undefined, () => undefined);
+    const [
+      campaignsRes,
+      clicksRes,
+      submissionsRes,
+      conversionsRes,
+      referralsRes,
+      trackersRes,
+      trackerOpenRes,
+      paymentsRes,
+      billingsRes,
+      templatesRes,
+      ipWhitelistRes,
+      apiKeysRes,
+      telemetryRes,
+      settingsRes,
+      postbackCfgRes,
+      activityRes,
+    ] = await Promise.all([
+      supabase.from('campaigns').select('*').order('created_at', { ascending: false }).limit(200),
+      supabase.from('clicks').select('*').order('created_at', { ascending: false }).limit(300),
+      supabase.from('submissions').select('*').order('submitted_at', { ascending: false }).limit(300),
+      supabase.from('conversions').select('*').order('converted_at', { ascending: false }).limit(300),
+      supabase.from('referrals').select('*').order('created_at', { ascending: false }).limit(300),
+      supabase.from('trackers').select('*').order('created_at', { ascending: false }).limit(200),
+      supabase.from('tracker_open_events').select('*').order('opened_at', { ascending: false }).limit(200),
+      supabase.from('payments').select('*').order('created_at', { ascending: false }).limit(300),
+      supabase.from('advertiser_billings').select('*').order('issued_date', { ascending: false }).limit(200),
+      supabase.from('templates').select('*').order('created_at', { ascending: false }).limit(100),
+      supabase.from('ip_whitelist').select('*').order('created_at', { ascending: false }).limit(200),
+      supabase.from('api_keys').select('*').order('created_at', { ascending: false }).limit(100),
+      supabase.from('tracking_telemetry_logs').select('*').order('created_at', { ascending: false }).limit(60),
+      supabase.from('system_settings').select('*').eq('id', 'global').maybeSingle(),
+      supabase.from('postback_configs').select('*').eq('id', 'global').maybeSingle(),
+      supabase.from('activity_logs').select('*').order('created_at', { ascending: false }).limit(100),
+    ]);
+
+    if (Array.isArray(campaignsRes.data)) {
+      store.campaigns = campaignsRes.data.map((r) =>
+        mapRowToCampaign(r as Record<string, unknown>)
+      );
+    }
+    if (Array.isArray(clicksRes.data)) {
+      store.clicks = clicksRes.data.map((r) =>
+        mapRowToClick(r as Record<string, unknown>)
+      );
+    }
+    if (Array.isArray(submissionsRes.data)) {
+      store.submissions = submissionsRes.data.map((r) =>
+        mapRowToSubmission(r as Record<string, unknown>)
+      );
+    }
+    if (Array.isArray(conversionsRes.data)) {
+      store.conversions = conversionsRes.data.map((r) =>
+        mapRowToConversion(r as Record<string, unknown>)
+      );
+    }
+    if (Array.isArray(referralsRes.data)) {
+      store.referrals = referralsRes.data.map((r) =>
+        mapRowToReferral(r as Record<string, unknown>)
+      );
+    }
+    if (Array.isArray(trackersRes.data)) {
+      store.trackers = trackersRes.data.map((r) =>
+        mapRowToTracker(r as Record<string, unknown>)
+      );
+    }
+    if (Array.isArray(trackerOpenRes.data)) {
+      store.trackerOpenEvents = trackerOpenRes.data.map((r) => {
+        const row = r as Record<string, unknown>;
+        const fromJson = parseRecordJson<UniversalTrackerOpenEvent>(row);
+        if (fromJson && fromJson.id) return fromJson;
+        return {
+          id: String(row.id || ''),
+          eventType:
+            (row.event_type as UniversalTrackerOpenEventType) ||
+            'universal_campaign_tracker_open',
+          visitorFingerprint: String(row.visitor_fingerprint || ''),
+          campaignId: typeof row.campaign_id === 'string' ? row.campaign_id : null,
+          offerId: typeof row.offer_id === 'string' ? row.offer_id : null,
+          device: (row.device as UniversalTrackerOpenEvent['device']) || 'Mobile',
+          os: String(row.os || 'Android 15'),
+          isBotFiltered: Boolean(row.is_bot_filtered),
+          isDuplicateWithinWindow: Boolean(row.is_duplicate_within_window),
+          timestamp: String(row.opened_at || new Date().toISOString()),
+        };
+      });
+    }
+    if (Array.isArray(paymentsRes.data)) {
+      store.payments = paymentsRes.data.map((r) =>
+        mapRowToPayment(r as Record<string, unknown>)
+      );
+    }
+    if (Array.isArray(billingsRes.data)) {
+      store.billings = billingsRes.data.map((r) =>
+        mapRowToBilling(r as Record<string, unknown>)
+      );
+    }
+    if (Array.isArray(templatesRes.data)) {
+      store.templates = templatesRes.data.map((r) => {
+        const row = r as Record<string, unknown>;
+        const fromJson = parseRecordJson<TemplateRecord>(row);
+        if (fromJson && fromJson.id) return fromJson;
+        return {
+          id: String(row.id || ''),
+          name: String(row.name || 'Template'),
+          type: 'Lead Capture' as const,
+          status: 'active' as const,
+          usageCount: 0,
+          fields: Array.isArray(row.fields)
+            ? (row.fields as TemplateRecord['fields'])
+            : [],
+          updatedAt: String(row.updated_at || new Date().toISOString()),
+        };
+      });
+    }
+    if (Array.isArray(ipWhitelistRes.data)) {
+      store.ipWhitelist = ipWhitelistRes.data.map((r) => {
+        const row = r as Record<string, unknown>;
+        const fromJson = parseRecordJson<IpWhitelistRecord>(row);
+        if (fromJson && fromJson.id) return fromJson;
+        return {
+          id: String(row.id || ''),
+          ipAddress: String(row.ip_or_cidr || ''),
+          description: String(row.label || ''),
+          environment: 'Production' as const,
+          status: (row.status as IpWhitelistRecord['status']) || 'active',
+          addedDate: String(row.created_at || new Date().toISOString()),
+        };
+      });
+    }
+    if (Array.isArray(apiKeysRes.data)) {
+      store.apiKeys = [];
+      store.apiKeySecrets = [];
+      for (const r of apiKeysRes.data) {
+        const row = r as Record<string, unknown>;
+        const fromJson = parseRecordJson<ApiKeyRecord>(row);
+        const scopes = Array.isArray(row.scopes)
+          ? (row.scopes as string[])
+          : ['campaigns:read'];
+        const keyRec: ApiKeyRecord = fromJson && fromJson.id
+          ? fromJson
+          : {
+              id: String(row.id || ''),
+              name: String(row.name || 'API Key'),
+              prefix: String(row.prefix || 'cx_live'),
+              maskedKey: String(row.masked_key || 'cx_live_****'),
+              scopes,
+              environment:
+                (row.environment as ApiKeyRecord['environment']) || 'live',
+              status: (row.status as ApiKeyRecord['status']) || 'active',
+              lastUsed:
+                typeof row.last_used_at === 'string' ? row.last_used_at : 'Never',
+              createdAt: String(row.created_at || new Date().toISOString()),
+            };
+        store.apiKeys.push(keyRec);
+        if (typeof row.key_hash === 'string' && row.key_hash) {
+          store.apiKeySecrets.push({
+            keyId: keyRec.id,
+            keyHash: row.key_hash,
+            scopes: keyRec.scopes,
+          });
+        }
+      }
+    }
+    if (Array.isArray(telemetryRes.data)) {
+      store.trackingTelemetryLogs = telemetryRes.data.map((r) => {
+        const row = r as Record<string, unknown>;
+        return {
+          id: String(row.id || ''),
+          timestamp: String(row.created_at || new Date().toISOString()),
+          protocol:
+            (row.protocol as TrackingEngineTelemetryLog['protocol']) || 'S2S',
+          endpoint: String(row.endpoint || '/api/tracking/engine'),
+          campaignId: String(row.campaign_id || ''),
+          clickId: String(row.click_id || '—'),
+          txnId: String(row.txn_id || '—'),
+          event: String(row.event_name || ''),
+          statusCode: Number(row.status_code ?? 200),
+          outcome:
+            (row.outcome as TrackingEngineTelemetryLog['outcome']) || 'accepted',
+          clientIpMasked: String(row.client_ip_masked || '0.0.0.0'),
+          latencyMs: Number(row.latency_ms ?? 12),
+          message: String(row.message || ''),
+        };
+      });
+      store.totalProcessedEvents = store.trackingTelemetryLogs.length;
+    }
+    if (settingsRes.data && typeof settingsRes.data === 'object') {
+      const sRow = settingsRes.data as Record<string, unknown>;
+      const fromJson = parseRecordJson<BackendSystemSettings>(sRow);
+      if (fromJson) {
+        store.settings = { ...store.settings, ...fromJson };
+      } else if (sRow.exchange_rates && typeof sRow.exchange_rates === 'object') {
+        store.settings.exchangeRates = {
+          ...store.settings.exchangeRates,
+          ...(sRow.exchange_rates as ExchangeRateTable),
+        };
+      }
+    }
+    if (postbackCfgRes.data && typeof postbackCfgRes.data === 'object') {
+      const pRow = postbackCfgRes.data as Record<string, unknown>;
+      const fromJson = parseRecordJson<GlobalPostbackConfig>(pRow);
+      if (fromJson) {
+        store.postbackConfig = { ...store.postbackConfig, ...fromJson };
+      }
+    }
+    if (Array.isArray(activityRes.data)) {
+      store.activityLogs = activityRes.data.map((r) => {
+        const row = r as Record<string, unknown>;
+        return {
+          id: String(row.id || ''),
+          actor: String(row.actor || 'System'),
+          action: String(row.action || ''),
+          target: String(row.target || ''),
+          category:
+            (row.category as ActivityLogItem['category']) || 'campaign',
+          timestamp: String(row.created_at || new Date().toISOString()),
+        };
+      });
     }
   } catch {
-    // Best-effort non-blocking Supabase PostgreSQL write-through
+    // Return clean store if tables are still being provisioned
+  }
+
+  return store;
+}
+
+async function persistActivityLogToSupabase(
+  actor: string,
+  action: string,
+  target: string,
+  category: ActivityLogItem['category'],
+  contextStore?: BackendOperationalStore
+): Promise<void> {
+  const item: ActivityLogItem = {
+    id: `ACT-${Date.now()}-${Math.floor(100 + Math.random() * 899)}`,
+    actor,
+    action,
+    target,
+    category,
+    timestamp: new Date().toISOString(),
+  };
+  if (contextStore) {
+    contextStore.activityLogs.unshift(item);
+  }
+  const supabase = getSupabaseServerClient();
+  if (supabase) {
+    try {
+      await supabase.from('activity_logs').insert({
+        id: item.id,
+        actor: item.actor,
+        action: item.action,
+        target: item.target,
+        category: item.category,
+        created_at: item.timestamp,
+      });
+    } catch {
+      // Non-fatal
+    }
   }
 }
 
-export function getBackendStore(): BackendOperationalStore {
-  if (!globalThis.__CROSX_BACKEND_STORE__) {
-    globalThis.__CROSX_BACKEND_STORE__ =
-      loadBackendStoreFromDisk() || createInitialBackendStore();
+async function persistTrackingTelemetryToSupabase(
+  entry: Omit<TrackingEngineTelemetryLog, 'id' | 'timestamp'>,
+  contextStore?: BackendOperationalStore
+): Promise<void> {
+  const logItem: TrackingEngineTelemetryLog = {
+    id: `TRK-LOG-${Date.now()}-${Math.floor(100 + Math.random() * 899)}`,
+    timestamp: new Date().toISOString(),
+    ...entry,
+  };
+  if (contextStore) {
+    contextStore.totalProcessedEvents += 1;
+    contextStore.trackingTelemetryLogs.unshift(logItem);
+    if (contextStore.trackingTelemetryLogs.length > 60) {
+      contextStore.trackingTelemetryLogs.length = 60;
+    }
   }
-  return globalThis.__CROSX_BACKEND_STORE__;
+  const supabase = getSupabaseServerClient();
+  if (supabase) {
+    try {
+      await supabase.from('tracking_telemetry_logs').insert({
+        id: logItem.id,
+        protocol: logItem.protocol,
+        endpoint: logItem.endpoint,
+        campaign_id: logItem.campaignId,
+        click_id: logItem.clickId,
+        txn_id: logItem.txnId,
+        event_name: logItem.event,
+        status_code: logItem.statusCode,
+        outcome: logItem.outcome,
+        client_ip_masked: logItem.clientIpMasked,
+        latency_ms: logItem.latencyMs,
+        message: logItem.message,
+        created_at: logItem.timestamp,
+      });
+    } catch {
+      // Non-fatal
+    }
+  }
+}
+
+async function persistReportSnapshotToSupabase(
+  reportType: 'click' | 'submission' | 'conversion' | 'referral' | 'payment',
+  campaignId: string,
+  referenceId: string,
+  payload: Record<string, unknown>
+): Promise<void> {
+  const supabase = getSupabaseServerClient();
+  if (!supabase) return;
+  try {
+    await supabase.from('reports_snapshots').insert({
+      id: `RPT-${Date.now()}-${Math.floor(100 + Math.random() * 899)}`,
+      report_type: reportType,
+      campaign_id: campaignId,
+      reference_id: referenceId,
+      report_payload: payload,
+      created_at: new Date().toISOString(),
+    });
+  } catch {
+    // Non-fatal
+  }
+}
+
+async function safeInvalidateRedisCaches(): Promise<void> {
+  try {
+    await invalidateSupabaseReadCaches();
+  } catch {
+    // Ignore cache invalidation error when running unit tests without Redis env
+  }
 }
 
 export function ipv4ToUint32(ip: string): number | null {
@@ -322,7 +991,7 @@ export function isIpMatchingCidrOrExact(ip: string, cidrOrIp: string): boolean {
 
 export function verifyPostbackIpWhitelist(
   clientIp: string,
-  whitelist: IpWhitelistRecord[] = getBackendStore().ipWhitelist
+  whitelist: IpWhitelistRecord[] = []
 ): {
   allowed: boolean;
   matchedRuleId: string | null;
@@ -351,11 +1020,6 @@ export function verifyPostbackIpWhitelist(
   };
 }
 
-/**
- * Validates outbound webhook / callback URLs against SSRF vectors:
- * - Restricts to http: or https:
- * - Blocks localhost, 127.0.0.0/8, 169.254.0.0/16 (cloud metadata), 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 0.0.0.0
- */
 export function validateSafeOutboundCallbackUrl(rawUrl: string): {
   valid: boolean;
   normalizedUrl: string | null;
@@ -426,14 +1090,15 @@ export function validateSafeOutboundCallbackUrl(rawUrl: string): {
   };
 }
 
-export function verifyProvisionedApiKey(
+export async function verifyProvisionedApiKey(
   rawHeaderOrKey: string | null,
-  requiredScope?: string
-): {
+  requiredScope?: string,
+  contextStore?: BackendOperationalStore
+): Promise<{
   valid: boolean;
   keyRecord: ApiKeyRecord | null;
   error: string | null;
-} {
+}> {
   if (!rawHeaderOrKey) {
     return { valid: false, keyRecord: null, error: 'Missing API key header.' };
   }
@@ -442,7 +1107,7 @@ export function verifyProvisionedApiKey(
     return { valid: false, keyRecord: null, error: 'Empty API key token.' };
   }
 
-  const store = getBackendStore();
+  const store = contextStore || (await loadBackendStoreFromSupabase());
   const candidateHash = hashApiKeySecret(token);
   const secretEntry = store.apiKeySecrets.find((s) => s.keyHash === candidateHash);
 
@@ -450,7 +1115,6 @@ export function verifyProvisionedApiKey(
   if (secretEntry) {
     keyRecord = store.apiKeys.find((k) => k.id === secretEntry.keyId) || null;
   } else {
-    // Also support prefix-matched tokens generated from the console UI (e.g., cx_live_98a4_...)
     keyRecord =
       store.apiKeys.find(
         (k) => k.status === 'active' && token.startsWith(`${k.prefix}_`)
@@ -539,59 +1203,29 @@ export function resolveTrackingRequestMetadata(req: NextRequest): {
   };
 }
 
-function appendActivityLog(
-  actor: string,
-  action: string,
-  target: string,
-  category: ActivityLogItem['category']
-) {
-  const store = getBackendStore();
-  store.activityLogs.unshift({
-    id: `ACT-${100 + store.activityLogs.length}`,
-    actor,
-    action,
-    target,
-    category,
-    timestamp: new Date().toISOString(),
-  });
-  persistBackendStoreToDisk();
-}
-
-function appendTrackingTelemetry(
-  entry: Omit<TrackingEngineTelemetryLog, 'id' | 'timestamp'>
-) {
-  const store = getBackendStore();
-  store.totalProcessedEvents += 1;
-  store.trackingTelemetryLogs.unshift({
-    id: `TRK-LOG-${9000 + store.trackingTelemetryLogs.length + 1}`,
-    timestamp: new Date().toISOString(),
-    ...entry,
-  });
-  if (store.trackingTelemetryLogs.length > 60) {
-    store.trackingTelemetryLogs.length = 60;
-  }
-}
-
-export function processTrackingClickIngestion(input: {
-  campaignId: string;
-  offerId?: string;
-  clickId?: string;
-  upiId?: string;
-  subId?: string;
-  source?: string;
-  ip: string;
-  userAgent: string;
-  country?: string;
-}): {
+export async function processTrackingClickIngestion(
+  input: {
+    campaignId: string;
+    offerId?: string;
+    clickId?: string;
+    upiId?: string;
+    subId?: string;
+    source?: string;
+    ip: string;
+    userAgent: string;
+    country?: string;
+  },
+  contextStore?: BackendOperationalStore
+): Promise<{
   ok: boolean;
   statusCode: number;
   click: ClickRecord | null;
   campaign: CampaignRecord | null;
   redirectUrl: string | null;
   error?: string;
-} {
+}> {
   const startMs = Date.now();
-  const store = getBackendStore();
+  const store = contextStore || (await loadBackendStoreFromSupabase());
 
   const wafCheck = inspectPayloadForMaliciousPatterns({
     campaignId: input.campaignId,
@@ -603,19 +1237,22 @@ export function processTrackingClickIngestion(input: {
     country: input.country,
   });
   if (!wafCheck.safe) {
-    appendTrackingTelemetry({
-      protocol: 'CLICK',
-      endpoint: '/api/tracking/engine',
-      campaignId: sanitizeUntrustedString(input.campaignId, 32) || 'BLOCKED',
-      clickId: '—',
-      txnId: '—',
-      event: 'WAF Threat Blocked',
-      statusCode: 403,
-      outcome: 'waf_blocked',
-      clientIpMasked: maskIpAddress(input.ip || '0.0.0.0', true),
-      latencyMs: Math.max(1, Date.now() - startMs),
-      message: wafCheck.reason || 'Malicious click payload blocked by WAF.',
-    });
+    await persistTrackingTelemetryToSupabase(
+      {
+        protocol: 'CLICK',
+        endpoint: '/api/tracking/engine',
+        campaignId: sanitizeUntrustedString(input.campaignId, 32) || 'BLOCKED',
+        clickId: '—',
+        txnId: '—',
+        event: 'WAF Threat Blocked',
+        statusCode: 403,
+        outcome: 'waf_blocked',
+        clientIpMasked: maskIpAddress(input.ip || '0.0.0.0', true),
+        latencyMs: Math.max(1, Date.now() - startMs),
+        message: wafCheck.reason || 'Malicious click payload blocked by WAF.',
+      },
+      contextStore
+    );
     return {
       ok: false,
       statusCode: 403,
@@ -631,7 +1268,8 @@ export function processTrackingClickIngestion(input: {
     store.campaigns.find(
       (c) =>
         c.id.toLowerCase() === targetKey ||
-        c.offerId.toLowerCase() === (input.offerId || input.campaignId || '').trim().toLowerCase()
+        c.offerId.toLowerCase() ===
+          (input.offerId || input.campaignId || '').trim().toLowerCase()
     ) || store.campaigns[0];
 
   if (!campaign) {
@@ -705,39 +1343,44 @@ export function processTrackingClickIngestion(input: {
     clickRecord.subId || 'direct_s2s'
   )}`;
 
-  appendTrackingTelemetry({
-    protocol: 'CLICK',
-    endpoint: '/api/tracking/engine',
-    campaignId: campaign.id,
-    clickId,
-    txnId: '—',
-    event: 'Click Attribution',
-    statusCode: isBot ? 403 : 200,
-    outcome: isBot ? 'validation_failed' : 'accepted',
-    clientIpMasked: maskIpAddress(input.ip, true),
-    latencyMs,
-    message: isBot
-      ? 'Automated bot user-agent detected and marked filtered.'
-      : `Issued click token ${clickId} for ${campaign.name}.`,
-  });
+  await persistTrackingTelemetryToSupabase(
+    {
+      protocol: 'CLICK',
+      endpoint: '/api/tracking/engine',
+      campaignId: campaign.id,
+      clickId,
+      txnId: '—',
+      event: 'Click Attribution',
+      statusCode: isBot ? 403 : 200,
+      outcome: isBot ? 'validation_failed' : 'accepted',
+      clientIpMasked: maskIpAddress(input.ip, true),
+      latencyMs,
+      message: isBot
+        ? 'Automated bot user-agent detected and marked filtered.'
+        : `Issued click token ${clickId} for ${campaign.name}.`,
+    },
+    contextStore
+  );
 
-  persistBackendStoreToDisk();
-  syncRecordToSupabaseAsync('clicks', 'upsert', {
-    id: clickRecord.id,
-    click_id: clickRecord.clickId,
-    campaign_id: clickRecord.campaignId,
-    offer_id: clickRecord.offerId,
-    campaign_name: clickRecord.campaignName,
-    source: clickRecord.source,
-    sub_id: clickRecord.subId,
-    os: clickRecord.os,
-    country: clickRecord.country,
-    device: clickRecord.device,
-    ip_address: clickRecord.ipAddress,
-    redirect_latency_ms: clickRecord.redirectLatencyMs,
-    is_unique: clickRecord.unique,
-    created_at: clickRecord.timestamp,
-  });
+  const supabase = getSupabaseServerClient();
+  if (supabase) {
+    try {
+      await Promise.all([
+        supabase.from('clicks').upsert(mapClickToRow(clickRecord)),
+        supabase.from('campaigns').upsert(mapCampaignToRow(campaign)),
+      ]);
+      await persistReportSnapshotToSupabase(
+        'click',
+        campaign.id,
+        clickRecord.id,
+        clickRecord as unknown as Record<string, unknown>
+      );
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  await safeInvalidateRedisCaches();
 
   return {
     ok: !isBot,
@@ -749,29 +1392,32 @@ export function processTrackingClickIngestion(input: {
   };
 }
 
-export function processTrackingSubmissionIntake(input: {
-  campaignId: string;
-  templateId?: string;
-  userName?: string;
-  leadEmail?: string;
-  mobileNumber?: string;
-  upiId?: string;
-  subId?: string;
-  clickId?: string;
-  referralId?: string | null;
-  userData?: Record<string, string | number | boolean>;
-  ipAddress: string;
-  userAgent: string;
-}): {
+export async function processTrackingSubmissionIntake(
+  input: {
+    campaignId: string;
+    templateId?: string;
+    userName?: string;
+    leadEmail?: string;
+    mobileNumber?: string;
+    upiId?: string;
+    subId?: string;
+    clickId?: string;
+    referralId?: string | null;
+    userData?: Record<string, string | number | boolean>;
+    ipAddress: string;
+    userAgent: string;
+  },
+  contextStore?: BackendOperationalStore
+): Promise<{
   ok: boolean;
   statusCode: number;
   submission: SubmissionRecord | null;
   clickId: string | null;
   normalizedUpi: string | null;
   errors: string[];
-} {
+}> {
   const startMs = Date.now();
-  const store = getBackendStore();
+  const store = contextStore || (await loadBackendStoreFromSupabase());
 
   const wafCheck = inspectPayloadForMaliciousPatterns({
     campaignId: input.campaignId,
@@ -786,19 +1432,22 @@ export function processTrackingSubmissionIntake(input: {
     userData: input.userData,
   });
   if (!wafCheck.safe) {
-    appendTrackingTelemetry({
-      protocol: 'SUBMISSION',
-      endpoint: '/api/tracking/engine',
-      campaignId: sanitizeUntrustedString(input.campaignId, 32) || 'BLOCKED',
-      clickId: sanitizeUntrustedString(input.clickId, 64) || '—',
-      txnId: '—',
-      event: 'WAF Threat Blocked',
-      statusCode: 403,
-      outcome: 'waf_blocked',
-      clientIpMasked: maskIpAddress(input.ipAddress || '0.0.0.0', true),
-      latencyMs: Math.max(1, Date.now() - startMs),
-      message: wafCheck.reason || 'Malicious submission blocked by WAF.',
-    });
+    await persistTrackingTelemetryToSupabase(
+      {
+        protocol: 'SUBMISSION',
+        endpoint: '/api/tracking/engine',
+        campaignId: sanitizeUntrustedString(input.campaignId, 32) || 'BLOCKED',
+        clickId: sanitizeUntrustedString(input.clickId, 64) || '—',
+        txnId: '—',
+        event: 'WAF Threat Blocked',
+        statusCode: 403,
+        outcome: 'waf_blocked',
+        clientIpMasked: maskIpAddress(input.ipAddress || '0.0.0.0', true),
+        latencyMs: Math.max(1, Date.now() - startMs),
+        message: wafCheck.reason || 'Malicious submission blocked by WAF.',
+      },
+      contextStore
+    );
     return {
       ok: false,
       statusCode: 403,
@@ -839,32 +1488,42 @@ export function processTrackingSubmissionIntake(input: {
       for (const [k, v] of Object.entries(input.userData)) {
         stringifiedValues[k] = typeof v === 'boolean' ? v : String(v);
       }
-      const tplValidation = validateTemplatePreviewSubmission(tpl.fields, stringifiedValues);
+      const tplValidation = validateTemplatePreviewSubmission(
+        tpl.fields,
+        stringifiedValues
+      );
       if (!tplValidation.valid) {
         if (tplValidation.missingFields.length > 0) {
-          errors.push(`Missing required fields: ${tplValidation.missingFields.join(', ')}`);
+          errors.push(
+            `Missing required fields: ${tplValidation.missingFields.join(', ')}`
+          );
         }
         if (tplValidation.invalidEmailFields.length > 0) {
-          errors.push(`Invalid email fields: ${tplValidation.invalidEmailFields.join(', ')}`);
+          errors.push(
+            `Invalid email fields: ${tplValidation.invalidEmailFields.join(', ')}`
+          );
         }
       }
     }
   }
 
   if (errors.length > 0 || !campaign) {
-    appendTrackingTelemetry({
-      protocol: 'SUBMISSION',
-      endpoint: '/api/tracking/engine',
-      campaignId: input.campaignId || 'UNKNOWN',
-      clickId: input.clickId || '—',
-      txnId: '—',
-      event: 'Lead Submission Intake',
-      statusCode: 400,
-      outcome: 'validation_failed',
-      clientIpMasked: maskIpAddress(input.ipAddress || '0.0.0.0', true),
-      latencyMs: Math.max(1, Date.now() - startMs),
-      message: errors.join(' '),
-    });
+    await persistTrackingTelemetryToSupabase(
+      {
+        protocol: 'SUBMISSION',
+        endpoint: '/api/tracking/engine',
+        campaignId: input.campaignId || 'UNKNOWN',
+        clickId: input.clickId || '—',
+        txnId: '—',
+        event: 'Lead Submission Intake',
+        statusCode: 400,
+        outcome: 'validation_failed',
+        clientIpMasked: maskIpAddress(input.ipAddress || '0.0.0.0', true),
+        latencyMs: Math.max(1, Date.now() - startMs),
+        message: errors.join(' '),
+      },
+      contextStore
+    );
     return {
       ok: false,
       statusCode: 400,
@@ -877,13 +1536,16 @@ export function processTrackingSubmissionIntake(input: {
 
   let resolvedClickId = (input.clickId || '').trim();
   if (!resolvedClickId || resolvedClickId === '—') {
-    const clickResult = processTrackingClickIngestion({
-      campaignId: campaign.id,
-      upiId: normalizedUpi || undefined,
-      subId: input.subId || 'SUBM-INTAKE',
-      ip: input.ipAddress,
-      userAgent: input.userAgent,
-    });
+    const clickResult = await processTrackingClickIngestion(
+      {
+        campaignId: campaign.id,
+        upiId: normalizedUpi || undefined,
+        subId: input.subId || 'SUBM-INTAKE',
+        ip: input.ipAddress,
+        userAgent: input.userAgent,
+      },
+      store
+    );
     resolvedClickId = clickResult.click?.clickId || `cx_clk_${Date.now()}`;
   }
 
@@ -910,11 +1572,16 @@ export function processTrackingSubmissionIntake(input: {
 
   const leadEmail =
     (input.leadEmail || '').trim() ||
-    (typeof mergedUserData.work_email === 'string' ? mergedUserData.work_email : '') ||
-    (normalizedUpi ? `${normalizedUpi.split('@')[0]}@upi-verified.in` : 'applicant@crosx.in');
+    (typeof mergedUserData.work_email === 'string'
+      ? mergedUserData.work_email
+      : '') ||
+    (normalizedUpi
+      ? `${normalizedUpi.split('@')[0]}@upi-verified.in`
+      : 'applicant@crosx.in');
 
-  const tpl = store.templates.find((t) => t.id === (input.templateId || campaign.templateId));
-
+  const tpl = store.templates.find(
+    (t) => t.id === (input.templateId || campaign.templateId)
+  );
   const matchedClick = store.clicks.find((clk) => clk.clickId === resolvedClickId);
 
   const newSub: SubmissionRecord = {
@@ -942,50 +1609,47 @@ export function processTrackingSubmissionIntake(input: {
 
   store.submissions.unshift(newSub);
 
-  appendActivityLog(
+  await persistActivityLogToSupabase(
     'Tracking Engine',
     'Ingested Lead Submission',
     `${newSub.id} · ${campaign.id}`,
-    'campaign'
+    'campaign',
+    contextStore
   );
 
-  appendTrackingTelemetry({
-    protocol: 'SUBMISSION',
-    endpoint: '/api/tracking/engine',
-    campaignId: campaign.id,
-    clickId: resolvedClickId,
-    txnId: newSub.id,
-    event: 'Lead Submission Intake',
-    statusCode: 201,
-    outcome: 'accepted',
-    clientIpMasked: maskIpAddress(input.ipAddress, true),
-    latencyMs: Math.max(1, Date.now() - startMs),
-    message: `Lead submission ${newSub.id} recorded and linked to click ${resolvedClickId}.`,
-  });
+  await persistTrackingTelemetryToSupabase(
+    {
+      protocol: 'SUBMISSION',
+      endpoint: '/api/tracking/engine',
+      campaignId: campaign.id,
+      clickId: resolvedClickId,
+      txnId: newSub.id,
+      event: 'Lead Submission Intake',
+      statusCode: 201,
+      outcome: 'accepted',
+      clientIpMasked: maskIpAddress(input.ipAddress, true),
+      latencyMs: Math.max(1, Date.now() - startMs),
+      message: `Lead submission ${newSub.id} recorded and linked to click ${resolvedClickId}.`,
+    },
+    contextStore
+  );
 
-  persistBackendStoreToDisk();
-  syncRecordToSupabaseAsync('submissions', 'upsert', {
-    id: newSub.id,
-    campaign_id: newSub.campaignId,
-    offer_id: newSub.offerId,
-    campaign_name: newSub.campaignName,
-    click_id: newSub.clickId,
-    source: newSub.source,
-    sub_id: newSub.subId,
-    lead_email: newSub.leadEmail,
-    user_data: newSub.userData,
-    referral_id: newSub.referralId,
-    referral_status: newSub.referralStatus,
-    template_id: newSub.templateId,
-    template_name: newSub.templateName,
-    os: newSub.os,
-    country: newSub.country,
-    device: newSub.device,
-    ip_address: newSub.ipAddress,
-    status: newSub.status,
-    payload_summary: newSub.payloadSummary,
-    created_at: newSub.timestamp,
-  });
+  const supabase = getSupabaseServerClient();
+  if (supabase) {
+    try {
+      await supabase.from('submissions').upsert(mapSubmissionToRow(newSub));
+      await persistReportSnapshotToSupabase(
+        'submission',
+        campaign.id,
+        newSub.id,
+        newSub as unknown as Record<string, unknown>
+      );
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  await safeInvalidateRedisCaches();
 
   return {
     ok: true,
@@ -997,21 +1661,24 @@ export function processTrackingSubmissionIntake(input: {
   };
 }
 
-export function processReferralRegistration(input: {
-  campaignId: string;
-  referrerUpi: string;
-  referredUpi: string;
-  referredUser?: string;
-  referredEmail?: string;
-  referrerUser?: string;
-  referrerEmail?: string;
-}): {
+export async function processReferralRegistration(
+  input: {
+    campaignId: string;
+    referrerUpi: string;
+    referredUpi: string;
+    referredUser?: string;
+    referredEmail?: string;
+    referrerUser?: string;
+    referrerEmail?: string;
+  },
+  contextStore?: BackendOperationalStore
+): Promise<{
   ok: boolean;
   statusCode: number;
   referral: ReferralRecord | null;
   error?: string;
-} {
-  const store = getBackendStore();
+}> {
+  const store = contextStore || (await loadBackendStoreFromSupabase());
 
   const wafCheck = inspectPayloadForMaliciousPatterns(input);
   if (!wafCheck.safe) {
@@ -1124,13 +1791,38 @@ export function processReferralRegistration(input: {
   };
 
   store.referrals.unshift(newReferral);
-  appendActivityLog(
+  await persistActivityLogToSupabase(
     'Referral Engine',
     'Registered Referral Attribution',
     `${newReferral.id} · ${campaign.id}`,
-    'campaign'
+    'campaign',
+    contextStore
   );
-  persistBackendStoreToDisk();
+
+  const supabase = getSupabaseServerClient();
+  if (supabase) {
+    try {
+      await supabase
+        .from('referrals')
+        .upsert(
+          mapReferralToRow(
+            newReferral,
+            referrerCheck.normalizedUpi,
+            referredCheck.normalizedUpi
+          )
+        );
+      await persistReportSnapshotToSupabase(
+        'referral',
+        campaign.id,
+        newReferral.id,
+        newReferral as unknown as Record<string, unknown>
+      );
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  await safeInvalidateRedisCaches();
 
   return {
     ok: true,
@@ -1139,27 +1831,30 @@ export function processReferralRegistration(input: {
   };
 }
 
-export function processTrackingPostbackIngestion(input: {
-  protocol?: TrackingMethod;
-  method?: TrackingMethod;
-  mode?: 'simulation' | 'production';
-  clickId?: string;
-  offerId?: string;
-  campaignId?: string;
-  event?: string;
-  payout?: number;
-  status?: 'approved' | 'verified' | 'pending' | 'rejected';
-  txnId?: string;
-  txId?: string;
-  upiId?: string;
-  subId?: string;
-  offerCode?: string;
-  callbackUrl?: string;
-  ip: string;
-  enforceIpWhitelist?: boolean;
-  providedSignature?: string | null;
-  requireSignature?: boolean;
-}): {
+export async function processTrackingPostbackIngestion(
+  input: {
+    protocol?: TrackingMethod;
+    method?: TrackingMethod;
+    mode?: 'simulation' | 'production';
+    clickId?: string;
+    offerId?: string;
+    campaignId?: string;
+    event?: string;
+    payout?: number;
+    status?: 'approved' | 'verified' | 'pending' | 'rejected';
+    txnId?: string;
+    txId?: string;
+    upiId?: string;
+    subId?: string;
+    offerCode?: string;
+    callbackUrl?: string;
+    ip: string;
+    enforceIpWhitelist?: boolean;
+    providedSignature?: string | null;
+    requireSignature?: boolean;
+  },
+  contextStore?: BackendOperationalStore
+): Promise<{
   ok: boolean;
   statusCode: number;
   message: string;
@@ -1184,9 +1879,9 @@ export function processTrackingPostbackIngestion(input: {
     matchedCidr: string | null;
     reason: string;
   };
-} {
+}> {
   const startMs = Date.now();
-  const store = getBackendStore();
+  const store = contextStore || (await loadBackendStoreFromSupabase());
   const protocol: TrackingMethod = input.method || input.protocol || 'S2S';
   const mode = input.mode || 'production';
 
@@ -1255,7 +1950,6 @@ export function processTrackingPostbackIngestion(input: {
     }
   );
 
-  // Military-Grade Anti-Fake Conversion, Anti-Fake Event & SQLi/XSS WAF Verification
   const integrityCheck = validateConversionIntegrityAgainstFakeEvents({
     mode,
     protocol,
@@ -1278,23 +1972,27 @@ export function processTrackingPostbackIngestion(input: {
   if (!integrityCheck.valid) {
     const latencyMs = Math.max(1, Date.now() - startMs);
     const blockedReason =
-      integrityCheck.reason || 'Fake conversion or malicious event blocked by security shield.';
-    appendTrackingTelemetry({
-      protocol,
-      endpoint: '/api/tracking/engine',
-      campaignId: sanitizeUntrustedString(resolvedCampaignId, 32) || 'BLOCKED',
-      clickId: sanitizeUntrustedString(input.clickId, 64) || '—',
-      txnId: sanitizeUntrustedString(resolvedTxId, 64) || '—',
-      event: sanitizeUntrustedString(resolvedEvent, 64) || 'BLOCKED',
-      statusCode: integrityCheck.statusCode,
-      outcome:
-        integrityCheck.threatType === 'waf_blocked'
-          ? 'waf_blocked'
-          : 'fake_event_blocked',
-      clientIpMasked: maskIpAddress(input.ip, true),
-      latencyMs,
-      message: blockedReason,
-    });
+      integrityCheck.reason ||
+      'Fake conversion or malicious event blocked by security shield.';
+    await persistTrackingTelemetryToSupabase(
+      {
+        protocol,
+        endpoint: '/api/tracking/engine',
+        campaignId: sanitizeUntrustedString(resolvedCampaignId, 32) || 'BLOCKED',
+        clickId: sanitizeUntrustedString(input.clickId, 64) || '—',
+        txnId: sanitizeUntrustedString(resolvedTxId, 64) || '—',
+        event: sanitizeUntrustedString(resolvedEvent, 64) || 'BLOCKED',
+        statusCode: integrityCheck.statusCode,
+        outcome:
+          integrityCheck.threatType === 'waf_blocked'
+            ? 'waf_blocked'
+            : 'fake_event_blocked',
+        clientIpMasked: maskIpAddress(input.ip, true),
+        latencyMs,
+        message: blockedReason,
+      },
+      contextStore
+    );
 
     const rejectedEval: UnifiedPostbackEvaluationResult = {
       ...evaluation,
@@ -1334,19 +2032,22 @@ export function processTrackingPostbackIngestion(input: {
       validationErrors: [ipVerification.reason, ...evaluation.validationErrors],
     };
 
-    appendTrackingTelemetry({
-      protocol,
-      endpoint: '/api/tracking/engine',
-      campaignId: resolvedCampaignId,
-      clickId: input.clickId || '—',
-      txnId: resolvedTxId,
-      event: resolvedEvent,
-      statusCode: 403,
-      outcome: 'ip_rejected',
-      clientIpMasked: maskIpAddress(input.ip, true),
-      latencyMs,
-      message: ipVerification.reason,
-    });
+    await persistTrackingTelemetryToSupabase(
+      {
+        protocol,
+        endpoint: '/api/tracking/engine',
+        campaignId: resolvedCampaignId,
+        clickId: input.clickId || '—',
+        txnId: resolvedTxId,
+        event: resolvedEvent,
+        statusCode: 403,
+        outcome: 'ip_rejected',
+        clientIpMasked: maskIpAddress(input.ip, true),
+        latencyMs,
+        message: ipVerification.reason,
+      },
+      contextStore
+    );
 
     return {
       ok: false,
@@ -1383,19 +2084,22 @@ export function processTrackingPostbackIngestion(input: {
         ],
       };
 
-      appendTrackingTelemetry({
-        protocol,
-        endpoint: '/api/tracking/engine',
-        campaignId: resolvedCampaignId,
-        clickId: input.clickId || '—',
-        txnId: resolvedTxId,
-        event: resolvedEvent,
-        statusCode: 400,
-        outcome: 'ssrf_blocked',
-        clientIpMasked: maskIpAddress(input.ip, true),
-        latencyMs,
-        message: `Blocked unsafe callbackUrl: ${ssrfCheck.error}`,
-      });
+      await persistTrackingTelemetryToSupabase(
+        {
+          protocol,
+          endpoint: '/api/tracking/engine',
+          campaignId: resolvedCampaignId,
+          clickId: input.clickId || '—',
+          txnId: resolvedTxId,
+          event: resolvedEvent,
+          statusCode: 400,
+          outcome: 'ssrf_blocked',
+          clientIpMasked: maskIpAddress(input.ip, true),
+          latencyMs,
+          message: `Blocked unsafe callbackUrl: ${ssrfCheck.error}`,
+        },
+        contextStore
+      );
 
       return {
         ok: false,
@@ -1422,19 +2126,24 @@ export function processTrackingPostbackIngestion(input: {
     const msg =
       evaluation.validationErrors[0] ||
       `Postback rejected with HTTP ${evaluation.statusCode}.`;
-    appendTrackingTelemetry({
-      protocol,
-      endpoint: '/api/tracking/engine',
-      campaignId: resolvedCampaignId,
-      clickId: input.clickId || '—',
-      txnId: resolvedTxId,
-      event: resolvedEvent,
-      statusCode: evaluation.statusCode,
-      outcome: evaluation.duplicateBlocked ? 'duplicate_blocked' : 'validation_failed',
-      clientIpMasked: maskIpAddress(input.ip, true),
-      latencyMs,
-      message: msg,
-    });
+    await persistTrackingTelemetryToSupabase(
+      {
+        protocol,
+        endpoint: '/api/tracking/engine',
+        campaignId: resolvedCampaignId,
+        clickId: input.clickId || '—',
+        txnId: resolvedTxId,
+        event: resolvedEvent,
+        statusCode: evaluation.statusCode,
+        outcome: evaluation.duplicateBlocked
+          ? 'duplicate_blocked'
+          : 'validation_failed',
+        clientIpMasked: maskIpAddress(input.ip, true),
+        latencyMs,
+        message: msg,
+      },
+      contextStore
+    );
 
     return {
       ok: false,
@@ -1455,7 +2164,9 @@ export function processTrackingPostbackIngestion(input: {
   }
 
   let createdConversion: ConversionRecord | null = null;
+  let matchedSubmission: SubmissionRecord | null = null;
   let matchedSubmissionId: string | null = null;
+  let unlockedReferral: ReferralRecord | null = null;
   let unlockedReferralId: string | null = null;
 
   if (mode === 'production') {
@@ -1502,7 +2213,6 @@ export function processTrackingPostbackIngestion(input: {
         );
       }
 
-      // Match and confirm pending submission within 15-day confirmation window
       let targetUpiHash: string | null = null;
       if (input.upiId && input.upiId.trim()) {
         const upiCheck = validateAndNormalizeUpiId(input.upiId);
@@ -1523,12 +2233,12 @@ export function processTrackingPostbackIngestion(input: {
             input.upiId.trim().toLowerCase();
         if (sameCampaign && (clickMatches || upiMatches)) {
           sub.status = 'verified';
+          matchedSubmission = sub;
           matchedSubmissionId = sub.id;
           break;
         }
       }
 
-      // Automatically unlock referral qualification if referred user achieved payable event
       for (const ref of store.referrals) {
         const sameCampaign = ref.campaignId === convRecord.campaignId;
         const hashMatches = targetUpiHash && ref.referredUpiHash === targetUpiHash;
@@ -1538,6 +2248,7 @@ export function processTrackingPostbackIngestion(input: {
           if (ref.status === 'pending') {
             ref.status = 'approved';
           }
+          unlockedReferral = ref;
           unlockedReferralId = ref.id;
           break;
         }
@@ -1560,43 +2271,54 @@ export function processTrackingPostbackIngestion(input: {
       ? `Simulation [${protocol}] verified HTTP 200 OK (no payout issued).`
       : `Production [${protocol}] conversion ${evaluation.normalizedEvent.txId} verified and credited.`;
 
-  appendTrackingTelemetry({
-    protocol,
-    endpoint: '/api/tracking/engine',
-    campaignId: resolvedCampaignId,
-    clickId: evaluation.normalizedEvent.clickId,
-    txnId: evaluation.normalizedEvent.txId,
-    event: evaluation.normalizedEvent.event,
-    statusCode: 200,
-    outcome: 'accepted',
-    clientIpMasked: maskIpAddress(input.ip, true),
-    latencyMs,
-    message: successMsg,
-  });
+  await persistTrackingTelemetryToSupabase(
+    {
+      protocol,
+      endpoint: '/api/tracking/engine',
+      campaignId: resolvedCampaignId,
+      clickId: evaluation.normalizedEvent.clickId,
+      txnId: evaluation.normalizedEvent.txId,
+      event: evaluation.normalizedEvent.event,
+      statusCode: 200,
+      outcome: 'accepted',
+      clientIpMasked: maskIpAddress(input.ip, true),
+      latencyMs,
+      message: successMsg,
+    },
+    contextStore
+  );
 
-  if (mode === 'production') {
-    persistBackendStoreToDisk();
-    if (createdConversion) {
-      syncRecordToSupabaseAsync('conversions', 'upsert', {
-        id: createdConversion.id,
-        conversion_id: createdConversion.conversionId,
-        click_id: createdConversion.clickId,
-        campaign_id: createdConversion.campaignId,
-        offer_id: createdConversion.offerId,
-        campaign_name: createdConversion.campaignName,
-        source: createdConversion.source,
-        event_type: createdConversion.eventType,
-        payout: createdConversion.payout,
-        revenue: createdConversion.revenue,
-        source_currency: createdConversion.sourceCurrency,
-        exchange_rate_to_inr: createdConversion.exchangeRateToInr,
-        status: createdConversion.status,
-        postback_fired: createdConversion.postbackFired,
-        tracking_status: createdConversion.trackingStatus,
-        ip_address: createdConversion.ipAddress,
-        created_at: createdConversion.timestamp,
-      });
+  if (mode === 'production' && createdConversion) {
+    const supabase = getSupabaseServerClient();
+    if (supabase) {
+      try {
+        await supabase
+          .from('conversions')
+          .upsert(mapConversionToRow(createdConversion, matchedSubmissionId));
+        if (matchedCamp) {
+          await supabase.from('campaigns').upsert(mapCampaignToRow(matchedCamp));
+        }
+        if (matchedSubmission) {
+          await supabase
+            .from('submissions')
+            .upsert(mapSubmissionToRow(matchedSubmission));
+        }
+        if (unlockedReferral) {
+          await supabase
+            .from('referrals')
+            .upsert(mapReferralToRow(unlockedReferral));
+        }
+        await persistReportSnapshotToSupabase(
+          'conversion',
+          createdConversion.campaignId,
+          createdConversion.id,
+          createdConversion as unknown as Record<string, unknown>
+        );
+      } catch {
+        // Non-fatal
+      }
     }
+    await safeInvalidateRedisCaches();
   }
 
   return {
@@ -1617,14 +2339,17 @@ export function processTrackingPostbackIngestion(input: {
   };
 }
 
-export function evaluateServerSideTrackerStatus(input: {
-  mode: 'campaign' | 'referral';
-  campaignId?: string;
-  offerId?: string;
-  upiId: string;
-  referrerName?: string;
-}) {
-  const store = getBackendStore();
+export async function evaluateServerSideTrackerStatus(
+  input: {
+    mode: 'campaign' | 'referral';
+    campaignId?: string;
+    offerId?: string;
+    upiId: string;
+    referrerName?: string;
+  },
+  contextStore?: BackendOperationalStore
+) {
+  const store = contextStore || (await loadBackendStoreFromSupabase());
   const campaignIdOrOfferId =
     (input.campaignId || input.offerId || '').trim() ||
     store.campaigns[0]?.id ||
@@ -1661,22 +2386,27 @@ export function evaluateServerSideTrackerStatus(input: {
   );
 }
 
-export function recordServerTrackerOpenEvent(input: {
-  eventType: UniversalTrackerOpenEventType;
-  ipAddress: string;
-  userAgent: string;
-  visitorFingerprintOverride?: string;
-  campaignId?: string | null;
-  offerId?: string | null;
-  device: 'Desktop' | 'Mobile' | 'Tablet';
-  os: string;
-}) {
-  const store = getBackendStore();
+export async function recordServerTrackerOpenEvent(
+  input: {
+    eventType: UniversalTrackerOpenEventType;
+    ipAddress: string;
+    userAgent: string;
+    visitorFingerprintOverride?: string;
+    campaignId?: string | null;
+    offerId?: string | null;
+    device: 'Desktop' | 'Mobile' | 'Tablet';
+    os: string;
+  },
+  contextStore?: BackendOperationalStore
+) {
+  const store = contextStore || (await loadBackendStoreFromSupabase());
   const evaluated = evaluateUniversalTrackerOpenEvent({
     ...input,
     existingEvents: store.trackerOpenEvents,
   });
   store.trackerOpenEvents.unshift(evaluated.event);
+
+  let updatedCamp: CampaignRecord | null = null;
   if (evaluated.countedAsUniqueClick && evaluated.event.campaignId) {
     const camp = store.campaigns.find(
       (c) =>
@@ -1685,14 +2415,87 @@ export function recordServerTrackerOpenEvent(input: {
     );
     if (camp) {
       camp.clicks += 1;
+      updatedCamp = camp;
     }
   }
-  persistBackendStoreToDisk();
+
+  const supabase = getSupabaseServerClient();
+  if (supabase) {
+    try {
+      await supabase.from('tracker_open_events').upsert({
+        id: evaluated.event.id,
+        event_type: evaluated.event.eventType,
+        visitor_fingerprint: evaluated.event.visitorFingerprint,
+        campaign_id: evaluated.event.campaignId,
+        offer_id: evaluated.event.offerId,
+        device: evaluated.event.device,
+        os: evaluated.event.os,
+        is_bot_filtered: evaluated.event.isBotFiltered,
+        is_duplicate_within_window: evaluated.event.isDuplicateWithinWindow,
+        record_json: evaluated.event,
+        opened_at: evaluated.event.timestamp,
+      });
+      if (updatedCamp) {
+        await supabase.from('campaigns').upsert(mapCampaignToRow(updatedCamp));
+      }
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  await safeInvalidateRedisCaches();
   return evaluated;
 }
 
-export function getBackendStateSnapshot() {
-  const store = getBackendStore();
+export async function getBackendStateSnapshot(
+  contextStore?: BackendOperationalStore
+) {
+  if (!contextStore) {
+    try {
+      const cached = await getRedisCache<ReturnType<typeof buildSnapshotFromStore>>(
+        REDIS_CACHE_KEYS.BACKEND_SNAPSHOT
+      );
+      if (cached && Array.isArray(cached.campaigns)) {
+        return cached;
+      }
+    } catch {
+      // Proceed to fresh Supabase query if Redis cache is unpopulated
+    }
+  }
+
+  const store = contextStore || (await loadBackendStoreFromSupabase());
+  const snapshot = buildSnapshotFromStore(store);
+
+  if (!contextStore) {
+    try {
+      await Promise.all([
+        setRedisCache(REDIS_CACHE_KEYS.BACKEND_SNAPSHOT, snapshot, 45),
+        setRedisCache(
+          REDIS_CACHE_KEYS.DASHBOARD_STATS,
+          snapshot.metrics.dashboardKpis,
+          60
+        ),
+        setRedisCache(
+          REDIS_CACHE_KEYS.REPORTS_SUMMARY,
+          {
+            clicksCount: snapshot.clicks.length,
+            submissionsCount: snapshot.submissions.length,
+            conversionsCount: snapshot.conversions.length,
+            paymentMetrics: snapshot.metrics.paymentMetrics,
+            revenueMetrics: snapshot.metrics.revenueMetrics,
+          },
+          60
+        ),
+      ]);
+    } catch {
+      // Non-fatal cache write
+    }
+  }
+
+  return snapshot;
+}
+
+function buildSnapshotFromStore(store: BackendOperationalStore) {
   const dashboardKpis = calculateDashboardKPIs(
     store.campaigns,
     store.settings.exchangeRates,
@@ -1735,17 +2538,27 @@ export function getBackendStateSnapshot() {
   };
 }
 
-export function applyBackendStoreAction(
+export async function applyBackendStoreAction(
   action: string,
   payload: Record<string, unknown>,
-  actor = 'Administrator (Super Admin)'
-): {
+  actorOrStore: string | BackendOperationalStore = 'Administrator (Super Admin)',
+  contextStoreArg?: BackendOperationalStore
+): Promise<{
   ok: boolean;
   statusCode: number;
   message: string;
   data?: unknown;
-} {
-  const store = getBackendStore();
+}> {
+  const actor =
+    typeof actorOrStore === 'string'
+      ? actorOrStore
+      : 'Administrator (Super Admin)';
+  const contextStore =
+    typeof actorOrStore === 'object' && actorOrStore !== null
+      ? actorOrStore
+      : contextStoreArg;
+  const store = contextStore || (await loadBackendStoreFromSupabase());
+  const supabase = getSupabaseServerClient();
 
   switch (action) {
     case 'add_campaign': {
@@ -1754,7 +2567,17 @@ export function applyBackendStoreAction(
         return { ok: false, statusCode: 400, message: 'Invalid campaign payload.' };
       }
       store.campaigns.unshift(c);
-      appendActivityLog(actor, 'Created Campaign', `${c.id} (${c.name})`, 'campaign');
+      if (supabase) {
+        await supabase.from('campaigns').upsert(mapCampaignToRow(c));
+      }
+      await persistActivityLogToSupabase(
+        actor,
+        'Created Campaign',
+        `${c.id} (${c.name})`,
+        'campaign',
+        contextStore
+      );
+      await safeInvalidateRedisCaches();
       return { ok: true, statusCode: 201, message: 'Campaign created.', data: c };
     }
 
@@ -1766,7 +2589,17 @@ export function applyBackendStoreAction(
         return { ok: false, statusCode: 404, message: 'Campaign not found.' };
       }
       Object.assign(target, patch);
-      appendActivityLog(actor, 'Updated Campaign', `${target.id} (${target.name})`, 'campaign');
+      if (supabase) {
+        await supabase.from('campaigns').upsert(mapCampaignToRow(target));
+      }
+      await persistActivityLogToSupabase(
+        actor,
+        'Updated Campaign',
+        `${target.id} (${target.name})`,
+        'campaign',
+        contextStore
+      );
+      await safeInvalidateRedisCaches();
       return { ok: true, statusCode: 200, message: 'Campaign updated.', data: target };
     }
 
@@ -1775,19 +2608,41 @@ export function applyBackendStoreAction(
         ? (payload.ids as string[])
         : [String(payload.id || '')];
       const status = payload.status as CampaignRecord['status'];
+      const updatedRows: Record<string, unknown>[] = [];
       store.campaigns.forEach((c) => {
         if (ids.includes(c.id)) {
           c.status = status;
+          updatedRows.push(mapCampaignToRow(c));
         }
       });
-      appendActivityLog(actor, `Set Campaign Status to ${status}`, ids.join(', '), 'campaign');
+      if (supabase && updatedRows.length > 0) {
+        await supabase.from('campaigns').upsert(updatedRows);
+      }
+      await persistActivityLogToSupabase(
+        actor,
+        `Set Campaign Status to ${status}`,
+        ids.join(', '),
+        'campaign',
+        contextStore
+      );
+      await safeInvalidateRedisCaches();
       return { ok: true, statusCode: 200, message: 'Campaign status updated.' };
     }
 
     case 'delete_campaign': {
       const id = String(payload.id || '');
       store.campaigns = store.campaigns.filter((c) => c.id !== id);
-      appendActivityLog(actor, 'Deleted Campaign', id, 'campaign');
+      if (supabase) {
+        await supabase.from('campaigns').delete().eq('id', id);
+      }
+      await persistActivityLogToSupabase(
+        actor,
+        'Deleted Campaign',
+        id,
+        'campaign',
+        contextStore
+      );
+      await safeInvalidateRedisCaches();
       return { ok: true, statusCode: 200, message: 'Campaign deleted.' };
     }
 
@@ -1797,12 +2652,17 @@ export function applyBackendStoreAction(
         return { ok: false, statusCode: 400, message: 'Invalid referral payload.' };
       }
       store.referrals.unshift(ref);
-      appendActivityLog(
+      if (supabase) {
+        await supabase.from('referrals').upsert(mapReferralToRow(ref));
+      }
+      await persistActivityLogToSupabase(
         actor,
         'Recorded Referral Attribution',
         `${ref.id} (${ref.referrerName} -> ${ref.referredUserName})`,
-        'campaign'
+        'campaign',
+        contextStore
       );
+      await safeInvalidateRedisCaches();
       return { ok: true, statusCode: 201, message: 'Referral recorded.', data: ref };
     }
 
@@ -1811,22 +2671,44 @@ export function applyBackendStoreAction(
         ? (payload.ids as string[])
         : [String(payload.id || '')];
       const status = payload.status as ReferralStatus;
+      const rows: Record<string, unknown>[] = [];
       store.referrals.forEach((r) => {
         if (ids.includes(r.id)) {
           r.status = status;
           if (status === 'approved') {
             r.conversionCompleted = true;
           }
+          rows.push(mapReferralToRow(r));
         }
       });
-      appendActivityLog(actor, `Set Referral Status to ${status}`, ids.join(', '), 'campaign');
+      if (supabase && rows.length > 0) {
+        await supabase.from('referrals').upsert(rows);
+      }
+      await persistActivityLogToSupabase(
+        actor,
+        `Set Referral Status to ${status}`,
+        ids.join(', '),
+        'campaign',
+        contextStore
+      );
+      await safeInvalidateRedisCaches();
       return { ok: true, statusCode: 200, message: 'Referral updated.' };
     }
 
     case 'delete_referral': {
       const id = String(payload.id || '');
       store.referrals = store.referrals.filter((r) => r.id !== id);
-      appendActivityLog(actor, 'Deleted Referral', id, 'campaign');
+      if (supabase) {
+        await supabase.from('referrals').delete().eq('id', id);
+      }
+      await persistActivityLogToSupabase(
+        actor,
+        'Deleted Referral',
+        id,
+        'campaign',
+        contextStore
+      );
+      await safeInvalidateRedisCaches();
       return { ok: true, statusCode: 200, message: 'Referral deleted.' };
     }
 
@@ -1836,7 +2718,17 @@ export function applyBackendStoreAction(
         return { ok: false, statusCode: 400, message: 'Invalid tracker payload.' };
       }
       store.trackers.unshift(tracker);
-      appendActivityLog(actor, 'Deployed Attribution Tracker', `${tracker.id} (${tracker.name})`, 'postback');
+      if (supabase) {
+        await supabase.from('trackers').upsert(mapTrackerToRow(tracker));
+      }
+      await persistActivityLogToSupabase(
+        actor,
+        'Deployed Attribution Tracker',
+        `${tracker.id} (${tracker.name})`,
+        'postback',
+        contextStore
+      );
+      await safeInvalidateRedisCaches();
       return { ok: true, statusCode: 201, message: 'Tracker deployed.', data: tracker };
     }
 
@@ -1848,14 +2740,34 @@ export function applyBackendStoreAction(
         return { ok: false, statusCode: 404, message: 'Tracker not found.' };
       }
       trk.status = status;
-      appendActivityLog(actor, `Tracker Status -> ${status}`, id, 'postback');
+      if (supabase) {
+        await supabase.from('trackers').upsert(mapTrackerToRow(trk));
+      }
+      await persistActivityLogToSupabase(
+        actor,
+        `Tracker Status -> ${status}`,
+        id,
+        'postback',
+        contextStore
+      );
+      await safeInvalidateRedisCaches();
       return { ok: true, statusCode: 200, message: 'Tracker updated.', data: trk };
     }
 
     case 'delete_tracker': {
       const id = String(payload.id || '');
       store.trackers = store.trackers.filter((t) => t.id !== id);
-      appendActivityLog(actor, 'Removed Attribution Tracker', id, 'postback');
+      if (supabase) {
+        await supabase.from('trackers').delete().eq('id', id);
+      }
+      await persistActivityLogToSupabase(
+        actor,
+        'Removed Attribution Tracker',
+        id,
+        'postback',
+        contextStore
+      );
+      await safeInvalidateRedisCaches();
       return { ok: true, statusCode: 200, message: 'Tracker deleted.' };
     }
 
@@ -1864,12 +2776,24 @@ export function applyBackendStoreAction(
         ? (payload.ids as string[])
         : [String(payload.id || '')];
       const status = payload.status as SubmissionRecord['status'];
+      const rows: Record<string, unknown>[] = [];
       store.submissions.forEach((s) => {
         if (ids.includes(s.id)) {
           s.status = status;
+          rows.push(mapSubmissionToRow(s));
         }
       });
-      appendActivityLog(actor, `Set Submission Status to ${status}`, ids.join(', '), 'campaign');
+      if (supabase && rows.length > 0) {
+        await supabase.from('submissions').upsert(rows);
+      }
+      await persistActivityLogToSupabase(
+        actor,
+        `Set Submission Status to ${status}`,
+        ids.join(', '),
+        'campaign',
+        contextStore
+      );
+      await safeInvalidateRedisCaches();
       return { ok: true, statusCode: 200, message: 'Submission updated.' };
     }
 
@@ -1878,12 +2802,24 @@ export function applyBackendStoreAction(
         ? (payload.ids as string[])
         : [String(payload.id || '')];
       const status = payload.status as ConversionRecord['status'];
+      const rows: Record<string, unknown>[] = [];
       store.conversions.forEach((c) => {
         if (ids.includes(c.id)) {
           c.status = status;
+          rows.push(mapConversionToRow(c));
         }
       });
-      appendActivityLog(actor, `Conversion Status -> ${status}`, ids.join(', '), 'postback');
+      if (supabase && rows.length > 0) {
+        await supabase.from('conversions').upsert(rows);
+      }
+      await persistActivityLogToSupabase(
+        actor,
+        `Conversion Status -> ${status}`,
+        ids.join(', '),
+        'postback',
+        contextStore
+      );
+      await safeInvalidateRedisCaches();
       return { ok: true, statusCode: 200, message: 'Conversion updated.' };
     }
 
@@ -1901,7 +2837,25 @@ export function applyBackendStoreAction(
         }
       }
       store.postbackConfig = { ...store.postbackConfig, ...patch };
-      appendActivityLog(actor, 'Updated Postback Engine Config', 'Global S2S Config', 'postback');
+      if (supabase) {
+        await supabase.from('postback_configs').upsert({
+          id: 'global',
+          enabled: store.postbackConfig.enabled,
+          canonical_ingest_url: store.postbackConfig.canonicalIngestUrl,
+          callback_url: store.postbackConfig.url,
+          method_adapters: store.postbackConfig.methodAdapters,
+          record_json: store.postbackConfig,
+          updated_at: new Date().toISOString(),
+        });
+      }
+      await persistActivityLogToSupabase(
+        actor,
+        'Updated Postback Engine Config',
+        'Global S2S Config',
+        'postback',
+        contextStore
+      );
+      await safeInvalidateRedisCaches();
       return {
         ok: true,
         statusCode: 200,
@@ -1917,12 +2871,24 @@ export function applyBackendStoreAction(
         return { ok: false, statusCode: 400, message: 'Invalid IPv4 or CIDR notation.' };
       }
       store.ipWhitelist.unshift(ipRecord);
-      appendActivityLog(
+      if (supabase) {
+        await supabase.from('ip_whitelist').upsert({
+          id: ipRecord.id,
+          ip_or_cidr: ipRecord.ipAddress,
+          label: ipRecord.description,
+          environment: ipRecord.environment,
+          status: ipRecord.status,
+          record_json: ipRecord,
+        });
+      }
+      await persistActivityLogToSupabase(
         actor,
         'Whitelisted S2S IP/CIDR',
         `${ipRecord.ipAddress} (${ipRecord.description})`,
-        'security'
+        'security',
+        contextStore
       );
+      await safeInvalidateRedisCaches();
       return { ok: true, statusCode: 201, message: 'IP CIDR added to whitelist.', data: ipRecord };
     }
 
@@ -1933,14 +2899,41 @@ export function applyBackendStoreAction(
         return { ok: false, statusCode: 404, message: 'IP rule not found.' };
       }
       rule.status = rule.status === 'active' ? 'disabled' : 'active';
-      appendActivityLog(actor, 'Toggled IP Whitelist Status', id, 'security');
+      if (supabase) {
+        await supabase.from('ip_whitelist').upsert({
+          id: rule.id,
+          ip_or_cidr: rule.ipAddress,
+          label: rule.description,
+          environment: rule.environment,
+          status: rule.status,
+          record_json: rule,
+        });
+      }
+      await persistActivityLogToSupabase(
+        actor,
+        'Toggled IP Whitelist Status',
+        id,
+        'security',
+        contextStore
+      );
+      await safeInvalidateRedisCaches();
       return { ok: true, statusCode: 200, message: 'IP rule status toggled.', data: rule };
     }
 
     case 'delete_ip_whitelist': {
       const id = String(payload.id || '');
       store.ipWhitelist = store.ipWhitelist.filter((r) => r.id !== id);
-      appendActivityLog(actor, 'Removed IP Whitelist Rule', id, 'security');
+      if (supabase) {
+        await supabase.from('ip_whitelist').delete().eq('id', id);
+      }
+      await persistActivityLogToSupabase(
+        actor,
+        'Removed IP Whitelist Rule',
+        id,
+        'security',
+        contextStore
+      );
+      await safeInvalidateRedisCaches();
       return { ok: true, statusCode: 200, message: 'IP rule removed.' };
     }
 
@@ -1950,7 +2943,25 @@ export function applyBackendStoreAction(
         return { ok: false, statusCode: 400, message: 'Invalid template payload.' };
       }
       store.templates.unshift(tpl);
-      appendActivityLog(actor, 'Created Template', `${tpl.id} (${tpl.name})`, 'template');
+      if (supabase) {
+        await supabase.from('templates').upsert({
+          id: tpl.id,
+          name: tpl.name,
+          category: tpl.type || 'Lead Capture',
+          status: tpl.status || 'active',
+          fields: tpl.fields,
+          record_json: tpl,
+          updated_at: new Date().toISOString(),
+        });
+      }
+      await persistActivityLogToSupabase(
+        actor,
+        'Created Template',
+        `${tpl.id} (${tpl.name})`,
+        'template',
+        contextStore
+      );
+      await safeInvalidateRedisCaches();
       return { ok: true, statusCode: 201, message: 'Template created.', data: tpl };
     }
 
@@ -1962,14 +2973,42 @@ export function applyBackendStoreAction(
         return { ok: false, statusCode: 404, message: 'Template not found.' };
       }
       Object.assign(tpl, patch);
-      appendActivityLog(actor, 'Updated Template', `${tpl.id} (${tpl.name})`, 'template');
+      if (supabase) {
+        await supabase.from('templates').upsert({
+          id: tpl.id,
+          name: tpl.name,
+          category: tpl.type || 'Lead Capture',
+          status: tpl.status || 'active',
+          fields: tpl.fields,
+          record_json: tpl,
+          updated_at: new Date().toISOString(),
+        });
+      }
+      await persistActivityLogToSupabase(
+        actor,
+        'Updated Template',
+        `${tpl.id} (${tpl.name})`,
+        'template',
+        contextStore
+      );
+      await safeInvalidateRedisCaches();
       return { ok: true, statusCode: 200, message: 'Template updated.', data: tpl };
     }
 
     case 'delete_template': {
       const id = String(payload.id || '');
       store.templates = store.templates.filter((t) => t.id !== id);
-      appendActivityLog(actor, 'Deleted Template', id, 'template');
+      if (supabase) {
+        await supabase.from('templates').delete().eq('id', id);
+      }
+      await persistActivityLogToSupabase(
+        actor,
+        'Deleted Template',
+        id,
+        'template',
+        contextStore
+      );
+      await safeInvalidateRedisCaches();
       return { ok: true, statusCode: 200, message: 'Template deleted.' };
     }
 
@@ -1981,14 +3020,37 @@ export function applyBackendStoreAction(
         return { ok: false, statusCode: 400, message: 'Invalid API key payload.' };
       }
       store.apiKeys.unshift(keyRecord);
+      const keyHash = rawSecret
+        ? hashApiKeySecret(rawSecret)
+        : hashApiKeySecret(keyRecord.id);
       if (rawSecret) {
         store.apiKeySecrets.unshift({
           keyId: keyRecord.id,
-          keyHash: hashApiKeySecret(rawSecret),
+          keyHash,
           scopes: keyRecord.scopes,
         });
       }
-      appendActivityLog(actor, 'Generated API Key', `${keyRecord.id} (${keyRecord.name})`, 'api');
+      if (supabase) {
+        await supabase.from('api_keys').upsert({
+          id: keyRecord.id,
+          name: keyRecord.name,
+          prefix: keyRecord.prefix,
+          masked_key: keyRecord.maskedKey,
+          key_hash: keyHash,
+          environment: keyRecord.environment,
+          scopes: keyRecord.scopes,
+          status: keyRecord.status,
+          record_json: keyRecord,
+        });
+      }
+      await persistActivityLogToSupabase(
+        actor,
+        'Generated API Key',
+        `${keyRecord.id} (${keyRecord.name})`,
+        'api',
+        contextStore
+      );
+      await safeInvalidateRedisCaches();
       return { ok: true, statusCode: 201, message: 'API key provisioned.', data: keyRecord };
     }
 
@@ -1999,7 +3061,20 @@ export function applyBackendStoreAction(
         return { ok: false, statusCode: 404, message: 'API key not found.' };
       }
       key.status = 'revoked';
-      appendActivityLog(actor, 'Revoked API Key', id, 'api');
+      if (supabase) {
+        await supabase
+          .from('api_keys')
+          .update({ status: 'revoked', record_json: key })
+          .eq('id', id);
+      }
+      await persistActivityLogToSupabase(
+        actor,
+        'Revoked API Key',
+        id,
+        'api',
+        contextStore
+      );
+      await safeInvalidateRedisCaches();
       return { ok: true, statusCode: 200, message: 'API key revoked.', data: key };
     }
 
@@ -2010,12 +3085,23 @@ export function applyBackendStoreAction(
         return { ok: false, statusCode: 400, message: 'Invalid payment payload.' };
       }
       store.payments.unshift(payment);
-      appendActivityLog(
+      if (supabase) {
+        await supabase.from('payments').upsert(mapPaymentToRow(payment));
+        await persistReportSnapshotToSupabase(
+          'payment',
+          payment.campaignId || 'GLOBAL',
+          payment.id,
+          payment as unknown as Record<string, unknown>
+        );
+      }
+      await persistActivityLogToSupabase(
         actor,
         `Queued ${payment.recipientType} Payout`,
         `${payment.id} (${payment.recipientName} · ₹${payment.amountInr})`,
-        'earning'
+        'earning',
+        contextStore
       );
+      await safeInvalidateRedisCaches();
       return { ok: true, statusCode: 201, message: 'Payment queued.', data: payment };
     }
 
@@ -2024,10 +3110,33 @@ export function applyBackendStoreAction(
       const patch = (payload.patch || payload) as Partial<PaymentRecord>;
       const pay = store.payments.find((p) => p.id === id);
       if (!pay) {
+        if (supabase) {
+          await supabase
+            .from('payments')
+            .update({
+              status: patch.status,
+              execution_mode: patch.executionMode,
+              gateway_reference: patch.gatewayReference,
+              paid_at: patch.paidDate || null,
+            })
+            .eq('id', id);
+          await safeInvalidateRedisCaches();
+          return { ok: true, statusCode: 200, message: 'Payment updated.', data: patch };
+        }
         return { ok: false, statusCode: 404, message: 'Payment record not found.' };
       }
       Object.assign(pay, patch);
-      appendActivityLog(actor, `Payment Status -> ${pay.status}`, pay.id, 'earning');
+      if (supabase) {
+        await supabase.from('payments').upsert(mapPaymentToRow(pay));
+      }
+      await persistActivityLogToSupabase(
+        actor,
+        `Payment Status -> ${pay.status}`,
+        pay.id,
+        'earning',
+        contextStore
+      );
+      await safeInvalidateRedisCaches();
       return { ok: true, statusCode: 200, message: 'Payment updated.', data: pay };
     }
 
@@ -2037,12 +3146,17 @@ export function applyBackendStoreAction(
         return { ok: false, statusCode: 400, message: 'Invalid billing record.' };
       }
       store.billings.unshift(billing);
-      appendActivityLog(
+      if (supabase) {
+        await supabase.from('advertiser_billings').upsert(mapBillingToRow(billing));
+      }
+      await persistActivityLogToSupabase(
         actor,
         'Recorded Advertiser Billing',
         `${billing.id} (${billing.invoiceNumber})`,
-        'earning'
+        'earning',
+        contextStore
       );
+      await safeInvalidateRedisCaches();
       return { ok: true, statusCode: 201, message: 'Billing invoice recorded.', data: billing };
     }
 
@@ -2060,15 +3174,40 @@ export function applyBackendStoreAction(
       if (gatewayReference) {
         bill.gatewayReference = gatewayReference;
       }
-      appendActivityLog(actor, `Billing Status -> ${status}`, id, 'earning');
+      if (supabase) {
+        await supabase.from('advertiser_billings').upsert(mapBillingToRow(bill));
+      }
+      await persistActivityLogToSupabase(
+        actor,
+        `Billing Status -> ${status}`,
+        id,
+        'earning',
+        contextStore
+      );
+      await safeInvalidateRedisCaches();
       return { ok: true, statusCode: 200, message: 'Billing updated.', data: bill };
     }
 
     case 'update_settings': {
       const patch = (payload.patch || payload) as Partial<BackendSystemSettings>;
       store.settings = { ...store.settings, ...patch };
-      appendActivityLog(actor, 'Updated System Settings', 'Core System Config', 'security');
-      persistBackendStoreToDisk();
+      if (supabase) {
+        await supabase.from('system_settings').upsert({
+          id: 'global',
+          default_currency: store.settings.defaultCurrency,
+          exchange_rates: store.settings.exchangeRates,
+          record_json: store.settings,
+          updated_at: new Date().toISOString(),
+        });
+      }
+      await persistActivityLogToSupabase(
+        actor,
+        'Updated System Settings',
+        'Core System Config',
+        'security',
+        contextStore
+      );
+      await safeInvalidateRedisCaches();
       return { ok: true, statusCode: 200, message: 'System settings saved.', data: store.settings };
     }
 
@@ -2078,7 +3217,22 @@ export function applyBackendStoreAction(
         const exists = store.trackerOpenEvents.some((item) => item.id === ev.id);
         if (!exists) {
           store.trackerOpenEvents.unshift(ev);
-          persistBackendStoreToDisk();
+          if (supabase) {
+            await supabase.from('tracker_open_events').upsert({
+              id: ev.id,
+              event_type: ev.eventType,
+              visitor_fingerprint: ev.visitorFingerprint,
+              campaign_id: ev.campaignId,
+              offer_id: ev.offerId,
+              device: ev.device,
+              os: ev.os,
+              is_bot_filtered: ev.isBotFiltered,
+              is_duplicate_within_window: ev.isDuplicateWithinWindow,
+              record_json: ev,
+              opened_at: ev.timestamp,
+            });
+          }
+          await safeInvalidateRedisCaches();
         }
         return { ok: true, statusCode: 201, message: 'Tracker open event synced.', data: ev };
       }
@@ -2086,8 +3240,11 @@ export function applyBackendStoreAction(
     }
 
     case 'reset_store': {
-      globalThis.__CROSX_BACKEND_STORE__ = createInitialBackendStore();
-      persistBackendStoreToDisk();
+      if (contextStore) {
+        const fresh = createEmptyBackendStore();
+        Object.assign(contextStore, fresh);
+      }
+      await safeInvalidateRedisCaches();
       return {
         ok: true,
         statusCode: 200,
@@ -2104,14 +3261,14 @@ export function applyBackendStoreAction(
   }
 }
 
-export function getCampaignUnitPayoutSummary(campaign: CampaignRecord) {
-  const store = getBackendStore();
+export function getCampaignUnitPayoutSummary(
+  campaign: CampaignRecord,
+  rates: ExchangeRateTable = DEFAULT_EXCHANGE_RATES_TO_INR
+) {
   return {
-    unitPayoutInr: getCampaignUnitPayoutInINR(campaign, store.settings.exchangeRates),
-    advertiserPayoutInr: getCampaignAdvertiserPayoutInINR(campaign, store.settings.exchangeRates),
-    referralPayoutInr: getCampaignEffectiveReferralPayoutInINR(
-      campaign,
-      store.settings.exchangeRates
-    ).amountInr,
+    unitPayoutInr: getCampaignUnitPayoutInINR(campaign, rates),
+    advertiserPayoutInr: getCampaignAdvertiserPayoutInINR(campaign, rates),
+    referralPayoutInr: getCampaignEffectiveReferralPayoutInINR(campaign, rates)
+      .amountInr,
   };
 }

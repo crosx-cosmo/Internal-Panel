@@ -3415,10 +3415,11 @@ export interface UniversalShareableTrackerLinks {
 export function buildUniversalShareableTrackerLinks(
   runtimeOrigin?: string
 ): UniversalShareableTrackerLinks {
-  const configuredDomain =
-    typeof process !== 'undefined' && process.env?.NEXT_PUBLIC_CROSX_DOMAIN
-      ? process.env.NEXT_PUBLIC_CROSX_DOMAIN.trim()
-      : 'https://admin.as.crosx.in';
+  const configuredDomain = (
+    process.env.NEXT_PUBLIC_APP_URL ||
+    process.env.NEXT_PUBLIC_CROSX_DOMAIN ||
+    'https://admin.as.crosx.in'
+  ).trim();
 
   const rawOrigin =
     (runtimeOrigin && runtimeOrigin.trim()) ||

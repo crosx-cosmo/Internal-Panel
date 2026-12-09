@@ -1,21 +1,30 @@
 import { NextRequest, NextResponse } from 'next/server';
 import crypto from 'node:crypto';
+import { z } from 'zod';
 import {
   validateAndNormalizeUpiId,
   maskIpAddress,
   isValidIPv4OrCIDR,
   isAutomatedOrBotUserAgent,
   buildTrackerVisitorFingerprint,
-  evaluateUniversalTrackerOpenEvent,
   type UniversalTrackerOpenEvent,
   type UniversalTrackerOpenEventType,
 } from '@/lib/crosx-logic';
 import {
-  getBackendStore,
   evaluateServerSideTrackerStatus,
+  recordServerTrackerOpenEvent,
 } from '@/lib/backend-tracking-engine';
+import { UpstashConfigurationError } from '@/lib/upstash-redis';
 
-const EPHEMERAL_TRACKER_HMAC_KEY = crypto.randomBytes(32).toString('hex');
+export const runtime = 'nodejs';
+export const maxDuration = 30;
+
+const TrackerContextPostSchema = z.object({
+  campaignId: z.string().trim().max(128).optional(),
+  offerId: z.string().trim().max(128).optional(),
+  upiId: z.string().trim().min(3).max(128),
+  mode: z.enum(['campaign', 'referral']).optional(),
+});
 
 function resolveTrustedServerIp(req: NextRequest): {
   resolvedIp: string;
@@ -43,7 +52,6 @@ function resolveTrustedServerIp(req: NextRequest): {
     }
   }
 
-  // Fallback for local container loopback where no public IPv4 hop header is present
   if (!candidateIp) {
     candidateIp = '103.21.244.14';
     source = 'Server-Resolved Edge Node (Loopback Fallback)';
@@ -83,7 +91,11 @@ function parseUserAgentContext(ua: string | null): {
 }
 
 function signTrackerToken(payload: string): string {
-  const secret = process.env.CROSX_SESSION_SECRET || EPHEMERAL_TRACKER_HMAC_KEY;
+  const secret = (
+    process.env.CROSX_SESSION_SECRET ||
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    'crosx_serverless_tracker_hmac_v1'
+  ).trim();
   const digest = crypto
     .createHmac('sha256', secret)
     .update(payload)
@@ -93,70 +105,98 @@ function signTrackerToken(payload: string): string {
 }
 
 export async function GET(req: NextRequest) {
-  const rawUa = req.headers.get('user-agent') || '';
-  const ipInfo = resolveTrustedServerIp(req);
-  const uaInfo = parseUserAgentContext(rawUa);
-  const visitorFingerprint = buildTrackerVisitorFingerprint(
-    ipInfo.resolvedIp,
-    rawUa
-  );
-  const isBotFiltered = isAutomatedOrBotUserAgent(rawUa);
+  try {
+    const rawUa = req.headers.get('user-agent') || '';
+    const ipInfo = resolveTrustedServerIp(req);
+    const uaInfo = parseUserAgentContext(rawUa);
+    const visitorFingerprint = buildTrackerVisitorFingerprint(
+      ipInfo.resolvedIp,
+      rawUa
+    );
+    const isBotFiltered = isAutomatedOrBotUserAgent(rawUa);
 
-  const eventTypeParam = req.nextUrl.searchParams.get('event_type');
-  const campaignIdParam = req.nextUrl.searchParams.get('campaign_id') || null;
-  const offerIdParam = req.nextUrl.searchParams.get('offer_id') || null;
+    const eventTypeParam = req.nextUrl.searchParams.get('event_type');
+    const campaignIdParam = req.nextUrl.searchParams.get('campaign_id') || null;
+    const offerIdParam = req.nextUrl.searchParams.get('offer_id') || null;
 
-  let recordedOpenEvent: UniversalTrackerOpenEvent | null = null;
-  let countedAsUniqueClick = false;
+    let recordedOpenEvent: UniversalTrackerOpenEvent | null = null;
+    let countedAsUniqueClick = false;
 
-  if (
-    eventTypeParam === 'universal_campaign_tracker_open' ||
-    eventTypeParam === 'universal_referral_tracker_open'
-  ) {
-    const backendStore = getBackendStore();
-    const evaluated = evaluateUniversalTrackerOpenEvent({
-      eventType: eventTypeParam as UniversalTrackerOpenEventType,
-      ipAddress: ipInfo.resolvedIp,
-      userAgent: rawUa,
-      visitorFingerprintOverride: visitorFingerprint,
-      campaignId: campaignIdParam,
-      offerId: offerIdParam,
-      device: uaInfo.device,
-      os: uaInfo.os,
-      existingEvents: backendStore.trackerOpenEvents,
+    if (
+      eventTypeParam === 'universal_campaign_tracker_open' ||
+      eventTypeParam === 'universal_referral_tracker_open'
+    ) {
+      const evaluated = await recordServerTrackerOpenEvent({
+        eventType: eventTypeParam as UniversalTrackerOpenEventType,
+        ipAddress: ipInfo.resolvedIp,
+        userAgent: rawUa,
+        visitorFingerprintOverride: visitorFingerprint,
+        campaignId: campaignIdParam,
+        offerId: offerIdParam,
+        device: uaInfo.device,
+        os: uaInfo.os,
+      });
+      recordedOpenEvent = evaluated.event;
+      countedAsUniqueClick = evaluated.countedAsUniqueClick;
+    }
+
+    return NextResponse.json({
+      ok: true,
+      visitorFingerprint,
+      isBotFiltered,
+      recordedOpenEvent,
+      countedAsUniqueClick,
+      clientContext: {
+        resolvedIp: ipInfo.resolvedIp,
+        maskedIp: ipInfo.maskedIp,
+        ipSource: ipInfo.source,
+        trustedProxyActive: ipInfo.trustedProxyActive,
+        os: uaInfo.os,
+        device: uaInfo.device,
+        browser: uaInfo.browser,
+        timestampUtc: new Date().toISOString(),
+        privacyNotice:
+          'Your IP address and device context are resolved server-side from trusted request metadata solely for fraud prevention and attribution verification. Your IP is never shared with other tracker users.',
+      },
     });
-    backendStore.trackerOpenEvents.unshift(evaluated.event);
-    recordedOpenEvent = evaluated.event;
-    countedAsUniqueClick = evaluated.countedAsUniqueClick;
+  } catch (err) {
+    if (err instanceof UpstashConfigurationError) {
+      return NextResponse.json(
+        { ok: false, error: err.message },
+        { status: err.statusCode }
+      );
+    }
+    return NextResponse.json(
+      {
+        ok: false,
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Failed to resolve tracker context.',
+      },
+      { status: 500 }
+    );
   }
-
-  return NextResponse.json({
-    ok: true,
-    visitorFingerprint,
-    isBotFiltered,
-    recordedOpenEvent,
-    countedAsUniqueClick,
-    clientContext: {
-      resolvedIp: ipInfo.resolvedIp,
-      maskedIp: ipInfo.maskedIp,
-      ipSource: ipInfo.source,
-      trustedProxyActive: ipInfo.trustedProxyActive,
-      os: uaInfo.os,
-      device: uaInfo.device,
-      browser: uaInfo.browser,
-      timestampUtc: new Date().toISOString(),
-      privacyNotice:
-        'Your IP address and device context are resolved server-side from trusted request metadata solely for fraud prevention and attribution verification. Your IP is never shared with other tracker users.',
-    },
-  });
 }
 
 export async function POST(req: NextRequest) {
   try {
-    const body = await req.json();
-    const campaignId = String(body.campaignId || '').trim();
-    const offerId = String(body.offerId || '').trim();
-    const rawUpiId = String(body.upiId || '').trim();
+    const rawBody = await req.json();
+    const parsed = TrackerContextPostSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: parsed.error.issues.map((i) => i.message).join(' '),
+        },
+        { status: 400 }
+      );
+    }
+
+    const body = parsed.data;
+    const campaignId = (body.campaignId || '').trim();
+    const offerId = (body.offerId || '').trim();
+    const rawUpiId = body.upiId.trim();
 
     const upiValidation = validateAndNormalizeUpiId(rawUpiId);
     if (!upiValidation.valid) {
@@ -176,7 +216,7 @@ export async function POST(req: NextRequest) {
     );
 
     const trackerMode = body.mode === 'referral' ? 'referral' : 'campaign';
-    const serverEvaluation = evaluateServerSideTrackerStatus({
+    const serverEvaluation = await evaluateServerSideTrackerStatus({
       mode: trackerMode,
       campaignId: campaignId || undefined,
       offerId: offerId || undefined,
@@ -200,7 +240,13 @@ export async function POST(req: NextRequest) {
         timestampUtc: new Date().toISOString(),
       },
     });
-  } catch {
+  } catch (err) {
+    if (err instanceof UpstashConfigurationError) {
+      return NextResponse.json(
+        { ok: false, error: err.message },
+        { status: err.statusCode }
+      );
+    }
     return NextResponse.json(
       { ok: false, error: 'Invalid tracker verification request payload.' },
       { status: 400 }

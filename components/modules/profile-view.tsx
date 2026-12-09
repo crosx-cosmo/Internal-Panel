@@ -546,6 +546,7 @@ export function ProfileView() {
                 title="Click to upload Profile DP"
               >
                 {profile.avatarUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
                   <img
                     data-testid="profile-dp-image"
                     src={profile.avatarUrl}

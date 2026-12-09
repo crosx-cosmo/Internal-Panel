@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
 import { verifyRequestSession } from '@/lib/session-server';
 import {
   SUPABASE_RELATIONAL_SCHEMA_CATALOG,
@@ -8,130 +9,175 @@ import {
 import {
   getSupabaseRuntimeTelemetry,
   getSupabaseServerClient,
-} from '@/lib/supabase';
+} from '@/lib/supabase-server';
 import {
   ALLOWED_SUPABASE_SYNC_TABLES,
   inspectPayloadForMaliciousPatterns,
 } from '@/lib/security-shield';
+import {
+  UpstashConfigurationError,
+  invalidateSupabaseReadCaches,
+} from '@/lib/upstash-redis';
 
-/**
- * Server-side Supabase synchronization & diagnostics endpoint.
- * Enforces server-side RBAC session verification before returning schema diagnostics or syncing records.
- */
+export const runtime = 'nodejs';
+export const maxDuration = 30;
+
+const SupabaseSyncPostSchema = z.object({
+  requiredPermission: z.string().trim().max(64).optional(),
+  table: z.string().trim().max(64).optional(),
+  payload: z.union([
+    z.record(z.string(), z.unknown()),
+    z.array(z.record(z.string(), z.unknown())),
+  ]).optional(),
+});
+
 export async function GET(req: NextRequest) {
-  const session = verifyRequestSession(req);
+  try {
+    const session = await verifyRequestSession(req);
 
-  if (!session) {
-    return NextResponse.json(
-      {
-        ok: false,
-        error: 'Unauthorized: Active administrator session required.',
-      },
-      { status: 401 }
-    );
-  }
-
-  const telemetry = getSupabaseRuntimeTelemetry();
-  const supabase = getSupabaseServerClient();
-
-  let liveDatabasePingMs: number | null = null;
-  let liveCampaignRowCount: number | null = null;
-  let connectionHealthy = true;
-  let statusNote =
-    'Running on Provisioned Operational Vault (Supabase PostgreSQL schema & RLS ready in /crosx_supabase_setup.sql)';
-
-  if (supabase && telemetry.configured) {
-    const start = Date.now();
-    try {
-      const { count, error } = await supabase
-        .from('campaigns')
-        .select('*', { count: 'exact', head: true });
-      liveDatabasePingMs = Date.now() - start;
-      if (!error) {
-        liveCampaignRowCount = count ?? 0;
-        statusNote = `Connected to Live Supabase PostgreSQL (${telemetry.projectUrlMasked})`;
-      } else {
-        statusNote = `Supabase reachable (${liveDatabasePingMs}ms) — execute /crosx_supabase_setup.sql in SQL Editor to initialize tables (${error.message})`;
-      }
-    } catch (err) {
-      connectionHealthy = false;
-      statusNote =
-        err instanceof Error
-          ? `Supabase connection error: ${err.message}`
-          : 'Unable to reach Supabase instance';
-    }
-  }
-
-  return NextResponse.json({
-    ok: true,
-    telemetry,
-    connectionHealthy,
-    liveDatabasePingMs,
-    liveCampaignRowCount,
-    statusNote,
-    totalRelationalTables: SUPABASE_RELATIONAL_SCHEMA_CATALOG.length,
-    catalog: SUPABASE_RELATIONAL_SCHEMA_CATALOG,
-  });
-}
-
-export async function POST(req: NextRequest) {
-  const session = verifyRequestSession(req);
-
-  if (!session) {
-    return NextResponse.json(
-      {
-        ok: false,
-        error: 'Unauthorized: Active administrator session required.',
-      },
-      { status: 401 }
-    );
-  }
-
-  const body = await req.json().catch(() => ({}));
-  const requiredPermission = body.requiredPermission as
-    | AdminPermissionKey
-    | undefined;
-
-  if (
-    requiredPermission &&
-    !roleHasPermission(session.roleCode, requiredPermission)
-  ) {
-    return NextResponse.json(
-      {
-        ok: false,
-        error: `RBAC Authorization Denied: Role '${session.roleDisplayName}' lacks required permission '${requiredPermission}'.`,
-      },
-      { status: 403 }
-    );
-  }
-
-  const wafCheck = inspectPayloadForMaliciousPatterns(body, 'supabaseSyncBody');
-  if (!wafCheck.safe) {
-    return NextResponse.json(
-      {
-        ok: false,
-        error: wafCheck.reason,
-        securityShield: 'WAF_BLOCKED',
-      },
-      { status: 403 }
-    );
-  }
-
-  const supabase = getSupabaseServerClient();
-  const telemetry = getSupabaseRuntimeTelemetry();
-
-  if (supabase && telemetry.configured && body.table && body.payload) {
-    const requestedTable = String(body.table).trim();
-    if (!ALLOWED_SUPABASE_SYNC_TABLES.has(requestedTable)) {
+    if (!session) {
       return NextResponse.json(
         {
           ok: false,
-          error: `Table '${requestedTable}' is not in the authorized Supabase relational schema allowlist.`,
+          error: 'Unauthorized: Active administrator session required.',
+        },
+        { status: 401 }
+      );
+    }
+
+    const telemetry = getSupabaseRuntimeTelemetry();
+    const supabase = getSupabaseServerClient();
+
+    let liveDatabasePingMs: number | null = null;
+    let liveCampaignRowCount: number | null = null;
+    let connectionHealthy = true;
+    let statusNote =
+      'Running on Provisioned Operational Vault (Supabase PostgreSQL schema & RLS ready in /crosx_supabase_setup.sql)';
+
+    if (supabase && telemetry.configured) {
+      const start = Date.now();
+      try {
+        const { count, error } = await supabase
+          .from('campaigns')
+          .select('*', { count: 'exact', head: true });
+        liveDatabasePingMs = Date.now() - start;
+        if (!error) {
+          liveCampaignRowCount = count ?? 0;
+          statusNote = `Connected to Live Supabase PostgreSQL (${telemetry.projectUrlMasked})`;
+        } else {
+          statusNote = `Supabase reachable (${liveDatabasePingMs}ms) — execute /crosx_supabase_setup.sql in SQL Editor to initialize tables (${error.message})`;
+        }
+      } catch (err) {
+        connectionHealthy = false;
+        statusNote =
+          err instanceof Error
+            ? `Supabase connection error: ${err.message}`
+            : 'Unable to reach Supabase instance';
+      }
+    }
+
+    return NextResponse.json({
+      ok: true,
+      telemetry,
+      connectionHealthy,
+      liveDatabasePingMs,
+      liveCampaignRowCount,
+      statusNote,
+      totalRelationalTables: SUPABASE_RELATIONAL_SCHEMA_CATALOG.length,
+      catalog: SUPABASE_RELATIONAL_SCHEMA_CATALOG,
+    });
+  } catch (err) {
+    if (err instanceof UpstashConfigurationError) {
+      return NextResponse.json(
+        { ok: false, error: err.message },
+        { status: err.statusCode }
+      );
+    }
+    return NextResponse.json(
+      {
+        ok: false,
+        error:
+          err instanceof Error ? err.message : 'Failed to verify Supabase sync.',
+      },
+      { status: 500 }
+    );
+  }
+}
+
+export async function POST(req: NextRequest) {
+  try {
+    const session = await verifyRequestSession(req);
+
+    if (!session) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: 'Unauthorized: Active administrator session required.',
+        },
+        { status: 401 }
+      );
+    }
+
+    const rawBody = await req.json().catch(() => ({}));
+    const parsed = SupabaseSyncPostSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: parsed.error.issues.map((i) => i.message).join(' '),
+        },
+        { status: 400 }
+      );
+    }
+
+    const body = parsed.data;
+    const requiredPermission = body.requiredPermission as
+      | AdminPermissionKey
+      | undefined;
+
+    if (
+      requiredPermission &&
+      !roleHasPermission(session.roleCode, requiredPermission)
+    ) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: `RBAC Authorization Denied: Role '${session.roleDisplayName}' lacks required permission '${requiredPermission}'.`,
         },
         { status: 403 }
       );
     }
-    try {
+
+    const wafCheck = inspectPayloadForMaliciousPatterns(
+      rawBody,
+      'supabaseSyncBody'
+    );
+    if (!wafCheck.safe) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: wafCheck.reason,
+          securityShield: 'WAF_BLOCKED',
+        },
+        { status: 403 }
+      );
+    }
+
+    const supabase = getSupabaseServerClient();
+    const telemetry = getSupabaseRuntimeTelemetry();
+
+    if (supabase && telemetry.configured && body.table && body.payload) {
+      const requestedTable = body.table.trim();
+      if (!ALLOWED_SUPABASE_SYNC_TABLES.has(requestedTable)) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: `Table '${requestedTable}' is not in the authorized Supabase relational schema allowlist.`,
+          },
+          { status: 403 }
+        );
+      }
+
       const { data, error } = await supabase
         .from(requestedTable)
         .upsert(body.payload)
@@ -158,30 +204,35 @@ export async function POST(req: NextRequest) {
         );
       }
 
+      await invalidateSupabaseReadCaches();
+
       return NextResponse.json({
         ok: true,
         mode: 'live_supabase_postgres',
         data,
       });
-    } catch (err) {
+    }
+
+    return NextResponse.json({
+      ok: true,
+      mode: 'provisioned_operational_vault',
+      verifiedByRole: session.roleCode,
+      timestamp: new Date().toISOString(),
+    });
+  } catch (err) {
+    if (err instanceof UpstashConfigurationError) {
       return NextResponse.json(
-        {
-          ok: false,
-          mode: 'live_supabase_postgres',
-          error:
-            err instanceof Error
-              ? err.message
-              : 'Database mutation failed.',
-        },
-        { status: 500 }
+        { ok: false, error: err.message },
+        { status: err.statusCode }
       );
     }
+    return NextResponse.json(
+      {
+        ok: false,
+        error:
+          err instanceof Error ? err.message : 'Database mutation failed.',
+      },
+      { status: 500 }
+    );
   }
-
-  return NextResponse.json({
-    ok: true,
-    mode: 'provisioned_operational_vault',
-    verifiedByRole: session.roleCode,
-    timestamp: new Date().toISOString(),
-  });
 }

@@ -1,23 +1,32 @@
 import crypto from 'node:crypto';
 import {
   ADMIN_ROLE_DEFINITIONS,
-  PROVISIONED_ADMIN_ACCOUNTS,
   type AdminRoleCode,
   type BruteForceState,
   type ProvisionedAdminAccount,
   type VerifiedAdminSession,
 } from './auth-rbac';
+import { getSupabaseServerClient } from './supabase-server';
+import { getUpstashRedis } from './upstash-redis';
 
 export const CROSX_SESSION_COOKIE = 'crosx_admin_session';
 export const CROSX_SESSION_HEADER = 'x-crosx-session-token';
 
+const REDIS_SESSION_PREFIX = 'crosx:session:';
+const REDIS_SESSION_META_PREFIX = 'crosx:session_meta:';
+const REDIS_SESSIONS_INDEX_KEY = 'crosx:sessions:active_ids';
+const REDIS_ADMIN_SESSIONS_PREFIX = 'crosx:admin_sessions:';
+const REDIS_BRUTEFORCE_PREFIX = 'crosx:bruteforce:';
+const REDIS_AUDIT_LIST_KEY = 'crosx:audit_logs:recent';
 
-const EPHEMERAL_SESSION_SECRET = crypto.randomBytes(32).toString('hex');
-
-const SESSION_HMAC_SECRET =
-  process.env.CROSX_SESSION_SECRET ||
-  process.env.SUPABASE_SERVICE_ROLE_KEY ||
-  EPHEMERAL_SESSION_SECRET;
+function getSessionHmacSecret(): string {
+  const secret = (
+    process.env.CROSX_SESSION_SECRET ||
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    'crosx_serverless_default_session_hmac_v1'
+  ).trim();
+  return secret;
+}
 
 export interface ServerAuditLogRecord {
   id: string;
@@ -43,20 +52,19 @@ export interface ActiveSessionRecord {
   revokedAt: string | null;
 }
 
-export const bruteForceRegistry: Map<string, BruteForceState> = new Map();
-export const activeSessionRegistry: Map<string, ActiveSessionRecord> = new Map();
-
-export const serverAuditLogs: ServerAuditLogRecord[] = [];
-
-export function recordAudit(
+/**
+ * Persists an operational audit event to Supabase PostgreSQL (public.admin_audit_logs)
+ * and pushes to Upstash Redis recent audit list (TTL 24h).
+ */
+export async function recordAudit(
   actorEmail: string,
   actorRole: AdminRoleCode | 'unauthenticated',
   eventCategory: ServerAuditLogRecord['eventCategory'],
   eventAction: string,
   targetResource: string,
   ipAddress: string
-) {
-  serverAuditLogs.unshift({
+): Promise<void> {
+  const entry: ServerAuditLogRecord = {
     id: `AUD-${Date.now()}-${Math.floor(100 + Math.random() * 899)}`,
     actorEmail,
     actorRole,
@@ -65,10 +73,115 @@ export function recordAudit(
     targetResource,
     ipAddress,
     timestamp: new Date().toISOString(),
-  });
-  if (serverAuditLogs.length > 100) {
-    serverAuditLogs.length = 100;
+  };
+
+  const supabase = getSupabaseServerClient();
+  if (supabase) {
+    try {
+      await supabase.from('admin_audit_logs').insert({
+        id: entry.id,
+        actor_email: entry.actorEmail,
+        actor_role: entry.actorRole,
+        event_category: entry.eventCategory,
+        event_action: entry.eventAction,
+        target_resource: entry.targetResource,
+        ip_address: entry.ipAddress,
+        created_at: entry.timestamp,
+      });
+    } catch {
+      // Non-fatal if table is initializing
+    }
   }
+
+  try {
+    const redis = getUpstashRedis();
+    await redis.lpush(REDIS_AUDIT_LIST_KEY, JSON.stringify(entry));
+    await redis.ltrim(REDIS_AUDIT_LIST_KEY, 0, 99);
+    await redis.expire(REDIS_AUDIT_LIST_KEY, 24 * 60 * 60);
+  } catch {
+    // Non-fatal if audit cache write fails
+  }
+}
+
+export async function listRecentServerAuditLogs(
+  limit = 40
+): Promise<ServerAuditLogRecord[]> {
+  const supabase = getSupabaseServerClient();
+  if (supabase) {
+    try {
+      const { data, error } = await supabase
+        .from('admin_audit_logs')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .limit(limit);
+      if (!error && Array.isArray(data) && data.length > 0) {
+        return data.map((row: Record<string, unknown>) => ({
+          id: String(row.id || `AUD-${Date.now()}`),
+          actorEmail: String(row.actor_email || 'admin@as.crosx.in'),
+          actorRole: (row.actor_role as AdminRoleCode) || 'admin',
+          eventCategory:
+            (row.event_category as ServerAuditLogRecord['eventCategory']) ||
+            'security',
+          eventAction: String(row.event_action || ''),
+          targetResource: String(row.target_resource || ''),
+          ipAddress: String(row.ip_address || '0.0.0.0'),
+          timestamp: String(row.created_at || new Date().toISOString()),
+        }));
+      }
+    } catch {
+      // Fall through to Redis audit cache
+    }
+  }
+
+  const redis = getUpstashRedis();
+  const rawItems = await redis.lrange<string | ServerAuditLogRecord>(
+    REDIS_AUDIT_LIST_KEY,
+    0,
+    Math.max(0, limit - 1)
+  );
+  if (!Array.isArray(rawItems)) return [];
+  const parsed: ServerAuditLogRecord[] = [];
+  for (const item of rawItems) {
+    if (typeof item === 'string') {
+      try {
+        parsed.push(JSON.parse(item) as ServerAuditLogRecord);
+      } catch {
+        // skip invalid entry
+      }
+    } else if (item && typeof item === 'object') {
+      parsed.push(item as ServerAuditLogRecord);
+    }
+  }
+  return parsed;
+}
+
+export async function getBruteForceStateFromRedis(
+  ipAddress: string,
+  email: string
+): Promise<BruteForceState | undefined> {
+  const redis = getUpstashRedis();
+  const key = `${REDIS_BRUTEFORCE_PREFIX}${(ipAddress || '0.0.0.0').trim()}:${email.trim().toLowerCase()}`;
+  const state = await redis.get<BruteForceState>(key);
+  return state ?? undefined;
+}
+
+export async function saveBruteForceStateToRedis(
+  ipAddress: string,
+  email: string,
+  state: BruteForceState
+): Promise<void> {
+  const redis = getUpstashRedis();
+  const key = `${REDIS_BRUTEFORCE_PREFIX}${(ipAddress || '0.0.0.0').trim()}:${email.trim().toLowerCase()}`;
+  await redis.set(key, state, { ex: 15 * 60 });
+}
+
+export async function clearBruteForceStateInRedis(
+  ipAddress: string,
+  email: string
+): Promise<void> {
+  const redis = getUpstashRedis();
+  const key = `${REDIS_BRUTEFORCE_PREFIX}${(ipAddress || '0.0.0.0').trim()}:${email.trim().toLowerCase()}`;
+  await redis.del(key);
 }
 
 export function signSessionPayload(session: VerifiedAdminSession): string {
@@ -76,21 +189,37 @@ export function signSessionPayload(session: VerifiedAdminSession): string {
     'base64url'
   );
   const sig = crypto
-    .createHmac('sha256', SESSION_HMAC_SECRET)
+    .createHmac('sha256', getSessionHmacSecret())
     .update(payloadBase64)
     .digest('base64url');
   return `${payloadBase64}.${sig}`;
 }
 
-export function verifySignedSessionCookie(
-  rawCookie: string | undefined
-): VerifiedAdminSession | null {
-  if (!rawCookie || !rawCookie.includes('.')) return null;
-  const [payloadBase64, providedSig] = rawCookie.split('.');
-  if (!payloadBase64 || !providedSig) return null;
+export function extractSessionIdFromCookieOrToken(
+  rawCookieOrToken: string | undefined
+): {
+  sessionId: string | null;
+  embeddedSession: VerifiedAdminSession | null;
+} {
+  if (!rawCookieOrToken) {
+    return { sessionId: null, embeddedSession: null };
+  }
+  const trimmed = rawCookieOrToken.trim();
+  if (trimmed.startsWith('SES-')) {
+    return { sessionId: trimmed, embeddedSession: null };
+  }
+
+  if (!trimmed.includes('.')) {
+    return { sessionId: null, embeddedSession: null };
+  }
+
+  const [payloadBase64, providedSig] = trimmed.split('.');
+  if (!payloadBase64 || !providedSig) {
+    return { sessionId: null, embeddedSession: null };
+  }
 
   const expectedSig = crypto
-    .createHmac('sha256', SESSION_HMAC_SECRET)
+    .createHmac('sha256', getSessionHmacSecret())
     .update(payloadBase64)
     .digest('base64url');
 
@@ -101,65 +230,99 @@ export function verifySignedSessionCookie(
     bufProvided.length === 0 ||
     !crypto.timingSafeEqual(bufProvided, bufExpected)
   ) {
-    return null;
+    return { sessionId: null, embeddedSession: null };
   }
 
   try {
     const parsed = JSON.parse(
       Buffer.from(payloadBase64, 'base64url').toString('utf8')
     ) as VerifiedAdminSession;
-
     if (!parsed || !parsed.sessionId || !parsed.email || !parsed.roleCode) {
-      return null;
+      return { sessionId: null, embeddedSession: null };
     }
-
     if (new Date(parsed.expiresAt).getTime() <= Date.now()) {
-      return null;
+      return { sessionId: null, embeddedSession: null };
     }
-
-    const tracked = activeSessionRegistry.get(parsed.sessionId);
-    if (tracked && tracked.revokedAt) {
-      return null;
-    }
-
-    return parsed;
+    return { sessionId: parsed.sessionId, embeddedSession: parsed };
   } catch {
-    return null;
+    return { sessionId: null, embeddedSession: null };
   }
 }
 
-export function verifyRequestSession(req: {
+/**
+ * Verifies an active administrator session against Upstash Redis.
+ * Supports both raw session IDs stored in httpOnly cookies and signed session tokens.
+ */
+export async function verifySignedSessionCookie(
+  rawCookie: string | undefined
+): Promise<VerifiedAdminSession | null> {
+  const { sessionId } = extractSessionIdFromCookieOrToken(rawCookie);
+  if (!sessionId) return null;
+
+  const redis = getUpstashRedis();
+  const storedSession = await redis.get<VerifiedAdminSession>(
+    `${REDIS_SESSION_PREFIX}${sessionId}`
+  );
+  if (!storedSession) {
+    return null;
+  }
+
+  if (new Date(storedSession.expiresAt).getTime() <= Date.now()) {
+    await redis.del(`${REDIS_SESSION_PREFIX}${sessionId}`);
+    return null;
+  }
+
+  const meta = await redis.get<ActiveSessionRecord>(
+    `${REDIS_SESSION_META_PREFIX}${sessionId}`
+  );
+  if (meta && meta.revokedAt) {
+    return null;
+  }
+
+  return storedSession;
+}
+
+export async function verifyRequestSession(req: {
   cookies: { get: (name: string) => { value?: string } | undefined };
   headers: { get: (name: string) => string | null };
-}): VerifiedAdminSession | null {
+}): Promise<VerifiedAdminSession | null> {
   const cookieVal = req.cookies.get(CROSX_SESSION_COOKIE)?.value;
   if (cookieVal) {
-    const verifiedFromCookie = verifySignedSessionCookie(cookieVal);
+    const verifiedFromCookie = await verifySignedSessionCookie(cookieVal);
     if (verifiedFromCookie) return verifiedFromCookie;
   }
   const headerVal = req.headers.get(CROSX_SESSION_HEADER) || undefined;
-  return verifySignedSessionCookie(headerVal);
+  if (headerVal) {
+    return verifySignedSessionCookie(headerVal);
+  }
+  return null;
 }
 
 export const readSessionFromRequest = verifyRequestSession;
 
-
-export function buildVerifiedSession(
+/**
+ * Creates a new verified administrator session and persists it in Upstash Redis with TTL.
+ */
+export async function buildVerifiedSession(
   account: ProvisionedAdminAccount,
   authProvider: VerifiedAdminSession['authProvider'],
   rememberMe: boolean,
   mfaVerified: boolean,
   ipAddress: string,
   userAgent: string
-): VerifiedAdminSession {
+): Promise<{
+  session: VerifiedAdminSession;
+  ttlSeconds: number;
+}> {
   const roleDef =
     ADMIN_ROLE_DEFINITIONS[account.roleCode] ??
     ADMIN_ROLE_DEFINITIONS.read_only;
   const durationMinutes = rememberMe
     ? 7 * 24 * 60
     : account.sessionTimeoutMinutes || 60;
+  const ttlSeconds = durationMinutes * 60;
   const now = new Date();
-  const expires = new Date(now.getTime() + durationMinutes * 60 * 1000);
+  const expires = new Date(now.getTime() + ttlSeconds * 1000);
   const sessionId = `SES-${crypto.randomUUID().slice(0, 12).toUpperCase()}`;
 
   const session: VerifiedAdminSession = {
@@ -180,7 +343,7 @@ export function buildVerifiedSession(
     expiresAt: expires.toISOString(),
   };
 
-  activeSessionRegistry.set(sessionId, {
+  const meta: ActiveSessionRecord = {
     sessionId,
     adminId: account.id,
     email: account.email,
@@ -191,8 +354,114 @@ export function buildVerifiedSession(
     issuedAt: session.issuedAt,
     expiresAt: session.expiresAt,
     revokedAt: null,
-  });
+  };
 
-  account.lastLoginAt = now.toISOString();
-  return session;
+  const redis = getUpstashRedis();
+  await redis.set(`${REDIS_SESSION_PREFIX}${sessionId}`, session, {
+    ex: ttlSeconds,
+  });
+  await redis.set(`${REDIS_SESSION_META_PREFIX}${sessionId}`, meta, {
+    ex: ttlSeconds,
+  });
+  await redis.sadd(REDIS_SESSIONS_INDEX_KEY, sessionId);
+  await redis.sadd(
+    `${REDIS_ADMIN_SESSIONS_PREFIX}${account.email.toLowerCase()}`,
+    sessionId
+  );
+
+  return { session, ttlSeconds };
+}
+
+/**
+ * Revokes a single session in Upstash Redis by sessionId.
+ */
+export async function revokeSessionInRedis(
+  sessionId: string
+): Promise<ActiveSessionRecord | null> {
+  const cleanId = (sessionId || '').trim();
+  if (!cleanId) return null;
+
+  const redis = getUpstashRedis();
+  const meta = await redis.get<ActiveSessionRecord>(
+    `${REDIS_SESSION_META_PREFIX}${cleanId}`
+  );
+
+  await redis.del(`${REDIS_SESSION_PREFIX}${cleanId}`);
+  await redis.srem(REDIS_SESSIONS_INDEX_KEY, cleanId);
+
+  if (meta) {
+    meta.revokedAt = new Date().toISOString();
+    await redis.set(`${REDIS_SESSION_META_PREFIX}${cleanId}`, meta, {
+      ex: 300,
+    });
+    await redis.srem(
+      `${REDIS_ADMIN_SESSIONS_PREFIX}${meta.email.toLowerCase()}`,
+      cleanId
+    );
+  }
+
+  return meta ?? null;
+}
+
+/**
+ * Revokes all active sessions in Upstash Redis (optionally filtered to a single admin email).
+ */
+export async function revokeAllSessionsInRedis(
+  emailFilter?: string
+): Promise<number> {
+  const redis = getUpstashRedis();
+  const setKey = emailFilter
+    ? `${REDIS_ADMIN_SESSIONS_PREFIX}${emailFilter.trim().toLowerCase()}`
+    : REDIS_SESSIONS_INDEX_KEY;
+
+  const sessionIds = await redis.smembers(setKey);
+  if (!Array.isArray(sessionIds) || sessionIds.length === 0) {
+    return 0;
+  }
+
+  let revokedCount = 0;
+  for (const id of sessionIds) {
+    const sid = String(id || '').trim();
+    if (!sid) continue;
+    await revokeSessionInRedis(sid);
+    revokedCount += 1;
+  }
+
+  if (emailFilter) {
+    await redis.del(setKey);
+  }
+  return revokedCount;
+}
+
+/**
+ * Lists active session metadata records stored in Upstash Redis.
+ */
+export async function listActiveSessionsFromRedis(
+  limit = 25
+): Promise<ActiveSessionRecord[]> {
+  const redis = getUpstashRedis();
+  const sessionIds = await redis.smembers(REDIS_SESSIONS_INDEX_KEY);
+  if (!Array.isArray(sessionIds) || sessionIds.length === 0) {
+    return [];
+  }
+
+  const results: ActiveSessionRecord[] = [];
+  for (const rawId of sessionIds.slice(0, limit)) {
+    const sid = String(rawId || '').trim();
+    if (!sid) continue;
+    const meta = await redis.get<ActiveSessionRecord>(
+      `${REDIS_SESSION_META_PREFIX}${sid}`
+    );
+    if (meta && !meta.revokedAt) {
+      if (new Date(meta.expiresAt).getTime() > Date.now()) {
+        results.push(meta);
+      } else {
+        await redis.srem(REDIS_SESSIONS_INDEX_KEY, sid);
+      }
+    }
+  }
+
+  return results.sort(
+    (a, b) => new Date(b.issuedAt).getTime() - new Date(a.issuedAt).getTime()
+  );
 }

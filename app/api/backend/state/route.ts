@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
 import {
   getBackendStateSnapshot,
   applyBackendStoreAction,
@@ -12,10 +13,19 @@ import {
 import { readSessionFromRequest } from '@/lib/session-server';
 import {
   buildRateLimitResponseHeaders,
-  evaluateRateLimitAndDdosShield,
+  enforceUpstashDistributedRateLimit,
   inspectPayloadForMaliciousPatterns,
 } from '@/lib/security-shield';
+import { UpstashConfigurationError } from '@/lib/upstash-redis';
 import type { TrackingMethod } from '@/lib/crosx-logic';
+
+export const runtime = 'nodejs';
+export const maxDuration = 30;
+
+const BackendStateMutationSchema = z.object({
+  action: z.string().trim().min(1).max(64),
+  payload: z.record(z.string(), z.unknown()).optional(),
+});
 
 function verifyMutationOriginOrHeader(req: NextRequest): boolean {
   const customHeader = req.headers.get('x-requested-with');
@@ -36,36 +46,63 @@ function verifyMutationOriginOrHeader(req: NextRequest): boolean {
 }
 
 export async function GET() {
-  const snapshot = getBackendStateSnapshot();
-  return NextResponse.json({
-    ok: true,
-    timestampUtc: new Date().toISOString(),
-    snapshot,
-  });
+  try {
+    const snapshot = await getBackendStateSnapshot();
+    return NextResponse.json({
+      ok: true,
+      timestampUtc: new Date().toISOString(),
+      snapshot,
+    });
+  } catch (err) {
+    if (err instanceof UpstashConfigurationError) {
+      return NextResponse.json(
+        { ok: false, error: err.message },
+        { status: err.statusCode }
+      );
+    }
+    return NextResponse.json(
+      {
+        ok: false,
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Failed to load backend operational state.',
+      },
+      { status: 500 }
+    );
+  }
 }
 
 export async function POST(req: NextRequest) {
   try {
     if (!verifyMutationOriginOrHeader(req)) {
       return NextResponse.json(
-        { ok: false, error: 'Cross-origin state mutation blocked by origin guard.' },
+        {
+          ok: false,
+          error: 'Cross-origin state mutation blocked by origin guard.',
+        },
         { status: 403 }
       );
     }
 
-    const body = (await req.json()) as Record<string, unknown>;
-    const action = String(body.action || '').trim();
-    const payload = (body.payload || {}) as Record<string, unknown>;
-
-    if (!action) {
+    const rawBody = await req.json();
+    const parsed = BackendStateMutationSchema.safeParse(rawBody);
+    if (!parsed.success) {
       return NextResponse.json(
-        { ok: false, error: 'Missing required action parameter.' },
+        {
+          ok: false,
+          error: parsed.error.issues.map((i) => i.message).join(' '),
+        },
         { status: 400 }
       );
     }
 
+    const { action, payload = {} } = parsed.data;
     const meta = resolveTrackingRequestMetadata(req);
-    const rl = evaluateRateLimitAndDdosShield(meta.ip, 'admin_mutation');
+    const rl = await enforceUpstashDistributedRateLimit(
+      meta.ip,
+      'admin_mutation'
+    );
     const rlHeaders = buildRateLimitResponseHeaders(rl);
     if (!rl.allowed) {
       return NextResponse.json(
@@ -74,7 +111,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const wafCheck = inspectPayloadForMaliciousPatterns(body, 'stateMutation');
+    const wafCheck = inspectPayloadForMaliciousPatterns(rawBody, 'stateMutation');
     if (!wafCheck.safe) {
       return NextResponse.json(
         {
@@ -87,7 +124,7 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === 'record_click') {
-      const result = processTrackingClickIngestion({
+      const result = await processTrackingClickIngestion({
         campaignId: String(payload.campaignId || ''),
         offerId: payload.offerId ? String(payload.offerId) : undefined,
         clickId: payload.clickId ? String(payload.clickId) : undefined,
@@ -106,24 +143,28 @@ export async function POST(req: NextRequest) {
         {
           ok: result.ok,
           result,
-          snapshot: getBackendStateSnapshot(),
+          snapshot: await getBackendStateSnapshot(),
         },
-        { status: result.statusCode }
+        { status: result.statusCode, headers: rlHeaders }
       );
     }
 
     if (action === 'submit_lead') {
-      const result = processTrackingSubmissionIntake({
+      const result = await processTrackingSubmissionIntake({
         campaignId: String(payload.campaignId || ''),
         templateId: payload.templateId ? String(payload.templateId) : undefined,
         userName: payload.userName ? String(payload.userName) : undefined,
         leadEmail: payload.leadEmail ? String(payload.leadEmail) : undefined,
-        mobileNumber: payload.mobileNumber ? String(payload.mobileNumber) : undefined,
+        mobileNumber: payload.mobileNumber
+          ? String(payload.mobileNumber)
+          : undefined,
         upiId: payload.upiId ? String(payload.upiId) : undefined,
         subId: payload.subId ? String(payload.subId) : undefined,
         clickId: payload.clickId ? String(payload.clickId) : undefined,
         referralId: payload.referralId ? String(payload.referralId) : undefined,
-        userData: payload.userData as Record<string, string | number | boolean> | undefined,
+        userData: payload.userData as
+          | Record<string, string | number | boolean>
+          | undefined,
         ipAddress: payload.ipAddress ? String(payload.ipAddress) : meta.ip,
         userAgent: meta.userAgent,
       });
@@ -131,47 +172,66 @@ export async function POST(req: NextRequest) {
         {
           ok: result.ok,
           result,
-          snapshot: getBackendStateSnapshot(),
+          snapshot: await getBackendStateSnapshot(),
         },
-        { status: result.statusCode }
+        { status: result.statusCode, headers: rlHeaders }
       );
     }
 
     if (action === 'register_referral') {
-      const result = processReferralRegistration({
+      const result = await processReferralRegistration({
         campaignId: String(payload.campaignId || ''),
         referrerUpi: String(payload.referrerUpi || ''),
         referredUpi: String(payload.referredUpi || ''),
-        referredUser: payload.referredUser ? String(payload.referredUser) : undefined,
-        referredEmail: payload.referredEmail ? String(payload.referredEmail) : undefined,
-        referrerUser: payload.referrerUser ? String(payload.referrerUser) : undefined,
-        referrerEmail: payload.referrerEmail ? String(payload.referrerEmail) : undefined,
+        referredUser: payload.referredUser
+          ? String(payload.referredUser)
+          : undefined,
+        referredEmail: payload.referredEmail
+          ? String(payload.referredEmail)
+          : undefined,
+        referrerUser: payload.referrerUser
+          ? String(payload.referrerUser)
+          : undefined,
+        referrerEmail: payload.referrerEmail
+          ? String(payload.referrerEmail)
+          : undefined,
       });
       return NextResponse.json(
         {
           ok: result.ok,
           result,
-          snapshot: getBackendStateSnapshot(),
+          snapshot: await getBackendStateSnapshot(),
         },
-        { status: result.statusCode }
+        { status: result.statusCode, headers: rlHeaders }
       );
     }
 
     if (action === 'ingest_postback') {
-      const result = processTrackingPostbackIngestion({
-        protocol: ((payload.method || payload.protocol) as TrackingMethod) || 'S2S',
+      const result = await processTrackingPostbackIngestion({
+        protocol:
+          ((payload.method || payload.protocol) as TrackingMethod) || 'S2S',
         mode: (payload.mode as 'simulation' | 'production') || 'production',
         clickId: payload.clickId ? String(payload.clickId) : undefined,
         offerId: payload.offerId ? String(payload.offerId) : undefined,
         campaignId: payload.campaignId ? String(payload.campaignId) : undefined,
         event: payload.event ? String(payload.event) : undefined,
-        payout: payload.payout !== undefined ? Number(payload.payout) : undefined,
-        status: payload.status as 'approved' | 'pending' | 'rejected' | undefined,
-        txId: payload.txId || payload.txnId ? String(payload.txId || payload.txnId) : undefined,
+        payout:
+          payload.payout !== undefined ? Number(payload.payout) : undefined,
+        status: payload.status as
+          | 'approved'
+          | 'pending'
+          | 'rejected'
+          | undefined,
+        txId:
+          payload.txId || payload.txnId
+            ? String(payload.txId || payload.txnId)
+            : undefined,
         upiId: payload.upiId ? String(payload.upiId) : undefined,
         subId: payload.subId ? String(payload.subId) : undefined,
         offerCode: payload.offerCode ? String(payload.offerCode) : undefined,
-        callbackUrl: payload.callbackUrl ? String(payload.callbackUrl) : undefined,
+        callbackUrl: payload.callbackUrl
+          ? String(payload.callbackUrl)
+          : undefined,
         ip: payload.ip ? String(payload.ip) : meta.ip,
         enforceIpWhitelist: Boolean(payload.enforceIpWhitelist),
       });
@@ -179,16 +239,16 @@ export async function POST(req: NextRequest) {
         {
           ok: result.ok,
           result,
-          snapshot: getBackendStateSnapshot(),
+          snapshot: await getBackendStateSnapshot(),
         },
-        { status: result.statusCode }
+        { status: result.statusCode, headers: rlHeaders }
       );
     }
 
-    const session = readSessionFromRequest(req);
+    const session = await readSessionFromRequest(req);
     const apiKeyHeader =
       req.headers.get('authorization') || req.headers.get('x-api-key');
-    const apiKeyVerify = verifyProvisionedApiKey(apiKeyHeader);
+    const apiKeyVerify = await verifyProvisionedApiKey(apiKeyHeader);
 
     const actor = session
       ? `${session.fullName} (${session.roleDisplayName})`
@@ -196,17 +256,23 @@ export async function POST(req: NextRequest) {
         ? `API Key (${apiKeyVerify.keyRecord.name})`
         : 'Administrator (Console Operator)';
 
-    const mutationResult = applyBackendStoreAction(action, payload, actor);
+    const mutationResult = await applyBackendStoreAction(action, payload, actor);
     return NextResponse.json(
       {
         ok: mutationResult.ok,
         message: mutationResult.message,
         data: mutationResult.data,
-        snapshot: getBackendStateSnapshot(),
+        snapshot: await getBackendStateSnapshot(),
       },
-      { status: mutationResult.statusCode }
+      { status: mutationResult.statusCode, headers: rlHeaders }
     );
   } catch (err) {
+    if (err instanceof UpstashConfigurationError) {
+      return NextResponse.json(
+        { ok: false, error: err.message },
+        { status: err.statusCode }
+      );
+    }
     return NextResponse.json(
       {
         ok: false,

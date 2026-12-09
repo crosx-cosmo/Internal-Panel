@@ -1889,28 +1889,33 @@ test('backend-tracking-engine enforces CIDR IP whitelist matching, SSRF callback
     validateSafeOutboundCallbackUrl,
     verifyProvisionedApiKey,
     applyBackendStoreAction,
+    createEmptyBackendStore,
   } = await import('./backend-tracking-engine.ts');
 
-  applyBackendStoreAction('reset_store', {});
+  const store = createEmptyBackendStore();
 
   assert.equal(isIpMatchingCidrOrExact('185.220.101.42', '185.220.101.0/24'), true);
   assert.equal(isIpMatchingCidrOrExact('185.220.102.10', '185.220.101.0/24'), false);
   assert.equal(isIpMatchingCidrOrExact('34.102.136.180', '34.102.136.180/32'), true);
 
-  applyBackendStoreAction('add_ip_whitelist', {
-    id: 'IP-102',
-    ipAddress: '185.220.101.0/24',
-    description: 'Attribution Webhook Cluster',
-    environment: 'Production',
-    status: 'active',
-    addedDate: '2026-10-19',
-  });
+  await applyBackendStoreAction(
+    'add_ip_whitelist',
+    {
+      id: 'IP-102',
+      ipAddress: '185.220.101.0/24',
+      description: 'Attribution Webhook Cluster',
+      environment: 'Production',
+      status: 'active',
+      addedDate: '2026-10-19',
+    },
+    store
+  );
 
-  const allowedIp = verifyPostbackIpWhitelist('185.220.101.42');
+  const allowedIp = verifyPostbackIpWhitelist('185.220.101.42', store.ipWhitelist);
   assert.equal(allowedIp.allowed, true);
   assert.equal(allowedIp.matchedCidr, '185.220.101.0/24');
 
-  const deniedIp = verifyPostbackIpWhitelist('203.0.113.99');
+  const deniedIp = verifyPostbackIpWhitelist('203.0.113.99', store.ipWhitelist);
   assert.equal(deniedIp.allowed, false);
 
   const safeCallback = validateSafeOutboundCallbackUrl('https://callbacks.partner-network.example/postback');
@@ -1922,50 +1927,58 @@ test('backend-tracking-engine enforces CIDR IP whitelist matching, SSRF callback
   const ssrfMetadata = validateSafeOutboundCallbackUrl('http://169.254.169.254/latest/meta-data/');
   assert.equal(ssrfMetadata.valid, false);
 
-  applyBackendStoreAction('register_api_key', {
-    record: {
-      id: 'KEY-901',
-      name: 'Production Ingest Key',
-      prefix: 'cx_live_98a7',
-      maskedKey: 'cx_live_98a7••••dcba',
-      environment: 'live',
-      scopes: ['campaigns:read', 'clicks:write', 'conversions:write', 'postbacks:trigger'],
-      status: 'active',
-      createdAt: '2026-10-19',
-      lastUsed: 'Never',
+  await applyBackendStoreAction(
+    'register_api_key',
+    {
+      record: {
+        id: 'KEY-901',
+        name: 'Production Ingest Key',
+        prefix: 'cx_live_98a7',
+        maskedKey: 'cx_live_98a7••••dcba',
+        environment: 'live',
+        scopes: ['campaigns:read', 'clicks:write', 'conversions:write', 'postbacks:trigger'],
+        status: 'active',
+        createdAt: '2026-10-19',
+        lastUsed: 'Never',
+      },
+      rawSecret: 'cx_live_98a7b6c5d4e3f2a10987654321fedcba',
     },
-    rawSecret: 'cx_live_98a7b6c5d4e3f2a10987654321fedcba',
-  });
+    store
+  );
 
-  applyBackendStoreAction('register_api_key', {
-    record: {
-      id: 'KEY-902',
-      name: 'Read-Only Key',
-      prefix: 'cx_test_1122',
-      maskedKey: 'cx_test_1122••••eeff',
-      environment: 'sandbox',
-      scopes: ['campaigns:read', 'reports:read'],
-      status: 'active',
-      createdAt: '2026-10-19',
-      lastUsed: 'Never',
+  await applyBackendStoreAction(
+    'register_api_key',
+    {
+      record: {
+        id: 'KEY-902',
+        name: 'Read-Only Key',
+        prefix: 'cx_test_1122',
+        maskedKey: 'cx_test_1122••••eeff',
+        environment: 'sandbox',
+        scopes: ['campaigns:read', 'reports:read'],
+        status: 'active',
+        createdAt: '2026-10-19',
+        lastUsed: 'Never',
+      },
+      rawSecret: 'cx_test_11223344556677889900aabbccddeeff',
     },
-    rawSecret: 'cx_test_11223344556677889900aabbccddeeff',
-  });
+    store
+  );
 
-  const validKey = verifyProvisionedApiKey(
+  const validKey = await verifyProvisionedApiKey(
     'Bearer cx_live_98a7b6c5d4e3f2a10987654321fedcba',
-    'campaigns:read'
+    'campaigns:read',
+    store
   );
   assert.equal(validKey.valid, true);
   assert.equal(validKey.keyRecord?.id, 'KEY-901');
 
-  const insufficientScope = verifyProvisionedApiKey(
+  const insufficientScope = await verifyProvisionedApiKey(
     'Bearer cx_test_11223344556677889900aabbccddeeff',
-    'conversions:write'
+    'conversions:write',
+    store
   );
   assert.equal(insufficientScope.valid, false);
-
-  applyBackendStoreAction('reset_store', {});
 });
 
 test('backend-tracking-engine processes click ingestion, submission intake, referral registration, and S2S postback conversion confirmation', async () => {
@@ -1975,127 +1988,150 @@ test('backend-tracking-engine processes click ingestion, submission intake, refe
     processReferralRegistration,
     processTrackingPostbackIngestion,
     applyBackendStoreAction,
-    getBackendStore,
+    createEmptyBackendStore,
   } = await import('./backend-tracking-engine.ts');
   const { DEFAULT_ADVANCED_OPTIONS } = await import('./crosx-logic.ts');
 
-  applyBackendStoreAction('reset_store', {});
-  applyBackendStoreAction('add_ip_whitelist', {
-    id: 'IP-102',
-    ipAddress: '185.220.101.0/24',
-    description: 'Attribution Webhook Cluster',
-    environment: 'Production',
-    status: 'active',
-    addedDate: '2026-10-19',
-  });
-  applyBackendStoreAction('add_campaign', {
-    id: 'CMP-8492',
-    offerId: 'OFR-8492',
-    name: 'Vanguard NeoBank Premier Card',
-    brand: 'Vanguard Financial',
-    category: 'Fintech',
-    description: 'Instant Video KYC & Credit Card Activation',
-    status: 'active',
-    startDate: '2026-09-01',
-    endDate: '2026-12-31',
-    totalCap: 10000,
-    unlimitedCap: false,
-    logoAsset: null,
-    trackingMethod: 'S2S',
-    trackingUrl: 'https://trk.crosx.internal/v2/s2s/click?offer_id=OFR-8492&c={c}&x={x}&event={event}',
-    clickTrackingEnabled: true,
-    conversionTrackingEnabled: true,
-    attributionWindowDays: 30,
-    attributionModel: 'last_touch',
-    conversionEvents: [
-      {
-        id: 'evt_vanguard_kyc',
-        name: 'Video KYC Approved',
-        identifier: 'kyc_approved',
-        description: 'Video KYC completed',
-        active: true,
-        payoutMappingInr: 5712,
-      },
-    ],
-    eventAlerts: [],
-    templateId: 'TPL-401',
-    payoutType: 'CPA',
-    advertiserPayout: 7728,
-    payoutAmount: 5712,
-    referralPayout: 420,
-    currency: 'INR',
-    exchangeRateToInr: 1,
-    payableEventId: 'kyc_approved',
-    conversionCondition: 'Video KYC Approved',
-    dailyCap: 800,
-    advancedOptions: {
-      ...DEFAULT_ADVANCED_OPTIONS,
-      referralFeaturesEnabled: true,
-      referralLinkedEventId: 'kyc_approved',
+  const store = createEmptyBackendStore();
+  await applyBackendStoreAction(
+    'add_ip_whitelist',
+    {
+      id: 'IP-102',
+      ipAddress: '185.220.101.0/24',
+      description: 'Attribution Webhook Cluster',
+      environment: 'Production',
+      status: 'active',
+      addedDate: '2026-10-19',
     },
-    clicks: 0,
-    conversions: 0,
-    revenue: 0,
-    payoutTotal: 0,
-    createdAt: '2026-10-19',
-  });
+    store
+  );
+  await applyBackendStoreAction(
+    'add_campaign',
+    {
+      id: 'CMP-8492',
+      offerId: 'OFR-8492',
+      name: 'Vanguard NeoBank Premier Card',
+      brand: 'Vanguard Financial',
+      category: 'Fintech',
+      description: 'Instant Video KYC & Credit Card Activation',
+      status: 'active',
+      startDate: '2026-09-01',
+      endDate: '2026-12-31',
+      totalCap: 10000,
+      unlimitedCap: false,
+      logoAsset: null,
+      trackingMethod: 'S2S',
+      trackingUrl: 'https://trk.crosx.internal/v2/s2s/click?offer_id=OFR-8492&c={c}&x={x}&event={event}',
+      clickTrackingEnabled: true,
+      conversionTrackingEnabled: true,
+      attributionWindowDays: 30,
+      attributionModel: 'last_touch',
+      conversionEvents: [
+        {
+          id: 'evt_vanguard_kyc',
+          name: 'Video KYC Approved',
+          identifier: 'kyc_approved',
+          description: 'Video KYC completed',
+          active: true,
+          payoutMappingInr: 5712,
+        },
+      ],
+      eventAlerts: [],
+      templateId: 'TPL-401',
+      payoutType: 'CPA',
+      advertiserPayout: 7728,
+      payoutAmount: 5712,
+      referralPayout: 420,
+      currency: 'INR',
+      exchangeRateToInr: 1,
+      payableEventId: 'kyc_approved',
+      conversionCondition: 'Video KYC Approved',
+      dailyCap: 800,
+      advancedOptions: {
+        ...DEFAULT_ADVANCED_OPTIONS,
+        referralFeaturesEnabled: true,
+        referralLinkedEventId: 'kyc_approved',
+      },
+      clicks: 0,
+      conversions: 0,
+      revenue: 0,
+      payoutTotal: 0,
+      createdAt: '2026-10-19',
+    },
+    store
+  );
 
-  const clickRes = processTrackingClickIngestion({
-    campaignId: 'CMP-8492',
-    upiId: 'engine.tester@okaxis',
-    subId: 'SUB-ENGINE-01',
-    ip: '185.220.101.55',
-    userAgent: 'CrosX-Test/2.0',
-  });
+  const clickRes = await processTrackingClickIngestion(
+    {
+      campaignId: 'CMP-8492',
+      upiId: 'engine.tester@okaxis',
+      subId: 'SUB-ENGINE-01',
+      ip: '185.220.101.55',
+      userAgent: 'CrosX-Test/2.0',
+    },
+    store
+  );
   assert.equal(clickRes.ok, true);
   assert.equal(clickRes.statusCode, 200);
   assert.equal(Boolean(clickRes.click?.clickId), true);
 
-  const subRes = processTrackingSubmissionIntake({
-    campaignId: 'CMP-8492',
-    userName: 'Engine Tester',
-    mobileNumber: '+91 98111 22333',
-    upiId: 'engine.tester@okaxis',
-    subId: 'SUB-ENGINE-01',
-    clickId: clickRes.click?.clickId,
-    ipAddress: '185.220.101.55',
-    userAgent: 'CrosX-Test/2.0',
-  });
+  const subRes = await processTrackingSubmissionIntake(
+    {
+      campaignId: 'CMP-8492',
+      userName: 'Engine Tester',
+      mobileNumber: '+91 98111 22333',
+      upiId: 'engine.tester@okaxis',
+      subId: 'SUB-ENGINE-01',
+      clickId: clickRes.click?.clickId,
+      ipAddress: '185.220.101.55',
+      userAgent: 'CrosX-Test/2.0',
+    },
+    store
+  );
   assert.equal(subRes.ok, true);
   assert.equal(subRes.submission?.status, 'pending');
 
-  const selfRefBlocked = processReferralRegistration({
-    campaignId: 'CMP-8492',
-    referrerUpi: 'engine.tester@okaxis',
-    referredUpi: 'ENGINE.TESTER@okaxis',
-  });
+  const selfRefBlocked = await processReferralRegistration(
+    {
+      campaignId: 'CMP-8492',
+      referrerUpi: 'engine.tester@okaxis',
+      referredUpi: 'ENGINE.TESTER@okaxis',
+    },
+    store
+  );
   assert.equal(selfRefBlocked.ok, false);
   assert.equal(selfRefBlocked.statusCode, 422);
 
-  const validRef = processReferralRegistration({
-    campaignId: 'CMP-8492',
-    referrerUpi: 'referrer.partner@hdfcbank',
-    referredUpi: 'engine.tester@okaxis',
-    referredUser: 'Engine Tester',
-  });
+  const validRef = await processReferralRegistration(
+    {
+      campaignId: 'CMP-8492',
+      referrerUpi: 'referrer.partner@hdfcbank',
+      referredUpi: 'engine.tester@okaxis',
+      referredUser: 'Engine Tester',
+    },
+    store
+  );
   assert.equal(validRef.ok, true);
   assert.equal(validRef.referral?.status, 'pending');
 
-  const postbackRes = processTrackingPostbackIngestion({
-    protocol: 'S2S',
-    mode: 'production',
-    clickId: clickRes.click?.clickId,
-    campaignId: 'CMP-8492',
-    offerId: 'OFR-8492',
-    event: 'kyc_approved',
-    payout: 5712,
-    status: 'approved',
-    txnId: `TXN-ENGINE-${Date.now()}`,
-    upiId: 'engine.tester@okaxis',
-    subId: 'SUB-ENGINE-01',
-    ip: '185.220.101.55',
-    enforceIpWhitelist: true,
-  });
+  const postbackRes = await processTrackingPostbackIngestion(
+    {
+      protocol: 'S2S',
+      mode: 'production',
+      clickId: clickRes.click?.clickId,
+      campaignId: 'CMP-8492',
+      offerId: 'OFR-8492',
+      event: 'kyc_approved',
+      payout: 5712,
+      status: 'approved',
+      txnId: `TXN-ENGINE-${Date.now()}`,
+      upiId: 'engine.tester@okaxis',
+      subId: 'SUB-ENGINE-01',
+      ip: '185.220.101.55',
+      enforceIpWhitelist: true,
+    },
+    store
+  );
 
   assert.equal(postbackRes.ok, true);
   assert.equal(postbackRes.statusCode, 200);
@@ -2103,18 +2139,14 @@ test('backend-tracking-engine processes click ingestion, submission intake, refe
   assert.equal(postbackRes.matchedSubmissionId, subRes.submission?.id);
   assert.equal(postbackRes.unlockedReferralId, validRef.referral?.id);
 
-  const store = getBackendStore();
   const updatedSub = store.submissions.find((s) => s.id === subRes.submission?.id);
   const updatedRef = store.referrals.find((r) => r.id === validRef.referral?.id);
   assert.equal(updatedSub?.status, 'verified');
   assert.equal(updatedRef?.conversionCompleted, true);
   assert.equal(updatedRef?.status, 'approved');
-
-  // Reset backend store back to clean empty production state after test
-  applyBackendStoreAction('reset_store', {});
 });
 
-test('security-shield enforces AES-256-GCM authenticated encryption, HMAC-SHA256 click/postback signing, SQLi/XSS/NoSQLi WAF blocking, anti-DDoS rate limiting, and anti-fake-conversion protection', async () => {
+test('security-shield enforces AES-256-GCM authenticated encryption, HMAC-SHA256 click/postback signing, scrypt password hashing, SQLi/XSS/NoSQLi WAF blocking, anti-DDoS rate limiting, and anti-fake-conversion protection', async () => {
   const {
     encryptPayloadAes256Gcm,
     decryptPayloadAes256Gcm,
@@ -2124,8 +2156,9 @@ test('security-shield enforces AES-256-GCM authenticated encryption, HMAC-SHA256
     verifyPostbackHmacSignature,
     inspectPayloadForMaliciousPatterns,
     evaluateRateLimitAndDdosShield,
-    resetRateLimiterForTests,
     validateConversionIntegrityAgainstFakeEvents,
+    hashAdminPasswordScrypt,
+    verifyAdminPasswordScrypt,
   } = await import('./security-shield.ts');
 
   // 1. AES-256-GCM authenticated encryption & tamper rejection
@@ -2141,6 +2174,12 @@ test('security-shield enforces AES-256-GCM authenticated encryption, HMAC-SHA256
   // Tampering with ciphertext must fail GCM tag verification and return null
   const tampered = `${ciphertext.slice(0, -4)}XXXX`;
   assert.equal(decryptPayloadAes256Gcm(tampered), null);
+
+  // 1b. Scrypt password hashing & constant-time verification
+  const passwordHash = hashAdminPasswordScrypt('CrosX#SuperSecure2026!');
+  assert.equal(passwordHash.startsWith('scrypt$'), true);
+  assert.equal(verifyAdminPasswordScrypt('CrosX#SuperSecure2026!', passwordHash), true);
+  assert.equal(verifyAdminPasswordScrypt('WrongPassword!', passwordHash), false);
 
   // 2. Cryptographic click attribution token signing & verification
   const signedClick = signClickAttributionToken('CMP-8492', 1730000000000);
@@ -2229,12 +2268,12 @@ test('security-shield enforces AES-256-GCM authenticated encryption, HMAC-SHA256
   assert.equal(fakeEventCheck.valid, false);
   assert.equal(fakeEventCheck.threatType, 'fake_event_blocked');
 
-  // 6. Sliding-Window Rate Limiter & Anti-DDoS Quarantine
-  resetRateLimiterForTests();
+  // 6. Sliding-Window Rate Limiter & Anti-DDoS Quarantine (stateless local state)
+  const localRateLimitState = {};
   for (let i = 0; i < 15; i++) {
-    const rl = evaluateRateLimitAndDdosShield('203.0.113.99', 'auth_login', 1000 + i);
+    const rl = evaluateRateLimitAndDdosShield('203.0.113.99', 'auth_login', 1000 + i, localRateLimitState);
     assert.equal(rl.allowed, true);
   }
-  const blocked16th = evaluateRateLimitAndDdosShield('203.0.113.99', 'auth_login', 2000);
+  const blocked16th = evaluateRateLimitAndDdosShield('203.0.113.99', 'auth_login', 2000, localRateLimitState);
   assert.equal(blocked16th.allowed, false);
 });

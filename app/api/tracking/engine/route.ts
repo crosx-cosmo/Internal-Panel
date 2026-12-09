@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
 import {
-  getBackendStore,
+  loadBackendStoreFromSupabase,
   resolveTrackingRequestMetadata,
   processTrackingClickIngestion,
   processTrackingSubmissionIntake,
@@ -11,15 +12,75 @@ import {
 } from '@/lib/backend-tracking-engine';
 import {
   buildRateLimitResponseHeaders,
-  evaluateRateLimitAndDdosShield,
+  enforceUpstashDistributedRateLimit,
   inspectPayloadForMaliciousPatterns,
 } from '@/lib/security-shield';
+import { UpstashConfigurationError } from '@/lib/upstash-redis';
 import type { TrackingMethod } from '@/lib/crosx-logic';
+
+export const runtime = 'nodejs';
+export const maxDuration = 30;
 
 const TRANSPARENT_1X1_GIF = Buffer.from(
   'R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7',
   'base64'
 );
+
+const TrackingPostBodySchema = z
+  .object({
+    action: z.string().trim().max(64).optional(),
+    mode: z.enum(['simulation', 'production', 'campaign', 'referral']).optional(),
+    method: z.string().trim().max(32).optional(),
+    protocol: z.string().trim().max(32).optional(),
+    campaignId: z.string().trim().max(128).optional(),
+    campaign_id: z.string().trim().max(128).optional(),
+    offerId: z.string().trim().max(128).optional(),
+    offer_id: z.string().trim().max(128).optional(),
+    clickId: z.string().trim().max(128).optional(),
+    click_id: z.string().trim().max(128).optional(),
+    upiId: z.string().trim().max(128).optional(),
+    upi_id: z.string().trim().max(128).optional(),
+    subId: z.string().trim().max(128).optional(),
+    sub_id: z.string().trim().max(128).optional(),
+    source: z.string().trim().max(128).optional(),
+    event: z.string().trim().max(128).optional(),
+    event_type: z.string().trim().max(128).optional(),
+    payout: z.number().optional(),
+    status: z.enum(['approved', 'verified', 'pending', 'rejected']).optional(),
+    txId: z.string().trim().max(128).optional(),
+    txnId: z.string().trim().max(128).optional(),
+    txn_id: z.string().trim().max(128).optional(),
+    tx_id: z.string().trim().max(128).optional(),
+    offerCode: z.string().trim().max(128).optional(),
+    offer_code: z.string().trim().max(128).optional(),
+    callbackUrl: z.string().trim().max(512).optional(),
+    callback_url: z.string().trim().max(512).optional(),
+    sourceIp: z.string().trim().max(64).optional(),
+    ip: z.string().trim().max(64).optional(),
+    ipAddress: z.string().trim().max(64).optional(),
+    country: z.string().trim().max(16).optional(),
+    enforceIpWhitelist: z.boolean().optional(),
+    signature: z.string().trim().max(256).optional(),
+    sig: z.string().trim().max(256).optional(),
+    templateId: z.string().trim().max(128).optional(),
+    userName: z.string().trim().max(160).optional(),
+    leadEmail: z.string().trim().max(254).optional(),
+    mobileNumber: z.string().trim().max(32).optional(),
+    mobile_number: z.string().trim().max(32).optional(),
+    userData: z
+      .record(z.string(), z.union([z.string(), z.number(), z.boolean()]))
+      .optional(),
+    referrerUpi: z.string().trim().max(128).optional(),
+    referrer_upi: z.string().trim().max(128).optional(),
+    referredUpi: z.string().trim().max(128).optional(),
+    referred_upi: z.string().trim().max(128).optional(),
+    referredUser: z.string().trim().max(160).optional(),
+    referredEmail: z.string().trim().max(254).optional(),
+    referrerUser: z.string().trim().max(160).optional(),
+    referrerEmail: z.string().trim().max(254).optional(),
+    referrerName: z.string().trim().max(160).optional(),
+  })
+  .passthrough();
 
 function normalizeProtocol(raw: string | null | undefined): TrackingMethod {
   const val = (raw || 'S2S').trim().toLowerCase();
@@ -35,195 +96,18 @@ function normalizeProtocol(raw: string | null | undefined): TrackingMethod {
 }
 
 export async function GET(req: NextRequest) {
-  const sp = req.nextUrl.searchParams;
-  const action = (sp.get('action') || 'postback').trim().toLowerCase();
-  const meta = resolveTrackingRequestMetadata(req);
-
-  const bucket =
-    action === 'click'
-      ? 'tracking_click'
-      : action === 'telemetry' || action === 'status'
-        ? 'tracker_eval'
-        : 'postback_ingest';
-  const rl = evaluateRateLimitAndDdosShield(meta.ip, bucket);
-  const rlHeaders = buildRateLimitResponseHeaders(rl);
-  if (!rl.allowed) {
-    return NextResponse.json(
-      {
-        ok: false,
-        error: rl.reason,
-        securityShield: 'RATE_LIMIT_OR_DDOS_QUARANTINE',
-      },
-      { status: 429, headers: rlHeaders }
-    );
-  }
-
-  const queryEntries = Object.fromEntries(sp.entries());
-  const wafCheck = inspectPayloadForMaliciousPatterns(queryEntries, 'query');
-  if (!wafCheck.safe) {
-    return NextResponse.json(
-      {
-        ok: false,
-        error: wafCheck.reason,
-        threatCategory: wafCheck.threatCategory,
-        securityShield: 'WAF_BLOCKED',
-      },
-      { status: 403, headers: rlHeaders }
-    );
-  }
-
-  if (action === 'click') {
-    const campaignId = sp.get('campaign_id') || sp.get('campaignId') || 'CMP-8492';
-    const offerId = sp.get('offer_id') || sp.get('offerId') || undefined;
-    const upiId = sp.get('upi_id') || sp.get('upiId') || undefined;
-    const subId = sp.get('sub_id') || sp.get('subId') || undefined;
-    const source = sp.get('source') || undefined;
-
-    const clickResult = processTrackingClickIngestion({
-      campaignId,
-      offerId,
-      upiId,
-      subId,
-      source,
-      ip: meta.ip,
-      userAgent: meta.userAgent,
-      country: meta.country,
-    });
-
-    if (sp.get('redirect') === '1' && clickResult.redirectUrl) {
-      return NextResponse.redirect(clickResult.redirectUrl, 302);
-    }
-
-    return NextResponse.json(
-      {
-        ok: clickResult.ok,
-        engine: 'CrosX Multi-Protocol Tracking Engine v2.4',
-        action: 'click_attribution',
-        click: clickResult.click,
-        redirectUrl: clickResult.redirectUrl,
-        clientContext: meta,
-      },
-      { status: clickResult.statusCode, headers: rlHeaders }
-    );
-  }
-
-  if (action === 'pixel') {
-    const clickId = sp.get('click_id') || sp.get('clickId') || `cx_clk_pxl_${Date.now()}`;
-    const campaignId = sp.get('campaign_id') || sp.get('campaignId') || 'CMP-8492';
-    const offerId = sp.get('offer_id') || sp.get('offerId') || undefined;
-    const event = sp.get('event') || 'kyc_approved';
-    const payout = sp.get('payout') ? Number(sp.get('payout')) : undefined;
-    const txnId = sp.get('txn_id') || sp.get('tx_id') || `tx_pxl_${Date.now()}`;
-    const upiId = sp.get('upi_id') || sp.get('upiId') || undefined;
-    const subId = sp.get('sub_id') || sp.get('subId') || undefined;
-
-    processTrackingPostbackIngestion({
-      protocol: 'Browser Pixel',
-      mode: 'production',
-      clickId,
-      offerId,
-      campaignId,
-      event,
-      payout,
-      status: 'approved',
-      txnId,
-      upiId,
-      subId,
-      ip: meta.ip,
-      enforceIpWhitelist: false,
-      providedSignature:
-        sp.get('sig') ||
-        sp.get('signature') ||
-        req.headers.get('x-crosx-signature'),
-    });
-
-    return new NextResponse(TRANSPARENT_1X1_GIF, {
-      status: 200,
-      headers: {
-        ...rlHeaders,
-        'Content-Type': 'image/gif',
-        'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
-        'X-CrosX-Tracking-Protocol': 'Browser Pixel',
-        'X-CrosX-Click-Id': clickId,
-      },
-    });
-  }
-
-  if (action === 'telemetry' || action === 'status') {
-    const store = getBackendStore();
-    const ipCheck = verifyPostbackIpWhitelist(meta.ip, store.ipWhitelist);
-    return NextResponse.json(
-      {
-        ok: true,
-        engine: 'CrosX Multi-Protocol Tracking Engine v2.4',
-        engineBootTimestamp: store.engineBootTimestamp,
-        totalProcessedEvents: store.totalProcessedEvents,
-        supportedProtocols: ['S2S', 'GET', 'Browser Pixel', 'CRM', 'Offer Code'],
-        postbackConfig: store.postbackConfig,
-        activeWhitelistRules: store.ipWhitelist.filter((r) => r.status === 'active').length,
-        callerIpContext: {
-          maskedIp: meta.maskedIp,
-          ipSource: meta.ipSource,
-          whitelisted: ipCheck.allowed,
-          matchedCidr: ipCheck.matchedCidr,
-        },
-        recentTelemetryLogs: store.trackingTelemetryLogs.slice(0, 20),
-      },
-      { headers: rlHeaders }
-    );
-  }
-
-  const protocol = normalizeProtocol(sp.get('protocol') || sp.get('method') || 'GET');
-  const postbackResult = processTrackingPostbackIngestion({
-    protocol,
-    mode: (sp.get('mode') as 'simulation' | 'production') || 'production',
-    clickId: sp.get('click_id') || sp.get('clickId') || sp.get('c') || undefined,
-    offerId: sp.get('offer_id') || sp.get('offerId') || undefined,
-    campaignId: sp.get('campaign_id') || sp.get('campaignId') || undefined,
-    event: sp.get('event') || undefined,
-    payout: sp.get('payout') ? Number(sp.get('payout')) : undefined,
-    status: (sp.get('status') as 'approved' | 'pending' | 'rejected') || 'approved',
-    txnId: sp.get('txn_id') || sp.get('tx_id') || sp.get('txnId') || undefined,
-    upiId: sp.get('upi_id') || sp.get('upiId') || undefined,
-    subId: sp.get('sub_id') || sp.get('subId') || sp.get('x') || undefined,
-    offerCode: sp.get('offer_code') || sp.get('offerCode') || undefined,
-    callbackUrl: sp.get('callback_url') || sp.get('callbackUrl') || undefined,
-    ip: meta.ip,
-    enforceIpWhitelist: sp.get('enforce_ip') === '1',
-    providedSignature:
-      sp.get('sig') ||
-      sp.get('signature') ||
-      req.headers.get('x-crosx-signature'),
-  });
-
-  return NextResponse.json(
-    {
-      engine: 'CrosX Multi-Protocol Tracking Engine v2.4',
-      protocol,
-      ...postbackResult,
-    },
-    { status: postbackResult.statusCode, headers: rlHeaders }
-  );
-}
-
-export async function POST(req: NextRequest) {
   try {
-    const body = (await req.json()) as Record<string, unknown>;
-    const action = String(body.action || 'postback').trim().toLowerCase();
+    const sp = req.nextUrl.searchParams;
+    const action = (sp.get('action') || 'postback').trim().toLowerCase();
     const meta = resolveTrackingRequestMetadata(req);
 
     const bucket =
       action === 'click'
         ? 'tracking_click'
-        : action === 'submission'
-          ? 'tracking_submission'
-          : action === 'referral'
-            ? 'tracking_referral'
-            : action === 'evaluate_tracker'
-              ? 'tracker_eval'
-              : 'postback_ingest';
-
-    const rl = evaluateRateLimitAndDdosShield(meta.ip, bucket);
+        : action === 'telemetry' || action === 'status'
+          ? 'tracker_eval'
+          : 'postback_ingest';
+    const rl = await enforceUpstashDistributedRateLimit(meta.ip, bucket);
     const rlHeaders = buildRateLimitResponseHeaders(rl);
     if (!rl.allowed) {
       return NextResponse.json(
@@ -236,7 +120,8 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const wafCheck = inspectPayloadForMaliciousPatterns(body, 'body');
+    const queryEntries = Object.fromEntries(sp.entries());
+    const wafCheck = inspectPayloadForMaliciousPatterns(queryEntries, 'query');
     if (!wafCheck.safe) {
       return NextResponse.json(
         {
@@ -250,7 +135,232 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === 'click') {
-      const clickResult = processTrackingClickIngestion({
+      const campaignId =
+        sp.get('campaign_id') || sp.get('campaignId') || 'CMP-8492';
+      const offerId = sp.get('offer_id') || sp.get('offerId') || undefined;
+      const upiId = sp.get('upi_id') || sp.get('upiId') || undefined;
+      const subId = sp.get('sub_id') || sp.get('subId') || undefined;
+      const source = sp.get('source') || undefined;
+
+      const clickResult = await processTrackingClickIngestion({
+        campaignId,
+        offerId,
+        upiId,
+        subId,
+        source,
+        ip: meta.ip,
+        userAgent: meta.userAgent,
+        country: meta.country,
+      });
+
+      if (sp.get('redirect') === '1' && clickResult.redirectUrl) {
+        return NextResponse.redirect(clickResult.redirectUrl, 302);
+      }
+
+      return NextResponse.json(
+        {
+          ok: clickResult.ok,
+          engine: 'CrosX Multi-Protocol Tracking Engine v2.4',
+          action: 'click_attribution',
+          click: clickResult.click,
+          redirectUrl: clickResult.redirectUrl,
+          clientContext: meta,
+        },
+        { status: clickResult.statusCode, headers: rlHeaders }
+      );
+    }
+
+    if (action === 'pixel') {
+      const clickId =
+        sp.get('click_id') || sp.get('clickId') || `cx_clk_pxl_${Date.now()}`;
+      const campaignId =
+        sp.get('campaign_id') || sp.get('campaignId') || 'CMP-8492';
+      const offerId = sp.get('offer_id') || sp.get('offerId') || undefined;
+      const event = sp.get('event') || 'kyc_approved';
+      const payout = sp.get('payout') ? Number(sp.get('payout')) : undefined;
+      const txnId =
+        sp.get('txn_id') || sp.get('tx_id') || `tx_pxl_${Date.now()}`;
+      const upiId = sp.get('upi_id') || sp.get('upiId') || undefined;
+      const subId = sp.get('sub_id') || sp.get('subId') || undefined;
+
+      await processTrackingPostbackIngestion({
+        protocol: 'Browser Pixel',
+        mode: 'production',
+        clickId,
+        offerId,
+        campaignId,
+        event,
+        payout,
+        status: 'approved',
+        txnId,
+        upiId,
+        subId,
+        ip: meta.ip,
+        enforceIpWhitelist: false,
+        providedSignature:
+          sp.get('sig') ||
+          sp.get('signature') ||
+          req.headers.get('x-crosx-signature'),
+      });
+
+      return new NextResponse(TRANSPARENT_1X1_GIF, {
+        status: 200,
+        headers: {
+          ...rlHeaders,
+          'Content-Type': 'image/gif',
+          'Cache-Control':
+            'no-store, no-cache, must-revalidate, proxy-revalidate',
+          'X-CrosX-Tracking-Protocol': 'Browser Pixel',
+          'X-CrosX-Click-Id': clickId,
+        },
+      });
+    }
+
+    if (action === 'telemetry' || action === 'status') {
+      const store = await loadBackendStoreFromSupabase();
+      const ipCheck = verifyPostbackIpWhitelist(meta.ip, store.ipWhitelist);
+      return NextResponse.json(
+        {
+          ok: true,
+          engine: 'CrosX Multi-Protocol Tracking Engine v2.4',
+          engineBootTimestamp: store.engineBootTimestamp,
+          totalProcessedEvents: store.totalProcessedEvents,
+          supportedProtocols: [
+            'S2S',
+            'GET',
+            'Browser Pixel',
+            'CRM',
+            'Offer Code',
+          ],
+          postbackConfig: store.postbackConfig,
+          activeWhitelistRules: store.ipWhitelist.filter(
+            (r) => r.status === 'active'
+          ).length,
+          callerIpContext: {
+            maskedIp: meta.maskedIp,
+            ipSource: meta.ipSource,
+            whitelisted: ipCheck.allowed,
+            matchedCidr: ipCheck.matchedCidr,
+          },
+          recentTelemetryLogs: store.trackingTelemetryLogs.slice(0, 20),
+        },
+        { headers: rlHeaders }
+      );
+    }
+
+    const protocol = normalizeProtocol(
+      sp.get('protocol') || sp.get('method') || 'GET'
+    );
+    const postbackResult = await processTrackingPostbackIngestion({
+      protocol,
+      mode: (sp.get('mode') as 'simulation' | 'production') || 'production',
+      clickId:
+        sp.get('click_id') || sp.get('clickId') || sp.get('c') || undefined,
+      offerId: sp.get('offer_id') || sp.get('offerId') || undefined,
+      campaignId: sp.get('campaign_id') || sp.get('campaignId') || undefined,
+      event: sp.get('event') || undefined,
+      payout: sp.get('payout') ? Number(sp.get('payout')) : undefined,
+      status:
+        (sp.get('status') as 'approved' | 'pending' | 'rejected') || 'approved',
+      txnId:
+        sp.get('txn_id') || sp.get('tx_id') || sp.get('txnId') || undefined,
+      upiId: sp.get('upi_id') || sp.get('upiId') || undefined,
+      subId: sp.get('sub_id') || sp.get('subId') || sp.get('x') || undefined,
+      offerCode: sp.get('offer_code') || sp.get('offerCode') || undefined,
+      callbackUrl: sp.get('callback_url') || sp.get('callbackUrl') || undefined,
+      ip: meta.ip,
+      enforceIpWhitelist: sp.get('enforce_ip') === '1',
+      providedSignature:
+        sp.get('sig') ||
+        sp.get('signature') ||
+        req.headers.get('x-crosx-signature'),
+    });
+
+    return NextResponse.json(
+      {
+        engine: 'CrosX Multi-Protocol Tracking Engine v2.4',
+        protocol,
+        ...postbackResult,
+      },
+      { status: postbackResult.statusCode, headers: rlHeaders }
+    );
+  } catch (err) {
+    if (err instanceof UpstashConfigurationError) {
+      return NextResponse.json(
+        { ok: false, error: err.message },
+        { status: err.statusCode }
+      );
+    }
+    return NextResponse.json(
+      {
+        ok: false,
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Failed to process GET tracking request.',
+      },
+      { status: 500 }
+    );
+  }
+}
+
+export async function POST(req: NextRequest) {
+  try {
+    const rawBody = await req.json();
+    const parsed = TrackingPostBodySchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: parsed.error.issues.map((i) => i.message).join(' '),
+        },
+        { status: 400 }
+      );
+    }
+
+    const body = parsed.data;
+    const action = (body.action || 'postback').trim().toLowerCase();
+    const meta = resolveTrackingRequestMetadata(req);
+
+    const bucket =
+      action === 'click'
+        ? 'tracking_click'
+        : action === 'submission'
+          ? 'tracking_submission'
+          : action === 'referral'
+            ? 'tracking_referral'
+            : action === 'evaluate_tracker'
+              ? 'tracker_eval'
+              : 'postback_ingest';
+
+    const rl = await enforceUpstashDistributedRateLimit(meta.ip, bucket);
+    const rlHeaders = buildRateLimitResponseHeaders(rl);
+    if (!rl.allowed) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: rl.reason,
+          securityShield: 'RATE_LIMIT_OR_DDOS_QUARANTINE',
+        },
+        { status: 429, headers: rlHeaders }
+      );
+    }
+
+    const wafCheck = inspectPayloadForMaliciousPatterns(rawBody, 'body');
+    if (!wafCheck.safe) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: wafCheck.reason,
+          threatCategory: wafCheck.threatCategory,
+          securityShield: 'WAF_BLOCKED',
+        },
+        { status: 403, headers: rlHeaders }
+      );
+    }
+
+    if (action === 'click') {
+      const clickResult = await processTrackingClickIngestion({
         campaignId: String(body.campaignId || body.campaign_id || 'CMP-8492'),
         offerId: body.offerId ? String(body.offerId) : undefined,
         clickId: body.clickId ? String(body.clickId) : undefined,
@@ -271,7 +381,7 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === 'submission') {
-      const subResult = processTrackingSubmissionIntake({
+      const subResult = await processTrackingSubmissionIntake({
         campaignId: String(body.campaignId || body.campaign_id || ''),
         templateId: body.templateId ? String(body.templateId) : undefined,
         userName: body.userName ? String(body.userName) : undefined,
@@ -286,7 +396,7 @@ export async function POST(req: NextRequest) {
             : undefined,
         subId: body.subId ? String(body.subId) : undefined,
         clickId: body.clickId ? String(body.clickId) : undefined,
-        userData: body.userData as Record<string, string | number | boolean> | undefined,
+        userData: body.userData,
         ipAddress: body.ipAddress ? String(body.ipAddress) : meta.ip,
         userAgent: meta.userAgent,
       });
@@ -300,14 +410,18 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === 'referral') {
-      const refResult = processReferralRegistration({
+      const refResult = await processReferralRegistration({
         campaignId: String(body.campaignId || body.campaign_id || ''),
         referrerUpi: String(body.referrerUpi || body.referrer_upi || ''),
         referredUpi: String(body.referredUpi || body.referred_upi || ''),
         referredUser: body.referredUser ? String(body.referredUser) : undefined,
-        referredEmail: body.referredEmail ? String(body.referredEmail) : undefined,
+        referredEmail: body.referredEmail
+          ? String(body.referredEmail)
+          : undefined,
         referrerUser: body.referrerUser ? String(body.referrerUser) : undefined,
-        referrerEmail: body.referrerEmail ? String(body.referrerEmail) : undefined,
+        referrerEmail: body.referrerEmail
+          ? String(body.referrerEmail)
+          : undefined,
       });
       return NextResponse.json(
         {
@@ -320,7 +434,7 @@ export async function POST(req: NextRequest) {
 
     if (action === 'evaluate_tracker') {
       const mode = body.mode === 'referral' ? 'referral' : 'campaign';
-      const result = evaluateServerSideTrackerStatus({
+      const result = await evaluateServerSideTrackerStatus({
         mode,
         campaignId: body.campaignId ? String(body.campaignId) : undefined,
         offerId: body.offerId ? String(body.offerId) : undefined,
@@ -341,9 +455,9 @@ export async function POST(req: NextRequest) {
     const protocol = normalizeProtocol(
       body.method || body.protocol ? String(body.method || body.protocol) : 'S2S'
     );
-    const postbackResult = processTrackingPostbackIngestion({
+    const postbackResult = await processTrackingPostbackIngestion({
       protocol,
-      mode: (body.mode as 'simulation' | 'production') || 'production',
+      mode: body.mode === 'simulation' ? 'simulation' : 'production',
       clickId:
         body.clickId || body.click_id
           ? String(body.clickId || body.click_id)
@@ -361,14 +475,19 @@ export async function POST(req: NextRequest) {
           ? String(body.event || body.event_type)
           : undefined,
       payout: body.payout !== undefined ? Number(body.payout) : undefined,
-      status:
-        (body.status as 'approved' | 'pending' | 'rejected' | undefined) || 'approved',
+      status: body.status || 'approved',
       txnId:
         body.txId || body.txnId || body.txn_id || body.tx_id
           ? String(body.txId || body.txnId || body.txn_id || body.tx_id)
           : undefined,
-      upiId: body.upiId || body.upi_id ? String(body.upiId || body.upi_id) : undefined,
-      subId: body.subId || body.sub_id ? String(body.subId || body.sub_id) : undefined,
+      upiId:
+        body.upiId || body.upi_id
+          ? String(body.upiId || body.upi_id)
+          : undefined,
+      subId:
+        body.subId || body.sub_id
+          ? String(body.subId || body.sub_id)
+          : undefined,
       offerCode:
         body.offerCode || body.offer_code
           ? String(body.offerCode || body.offer_code)
@@ -396,6 +515,12 @@ export async function POST(req: NextRequest) {
       { status: postbackResult.statusCode, headers: rlHeaders }
     );
   } catch (err) {
+    if (err instanceof UpstashConfigurationError) {
+      return NextResponse.json(
+        { ok: false, error: err.message },
+        { status: err.statusCode }
+      );
+    }
     return NextResponse.json(
       {
         ok: false,

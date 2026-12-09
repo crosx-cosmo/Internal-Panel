@@ -55,7 +55,7 @@ export interface ProvisionedAdminAccount {
   twoFactorEnabled: boolean;
   totpDemoCode: string;
   sessionTimeoutMinutes: number;
-  passwordPlainForProvisionedVerify: string;
+  passwordHash?: string;
   createdAt: string;
   lastLoginAt: string | null;
 }

@@ -547,6 +547,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           >
             <div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full bg-[#111111] text-xs font-bold text-white">
               {profile.avatarUrl ? (
+                // eslint-disable-next-line @next/next/no-img-element
                 <img
                   src={profile.avatarUrl}
                   alt={displayFullName}
@@ -725,6 +726,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 >
                   <span className="flex h-7.5 w-7.5 items-center justify-center overflow-hidden rounded-full bg-gradient-to-br from-[#B9160A] to-[#EA4310] text-xs font-bold text-white shadow-xs">
                     {profile.avatarUrl ? (
+                      // eslint-disable-next-line @next/next/no-img-element
                       <img
                         data-testid="top-profile-avatar-img"
                         src={profile.avatarUrl}
@@ -752,6 +754,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 <div className="flex items-center gap-3 rounded-2xl bg-[#F8F5F0] dark:bg-neutral-900/90 px-3.5 py-3 mb-1.5 border border-black/[0.04] dark:border-white/[0.06]">
                   <div className="flex h-10.5 w-10.5 shrink-0 items-center justify-center overflow-hidden rounded-full bg-[#111111] text-sm font-bold text-white shadow-sm">
                     {profile.avatarUrl ? (
+                      // eslint-disable-next-line @next/next/no-img-element
                       <img
                         src={profile.avatarUrl}
                         alt={displayFullName}

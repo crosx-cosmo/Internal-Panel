@@ -2,7 +2,10 @@ import crypto from 'node:crypto';
 import type { CampaignRecord } from './crosx-logic';
 import type { ClickRecord } from './mock-data';
 
-const EPHEMERAL_MASTER_KEY = crypto.randomBytes(32);
+import {
+  checkUpstashRateLimit,
+  type UpstashRateLimitBucket,
+} from './upstash-redis';
 
 function getServerMasterKey(): Buffer {
   if (typeof window !== 'undefined') {
@@ -11,18 +14,55 @@ function getServerMasterKey(): Buffer {
     );
   }
   const rawSecret =
+    process.env.CROSX_SESSION_SECRET ||
     process.env.SUPABASE_SERVICE_ROLE_KEY ||
     process.env.TURNSTILE_SECRET_KEY ||
-    process.env.CROSX_ADMIN_PASSWORD ||
-    '';
+    'crosx_serverless_default_kdf_domain_v1';
 
-  if (rawSecret.trim().length >= 8) {
-    return crypto
-      .createHash('sha256')
-      .update(`crosx_military_kdf_v1:${rawSecret.trim()}`)
-      .digest();
+  return crypto
+    .createHash('sha256')
+    .update(`crosx_military_kdf_v1:${rawSecret.trim()}`)
+    .digest();
+}
+
+/**
+ * Hashes an administrator password using scrypt (N=16384, r=8, p=1) with a 16-byte CSPRNG salt.
+ * Never store or compare plain-text administrator passwords.
+ */
+export function hashAdminPasswordScrypt(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto
+    .scryptSync(password, salt, 64, { N: 16384, r: 8, p: 1 })
+    .toString('hex');
+  return `scrypt$16384$8$1$${salt}$${derived}`;
+}
+
+/**
+ * Verifies an administrator password against a stored scrypt hash using constant-time comparison.
+ */
+export function verifyAdminPasswordScrypt(
+  password: string,
+  storedHash: string
+): boolean {
+  if (!password || !storedHash || !storedHash.startsWith('scrypt$')) {
+    return false;
   }
-  return EPHEMERAL_MASTER_KEY;
+  const parts = storedHash.split('$');
+  if (parts.length !== 6) return false;
+  const [, nStr, rStr, pStr, salt, expectedHex] = parts;
+  const N = Number(nStr) || 16384;
+  const r = Number(rStr) || 8;
+  const p = Number(pStr) || 1;
+  if (!salt || !expectedHex || expectedHex.length !== 128) return false;
+
+  try {
+    const derived = crypto.scryptSync(password, salt, 64, { N, r, p });
+    const expectedBuf = Buffer.from(expectedHex, 'hex');
+    if (derived.length !== expectedBuf.length) return false;
+    return crypto.timingSafeEqual(derived, expectedBuf);
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -464,16 +504,10 @@ const BUCKET_POLICY: Record<
   admin_mutation: { maxRequests: 90, windowMs: 60_000, jammerThreshold: 200 },
 };
 
-interface SlidingWindowEntry {
+export interface SlidingWindowEntry {
   timestamps: number[];
   quarantinedUntilMs: number;
   violations: number;
-}
-
-const rateLimitRegistry = new Map<string, SlidingWindowEntry>();
-
-export function resetRateLimiterForTests(): void {
-  rateLimitRegistry.clear();
 }
 
 export interface RateLimitEvaluationResult {
@@ -488,27 +522,53 @@ export interface RateLimitEvaluationResult {
 }
 
 /**
- * Multi-tier sliding-window rate limiter & anti-DDoS / anti-jammer circuit breaker.
+ * Distributed rate limiter backed by Upstash Redis (@upstash/ratelimit).
+ * Throws UpstashConfigurationError if Redis env vars are missing — never silently falls back to memory.
+ */
+export async function enforceUpstashDistributedRateLimit(
+  clientIp: string,
+  bucket: UpstashRateLimitBucket
+): Promise<RateLimitEvaluationResult> {
+  const res = await checkUpstashRateLimit(bucket, clientIp || '0.0.0.0');
+  const mappedBucket: RateLimitBucketName =
+    bucket === 'login_bruteforce'
+      ? 'auth_login'
+      : bucket === 'api_v1'
+        ? 'admin_mutation'
+        : bucket;
+
+  return {
+    allowed: res.allowed,
+    quarantined: false,
+    bucket: mappedBucket,
+    limit: res.limit,
+    remaining: res.remaining,
+    resetAtEpochSeconds: Math.ceil(res.resetEpochMs / 1000),
+    retryAfterSeconds: res.retryAfterSeconds,
+    reason: res.allowed
+      ? null
+      : `Rate limit exceeded for '${bucket}' (${res.limit} requests per window). Retry after ${res.retryAfterSeconds}s.`,
+  };
+}
+
+/**
+ * Pure, stateless sliding-window evaluator for deterministic unit testing without module-level state.
  */
 export function evaluateRateLimitAndDdosShield(
   clientIp: string,
   bucket: RateLimitBucketName,
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  localState?: Record<string, SlidingWindowEntry>
 ): RateLimitEvaluationResult {
   const cleanIp = (clientIp || '0.0.0.0').trim();
   const policy = BUCKET_POLICY[bucket];
   const key = `${bucket}:${cleanIp}`;
+  const stateStore = localState || {};
 
-  let entry = rateLimitRegistry.get(key);
+  let entry = stateStore[key];
   if (!entry) {
     entry = { timestamps: [], quarantinedUntilMs: 0, violations: 0 };
-    rateLimitRegistry.set(key, entry);
-  }
-
-  // Prevent unbounded memory growth from random IP floods
-  if (rateLimitRegistry.size > 5000) {
-    const oldestKey = rateLimitRegistry.keys().next().value;
-    if (oldestKey) rateLimitRegistry.delete(oldestKey);
+    stateStore[key] = entry;
   }
 
   if (entry.quarantinedUntilMs > nowMs) {
@@ -537,7 +597,6 @@ export function evaluateRateLimitAndDdosShield(
 
   if (count >= policy.jammerThreshold) {
     entry.violations += 1;
-    // Quarantine jammer IP for 5 minutes
     entry.quarantinedUntilMs = nowMs + 5 * 60_000;
     const retryAfterSeconds = 300;
     return {

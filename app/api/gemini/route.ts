@@ -1,5 +1,15 @@
 import { GoogleGenAI, Type } from '@google/genai';
 import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
+
+export const runtime = 'nodejs';
+export const maxDuration = 30;
+
+const GeminiPostSchema = z.object({
+  focusArea: z.string().trim().max(64).optional(),
+  customPrompt: z.string().trim().max(1000).optional(),
+  snapshot: z.record(z.string(), z.unknown()).optional(),
+});
 
 export interface GeminiInsightPayload {
   title: string;
@@ -102,10 +112,21 @@ export async function POST(req: NextRequest) {
   let snapshot: Record<string, unknown> = {};
 
   try {
-    const body = await req.json();
-    focusArea = String(body.focusArea || 'referral_audit');
-    customPrompt = String(body.customPrompt || '').trim();
-    snapshot = (body.snapshot || {}) as Record<string, unknown>;
+    const rawBody = await req.json();
+    const parsedBody = GeminiPostSchema.safeParse(rawBody);
+    if (!parsedBody.success) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: parsedBody.error.issues.map((i) => i.message).join(' '),
+        },
+        { status: 400 }
+      );
+    }
+
+    focusArea = parsedBody.data.focusArea || 'referral_audit';
+    customPrompt = (parsedBody.data.customPrompt || '').trim();
+    snapshot = parsedBody.data.snapshot || {};
 
     const apiKey = process.env.GEMINI_API_KEY;
     const hasValidApiKey =
@@ -203,9 +224,11 @@ export async function POST(req: NextRequest) {
     }
 
     const parsed = JSON.parse(rawText.trim());
-    const validStatus = ['nominal', 'attention_required', 'action_recommended'].includes(
-      parsed.statusAssessment
-    )
+    const validStatus = [
+      'nominal',
+      'attention_required',
+      'action_recommended',
+    ].includes(parsed.statusAssessment)
       ? parsed.statusAssessment
       : 'nominal';
 
