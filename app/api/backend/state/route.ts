@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import {
+  ApiKeyConfigurationError,
   getBackendStateSnapshot,
   applyBackendStoreAction,
   processTrackingClickIngestion,
@@ -10,7 +11,15 @@ import {
   resolveTrackingRequestMetadata,
   verifyProvisionedApiKey,
 } from '@/lib/backend-tracking-engine';
-import { readSessionFromRequest } from '@/lib/session-server';
+import {
+  SessionConfigurationError,
+  verifyRequestSession,
+} from '@/lib/session-server';
+import {
+  roleHasPermission,
+  type AdminPermissionKey,
+  type AdminRoleCode,
+} from '@/lib/auth-rbac';
 import {
   buildRateLimitResponseHeaders,
   enforceUpstashDistributedRateLimit,
@@ -27,34 +36,119 @@ const BackendStateMutationSchema = z.object({
   payload: z.record(z.string(), z.unknown()).optional(),
 });
 
+const PUBLIC_TRACKING_ACTIONS = new Set([
+  'record_click',
+  'submit_lead',
+  'register_referral',
+  'ingest_postback',
+]);
+
+const SUPER_ADMIN_ONLY_ACTIONS = new Set([
+  'reset_store',
+  'create_api_key',
+  'register_api_key',
+  'revoke_api_key',
+  'update_settings',
+  'payments',
+  'add_payment',
+  'create_payment',
+  'update_payment',
+  'add_billing',
+  'update_billing_status',
+]);
+
+const ACTION_ACCESS_POLICY: Record<
+  string,
+  { permission: AdminPermissionKey; apiKeyScope: string }
+> = {
+  add_campaign: { permission: 'campaigns:write', apiKeyScope: 'campaigns:write' },
+  update_campaign: { permission: 'campaigns:write', apiKeyScope: 'campaigns:write' },
+  update_campaign_status: { permission: 'campaigns:write', apiKeyScope: 'campaigns:write' },
+  delete_campaign: { permission: 'campaigns:write', apiKeyScope: 'campaigns:write' },
+  add_referral: { permission: 'referrals:write', apiKeyScope: 'referrals:write' },
+  update_referral_status: { permission: 'referrals:write', apiKeyScope: 'referrals:write' },
+  delete_referral: { permission: 'referrals:write', apiKeyScope: 'referrals:write' },
+  add_tracker: { permission: 'tracker:write', apiKeyScope: 'tracker:write' },
+  update_tracker_status: { permission: 'tracker:write', apiKeyScope: 'tracker:write' },
+  delete_tracker: { permission: 'tracker:write', apiKeyScope: 'tracker:write' },
+  record_tracker_open: { permission: 'tracker:write', apiKeyScope: 'tracker:write' },
+  update_submission_status: { permission: 'submissions:write', apiKeyScope: 'submissions:write' },
+  update_conversion_status: { permission: 'conversions:write', apiKeyScope: 'conversions:write' },
+  update_postback_config: { permission: 'postback:manage', apiKeyScope: 'postbacks:trigger' },
+  add_ip_whitelist: { permission: 'postback:manage', apiKeyScope: 'postbacks:trigger' },
+  toggle_ip_status: { permission: 'postback:manage', apiKeyScope: 'postbacks:trigger' },
+  delete_ip_whitelist: { permission: 'postback:manage', apiKeyScope: 'postbacks:trigger' },
+  add_template: { permission: 'templates:manage', apiKeyScope: 'templates:write' },
+  update_template: { permission: 'templates:manage', apiKeyScope: 'templates:write' },
+  delete_template: { permission: 'templates:manage', apiKeyScope: 'templates:write' },
+};
+
 function verifyMutationOriginOrHeader(req: NextRequest): boolean {
-  const customHeader = req.headers.get('x-requested-with');
-  if (customHeader && customHeader.trim().length > 0) {
-    return true;
-  }
   const origin = req.headers.get('origin');
-  if (!origin) return true;
+  if (!origin) return false;
   try {
     const parsedOrigin = new URL(origin);
     const forwardedHost =
       req.headers.get('x-forwarded-host') || req.headers.get('host') || '';
-    if (!forwardedHost) return true;
+    if (!forwardedHost) return false;
     return parsedOrigin.host === forwardedHost.split(',')[0].trim();
   } catch {
     return false;
   }
 }
 
-export async function GET() {
+function sanitizeSnapshotForRole(
+  snapshot: Awaited<ReturnType<typeof getBackendStateSnapshot>>,
+  roleCode?: AdminRoleCode | null
+) {
+  const isSuperAdmin = roleCode === 'super_admin';
+  return {
+    ...snapshot,
+    apiKeys: snapshot.apiKeys.map((key) => {
+      const sanitized: Record<string, unknown> = {
+        id: key.id,
+        name: key.name,
+        environment: key.environment,
+        scopes: key.scopes,
+        status: key.status,
+        createdAt: key.createdAt,
+        lastUsed: key.lastUsed,
+        maskedKey: isSuperAdmin ? key.maskedKey : '••••••••••••••••',
+      };
+      if (isSuperAdmin) {
+        sanitized.prefix = key.prefix;
+      }
+      return sanitized;
+    }),
+  };
+}
+
+export async function GET(req: NextRequest) {
   try {
-    const snapshot = await getBackendStateSnapshot();
+    const session = await verifyRequestSession(req);
+    if (!session) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: 'Unauthorized: Active administrator session required.',
+        },
+        { status: 401 }
+      );
+    }
+
+    const rawSnapshot = await getBackendStateSnapshot();
+    const snapshot = sanitizeSnapshotForRole(rawSnapshot, session.roleCode);
     return NextResponse.json({
       ok: true,
       timestampUtc: new Date().toISOString(),
       snapshot,
     });
   } catch (err) {
-    if (err instanceof UpstashConfigurationError) {
+    if (
+      err instanceof UpstashConfigurationError ||
+      err instanceof SessionConfigurationError ||
+      err instanceof ApiKeyConfigurationError
+    ) {
       return NextResponse.json(
         { ok: false, error: err.message },
         { status: err.statusCode }
@@ -79,7 +173,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         {
           ok: false,
-          error: 'Cross-origin state mutation blocked by origin guard.',
+          error: 'Cross-origin state mutation blocked by strict Origin CSRF guard.',
         },
         { status: 403 }
       );
@@ -99,9 +193,21 @@ export async function POST(req: NextRequest) {
 
     const { action, payload = {} } = parsed.data;
     const meta = resolveTrackingRequestMetadata(req);
+
+    const rateLimitBucket =
+      action === 'record_click'
+        ? 'tracking_click'
+        : action === 'submit_lead'
+          ? 'tracking_submission'
+          : action === 'register_referral'
+            ? 'tracking_referral'
+            : action === 'ingest_postback'
+              ? 'postback_ingest'
+              : 'admin_mutation';
+
     const rl = await enforceUpstashDistributedRateLimit(
       meta.ip,
-      'admin_mutation'
+      rateLimitBucket
     );
     const rlHeaders = buildRateLimitResponseHeaders(rl);
     if (!rl.allowed) {
@@ -123,151 +229,286 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    if (action === 'record_click') {
-      const result = await processTrackingClickIngestion({
-        campaignId: String(payload.campaignId || ''),
-        offerId: payload.offerId ? String(payload.offerId) : undefined,
-        clickId: payload.clickId ? String(payload.clickId) : undefined,
-        upiId: payload.upiId ? String(payload.upiId) : undefined,
-        subId: payload.subId ? String(payload.subId) : undefined,
-        source: payload.source ? String(payload.source) : undefined,
-        ip: payload.ipAddress
-          ? String(payload.ipAddress)
-          : payload.ip
-            ? String(payload.ip)
-            : meta.ip,
-        userAgent: meta.userAgent,
-        country: payload.country ? String(payload.country) : meta.country,
-      });
-      return NextResponse.json(
-        {
-          ok: result.ok,
-          result,
-          snapshot: await getBackendStateSnapshot(),
-        },
-        { status: result.statusCode, headers: rlHeaders }
-      );
-    }
+    if (PUBLIC_TRACKING_ACTIONS.has(action)) {
+      const optionalSession = await verifyRequestSession(req);
 
-    if (action === 'submit_lead') {
-      const result = await processTrackingSubmissionIntake({
-        campaignId: String(payload.campaignId || ''),
-        templateId: payload.templateId ? String(payload.templateId) : undefined,
-        userName: payload.userName ? String(payload.userName) : undefined,
-        leadEmail: payload.leadEmail ? String(payload.leadEmail) : undefined,
-        mobileNumber: payload.mobileNumber
-          ? String(payload.mobileNumber)
-          : undefined,
-        upiId: payload.upiId ? String(payload.upiId) : undefined,
-        subId: payload.subId ? String(payload.subId) : undefined,
-        clickId: payload.clickId ? String(payload.clickId) : undefined,
-        referralId: payload.referralId ? String(payload.referralId) : undefined,
-        userData: payload.userData as
-          | Record<string, string | number | boolean>
-          | undefined,
-        ipAddress: payload.ipAddress ? String(payload.ipAddress) : meta.ip,
-        userAgent: meta.userAgent,
-      });
-      return NextResponse.json(
-        {
-          ok: result.ok,
-          result,
-          snapshot: await getBackendStateSnapshot(),
-        },
-        { status: result.statusCode, headers: rlHeaders }
-      );
-    }
+      if (action === 'record_click') {
+        const result = await processTrackingClickIngestion({
+          campaignId: String(payload.campaignId || ''),
+          offerId: payload.offerId ? String(payload.offerId) : undefined,
+          clickId: payload.clickId ? String(payload.clickId) : undefined,
+          upiId: payload.upiId ? String(payload.upiId) : undefined,
+          subId: payload.subId ? String(payload.subId) : undefined,
+          source: payload.source ? String(payload.source) : undefined,
+          ip: payload.ipAddress
+            ? String(payload.ipAddress)
+            : payload.ip
+              ? String(payload.ip)
+              : meta.ip,
+          userAgent: meta.userAgent,
+          country: payload.country ? String(payload.country) : meta.country,
+        });
+        return NextResponse.json(
+          {
+            ok: result.ok,
+            result,
+            ...(optionalSession
+              ? {
+                  snapshot: sanitizeSnapshotForRole(
+                    await getBackendStateSnapshot(),
+                    optionalSession.roleCode
+                  ),
+                }
+              : {}),
+          },
+          { status: result.statusCode, headers: rlHeaders }
+        );
+      }
 
-    if (action === 'register_referral') {
-      const result = await processReferralRegistration({
-        campaignId: String(payload.campaignId || ''),
-        referrerUpi: String(payload.referrerUpi || ''),
-        referredUpi: String(payload.referredUpi || ''),
-        referredUser: payload.referredUser
-          ? String(payload.referredUser)
-          : undefined,
-        referredEmail: payload.referredEmail
-          ? String(payload.referredEmail)
-          : undefined,
-        referrerUser: payload.referrerUser
-          ? String(payload.referrerUser)
-          : undefined,
-        referrerEmail: payload.referrerEmail
-          ? String(payload.referrerEmail)
-          : undefined,
-      });
-      return NextResponse.json(
-        {
-          ok: result.ok,
-          result,
-          snapshot: await getBackendStateSnapshot(),
-        },
-        { status: result.statusCode, headers: rlHeaders }
-      );
-    }
-
-    if (action === 'ingest_postback') {
-      const result = await processTrackingPostbackIngestion({
-        protocol:
-          ((payload.method || payload.protocol) as TrackingMethod) || 'S2S',
-        mode: (payload.mode as 'simulation' | 'production') || 'production',
-        clickId: payload.clickId ? String(payload.clickId) : undefined,
-        offerId: payload.offerId ? String(payload.offerId) : undefined,
-        campaignId: payload.campaignId ? String(payload.campaignId) : undefined,
-        event: payload.event ? String(payload.event) : undefined,
-        payout:
-          payload.payout !== undefined ? Number(payload.payout) : undefined,
-        status: payload.status as
-          | 'approved'
-          | 'pending'
-          | 'rejected'
-          | undefined,
-        txId:
-          payload.txId || payload.txnId
-            ? String(payload.txId || payload.txnId)
+      if (action === 'submit_lead') {
+        const result = await processTrackingSubmissionIntake({
+          campaignId: String(payload.campaignId || ''),
+          templateId: payload.templateId ? String(payload.templateId) : undefined,
+          userName: payload.userName ? String(payload.userName) : undefined,
+          leadEmail: payload.leadEmail ? String(payload.leadEmail) : undefined,
+          mobileNumber: payload.mobileNumber
+            ? String(payload.mobileNumber)
             : undefined,
-        upiId: payload.upiId ? String(payload.upiId) : undefined,
-        subId: payload.subId ? String(payload.subId) : undefined,
-        offerCode: payload.offerCode ? String(payload.offerCode) : undefined,
-        callbackUrl: payload.callbackUrl
-          ? String(payload.callbackUrl)
-          : undefined,
-        ip: payload.ip ? String(payload.ip) : meta.ip,
-        enforceIpWhitelist: Boolean(payload.enforceIpWhitelist),
-      });
-      return NextResponse.json(
-        {
-          ok: result.ok,
-          result,
-          snapshot: await getBackendStateSnapshot(),
-        },
-        { status: result.statusCode, headers: rlHeaders }
-      );
+          upiId: payload.upiId ? String(payload.upiId) : undefined,
+          subId: payload.subId ? String(payload.subId) : undefined,
+          clickId: payload.clickId ? String(payload.clickId) : undefined,
+          referralId: payload.referralId ? String(payload.referralId) : undefined,
+          userData: payload.userData as
+            | Record<string, string | number | boolean>
+            | undefined,
+          ipAddress: payload.ipAddress ? String(payload.ipAddress) : meta.ip,
+          userAgent: meta.userAgent,
+        });
+        return NextResponse.json(
+          {
+            ok: result.ok,
+            result,
+            ...(optionalSession
+              ? {
+                  snapshot: sanitizeSnapshotForRole(
+                    await getBackendStateSnapshot(),
+                    optionalSession.roleCode
+                  ),
+                }
+              : {}),
+          },
+          { status: result.statusCode, headers: rlHeaders }
+        );
+      }
+
+      if (action === 'register_referral') {
+        const result = await processReferralRegistration({
+          campaignId: String(payload.campaignId || ''),
+          referrerUpi: String(payload.referrerUpi || ''),
+          referredUpi: String(payload.referredUpi || ''),
+          referredUser: payload.referredUser
+            ? String(payload.referredUser)
+            : undefined,
+          referredEmail: payload.referredEmail
+            ? String(payload.referredEmail)
+            : undefined,
+          referrerUser: payload.referrerUser
+            ? String(payload.referrerUser)
+            : undefined,
+          referrerEmail: payload.referrerEmail
+            ? String(payload.referrerEmail)
+            : undefined,
+          referralCode: payload.referralCode
+            ? String(payload.referralCode)
+            : undefined,
+          userPayoutInr:
+            payload.userPayoutInr !== undefined
+              ? Number(payload.userPayoutInr)
+              : undefined,
+          referrerPayoutInr:
+            payload.referrerPayoutInr !== undefined
+              ? Number(payload.referrerPayoutInr)
+              : undefined,
+        });
+        return NextResponse.json(
+          {
+            ok: result.ok,
+            result,
+            ...(optionalSession
+              ? {
+                  snapshot: sanitizeSnapshotForRole(
+                    await getBackendStateSnapshot(),
+                    optionalSession.roleCode
+                  ),
+                }
+              : {}),
+          },
+          { status: result.statusCode, headers: rlHeaders }
+        );
+      }
+
+      if (action === 'ingest_postback') {
+        const result = await processTrackingPostbackIngestion({
+          protocol:
+            ((payload.method || payload.protocol) as TrackingMethod) || 'S2S',
+          mode: (payload.mode as 'simulation' | 'production') || 'production',
+          clickId: payload.clickId ? String(payload.clickId) : undefined,
+          offerId: payload.offerId ? String(payload.offerId) : undefined,
+          campaignId: payload.campaignId ? String(payload.campaignId) : undefined,
+          event: payload.event ? String(payload.event) : undefined,
+          payout:
+            payload.payout !== undefined ? Number(payload.payout) : undefined,
+          status: payload.status as
+            | 'approved'
+            | 'pending'
+            | 'rejected'
+            | undefined,
+          txId:
+            payload.txId || payload.txnId
+              ? String(payload.txId || payload.txnId)
+              : undefined,
+          upiId: payload.upiId ? String(payload.upiId) : undefined,
+          subId: payload.subId ? String(payload.subId) : undefined,
+          offerCode: payload.offerCode ? String(payload.offerCode) : undefined,
+          callbackUrl: payload.callbackUrl
+            ? String(payload.callbackUrl)
+            : undefined,
+          ip: payload.ip ? String(payload.ip) : meta.ip,
+          enforceIpWhitelist: Boolean(payload.enforceIpWhitelist),
+        });
+        return NextResponse.json(
+          {
+            ok: result.ok,
+            result,
+            ...(optionalSession
+              ? {
+                  snapshot: sanitizeSnapshotForRole(
+                    await getBackendStateSnapshot(),
+                    optionalSession.roleCode
+                  ),
+                }
+              : {}),
+          },
+          { status: result.statusCode, headers: rlHeaders }
+        );
+      }
     }
 
-    const session = await readSessionFromRequest(req);
+    const session = await verifyRequestSession(req);
     const apiKeyHeader =
       req.headers.get('authorization') || req.headers.get('x-api-key');
-    const apiKeyVerify = await verifyProvisionedApiKey(apiKeyHeader);
 
-    const actor = session
-      ? `${session.fullName} (${session.roleDisplayName})`
-      : apiKeyVerify.valid && apiKeyVerify.keyRecord
-        ? `API Key (${apiKeyVerify.keyRecord.name})`
-        : 'Administrator (Console Operator)';
+    if (SUPER_ADMIN_ONLY_ACTIONS.has(action)) {
+      if (!session) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: `Unauthorized: Active Super Admin session required for action '${action}'.`,
+          },
+          { status: 401, headers: rlHeaders }
+        );
+      }
+      if (session.roleCode !== 'super_admin') {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: `Forbidden: Super Admin role required for action '${action}'.`,
+          },
+          { status: 403, headers: rlHeaders }
+        );
+      }
+    }
+
+    const accessPolicy = ACTION_ACCESS_POLICY[action];
+    let actor = '';
+
+    if (session) {
+      if (!SUPER_ADMIN_ONLY_ACTIONS.has(action)) {
+        if (!accessPolicy) {
+          if (session.roleCode !== 'super_admin') {
+            return NextResponse.json(
+              {
+                ok: false,
+                error: `Forbidden: Super Admin role required for action '${action}'.`,
+              },
+              { status: 403, headers: rlHeaders }
+            );
+          }
+        } else if (!roleHasPermission(session.roleCode, accessPolicy.permission)) {
+          return NextResponse.json(
+            {
+              ok: false,
+              error: `Forbidden: Role '${session.roleCode}' lacks required '${accessPolicy.permission}' permission for action '${action}'.`,
+            },
+            { status: 403, headers: rlHeaders }
+          );
+        }
+      }
+      actor = `${session.fullName} (${session.roleDisplayName})`;
+    } else if (apiKeyHeader) {
+      if (!accessPolicy) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: `Forbidden: Action '${action}' requires an authenticated Super Admin session.`,
+          },
+          { status: 403, headers: rlHeaders }
+        );
+      }
+      const baseVerify = await verifyProvisionedApiKey(apiKeyHeader);
+      if (!baseVerify.valid || !baseVerify.keyRecord) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: baseVerify.error || 'Unauthorized API key.',
+          },
+          { status: 401, headers: rlHeaders }
+        );
+      }
+      const scopedVerify = await verifyProvisionedApiKey(
+        apiKeyHeader,
+        accessPolicy.apiKeyScope
+      );
+      if (!scopedVerify.valid || !scopedVerify.keyRecord) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error:
+              scopedVerify.error ||
+              `Forbidden: API key lacks required scope '${accessPolicy.apiKeyScope}'.`,
+          },
+          { status: 403, headers: rlHeaders }
+        );
+      }
+      actor = `API Key (${scopedVerify.keyRecord.name})`;
+    } else {
+      return NextResponse.json(
+        {
+          ok: false,
+          error:
+            'Unauthorized: Active administrator session or scoped API key required.',
+        },
+        { status: 401, headers: rlHeaders }
+      );
+    }
 
     const mutationResult = await applyBackendStoreAction(action, payload, actor);
+    const rawSnapshot = await getBackendStateSnapshot();
     return NextResponse.json(
       {
         ok: mutationResult.ok,
         message: mutationResult.message,
         data: mutationResult.data,
-        snapshot: await getBackendStateSnapshot(),
+        snapshot: sanitizeSnapshotForRole(rawSnapshot, session?.roleCode),
       },
       { status: mutationResult.statusCode, headers: rlHeaders }
     );
   } catch (err) {
-    if (err instanceof UpstashConfigurationError) {
+    if (
+      err instanceof UpstashConfigurationError ||
+      err instanceof SessionConfigurationError ||
+      err instanceof ApiKeyConfigurationError
+    ) {
       return NextResponse.json(
         { ok: false, error: err.message },
         { status: err.statusCode }

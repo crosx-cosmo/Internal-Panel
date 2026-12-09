@@ -1,18 +1,31 @@
 import type { Metadata } from 'next';
-import { Geist, Geist_Mono } from 'next/font/google';
+import {
+  Plus_Jakarta_Sans,
+  Bricolage_Grotesque,
+  JetBrains_Mono,
+} from 'next/font/google';
 import './globals.css';
 import { ThemeProvider } from '@/components/theme-provider';
 import { CrosXProviders } from '@/lib/store-context';
 import { Toaster } from 'sonner';
 
-const geistSans = Geist({
+const plusJakartaSans = Plus_Jakarta_Sans({
   subsets: ['latin'],
+  weight: ['400', '500', '600', '700', '800'],
   variable: '--font-geist-sans',
   display: 'swap',
 });
 
-const geistMono = Geist_Mono({
+const bricolageGrotesque = Bricolage_Grotesque({
   subsets: ['latin'],
+  weight: ['600', '700', '800'],
+  variable: '--font-display',
+  display: 'swap',
+});
+
+const jetbrainsMono = JetBrains_Mono({
+  subsets: ['latin'],
+  weight: ['400', '500', '600', '700'],
   variable: '--font-geist-mono',
   display: 'swap',
 });
@@ -44,11 +57,11 @@ export default function RootLayout({
     <html
       lang="en"
       suppressHydrationWarning
-      className={`${geistSans.variable} ${geistMono.variable}`}
+      className={`${plusJakartaSans.variable} ${bricolageGrotesque.variable} ${jetbrainsMono.variable}`}
     >
       <body
         suppressHydrationWarning
-        className="min-h-screen bg-[#F5F1EC] text-[#111111] dark:bg-[#0D0908] dark:text-neutral-100 font-sans antialiased selection:bg-[#E03609] selection:text-white transition-colors duration-200"
+        className="min-h-screen bg-[#F5F1EC] text-[#111111] dark:bg-[#0D0908] dark:text-neutral-100 font-sans antialiased selection:bg-[#FF3B00] selection:text-white transition-colors duration-200"
       >
         <ThemeProvider
           attribute="class"

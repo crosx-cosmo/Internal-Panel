@@ -60,7 +60,10 @@ export async function POST(req: NextRequest) {
     const session = await readSessionFromRequest(req);
 
     if (!session) {
-      const verify = await verifyProvisionedApiKey(authHeader);
+      const verify = await verifyProvisionedApiKey(
+        authHeader,
+        'submissions:write'
+      );
       if (!verify.valid) {
         return NextResponse.json(
           {

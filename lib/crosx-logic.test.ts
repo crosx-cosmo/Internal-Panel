@@ -411,8 +411,14 @@ test('validateTemplatePreviewSubmission and buildDefaultTemplatePreviewValues va
   assert.equal(emptyResult.missingFields.length, 5);
 });
 
-test('buildCampaignPermanentLinks generates Main Advertiser URL, User Submission URL, and Referral URL with error messages when unconfigured', async () => {
-  const { buildCampaignPermanentLinks } = await import('./crosx-logic.ts');
+test('buildCampaignPermanentLinks generates Main Advertiser URL, compact User Submission Short URL (/l/<code>), Referral Short URL (/r/<code>), and buildAdvertiserRedirectUrl maps Click ID to User UPI ID and Sub ID to Referral ID', async () => {
+  const {
+    buildCampaignPermanentLinks,
+    encodeCampaignShortCode,
+    encodeCustomReferralShortCode,
+    resolveCampaignByShortCode,
+    buildAdvertiserRedirectUrl,
+  } = await import('./crosx-logic.ts');
   const links = buildCampaignPermanentLinks(sampleCampaigns[0], {
     templateExists: true,
     templateName: 'Fintech Tier-1 Lead Intake',
@@ -425,17 +431,73 @@ test('buildCampaignPermanentLinks generates Main Advertiser URL, User Submission
   assert.equal(links.trackingUrl.errorMessage, null);
   assert.equal(links.trackingUrl.url.includes('CMP-101'), true);
 
+  const expectedSubCode = encodeCampaignShortCode(sampleCampaigns[0], 'submission');
+  assert.equal(expectedSubCode.length, 8);
   assert.equal(links.userSubmissionUrl.label, '2. User Submission URL');
   assert.equal(links.userSubmissionUrl.shortLabel, 'User Submission URL');
   assert.equal(links.userSubmissionUrl.configured, true);
-  assert.equal(links.userSubmissionUrl.appRoute.includes('/track/campaign?offer_id=OFR-8101'), true);
-  assert.equal(links.userSubmissionUrl.url.includes('tpl=TPL-01'), true);
+  assert.equal(links.userSubmissionUrl.appRoute, `/l/${expectedSubCode}`);
+  assert.equal(links.userSubmissionUrl.url, `https://admin.as.crosx.in/l/${expectedSubCode}`);
+  assert.equal(
+    links.userSubmissionUrl.alternateShortUrl,
+    `https://admin.as.crosx.in/go/${expectedSubCode}`
+  );
+  assert.equal(links.userSubmissionUrl.url.includes('?'), false);
 
+  const expectedRefCode = encodeCampaignShortCode(sampleCampaigns[0], 'referral');
+  assert.equal(expectedRefCode.length, 8);
   assert.equal(links.referralLink.label, '3. Referral URL');
   assert.equal(links.referralLink.shortLabel, 'Referral URL');
   assert.equal(links.referralLink.configured, true);
-  assert.equal(links.referralLink.appRoute.includes('/track/referral?offer_id=OFR-8101'), true);
-  assert.equal(links.referralLink.url.includes('ref_id=PRT-204'), true);
+  assert.equal(links.referralLink.appRoute, `/r/${expectedRefCode}`);
+  assert.equal(links.referralLink.url, `https://admin.as.crosx.in/r/${expectedRefCode}`);
+  assert.equal(links.referralLink.url.includes('?'), false);
+
+  // Short code resolution & custom referral short code
+  const resolvedSub = resolveCampaignByShortCode(expectedSubCode, sampleCampaigns);
+  assert.equal(resolvedSub?.campaign.id, sampleCampaigns[0].id);
+  assert.equal(resolvedSub?.mode, 'submission');
+
+  const resolvedRef = resolveCampaignByShortCode(expectedRefCode, sampleCampaigns);
+  assert.equal(resolvedRef?.campaign.id, sampleCampaigns[0].id);
+  assert.equal(resolvedRef?.mode, 'referral');
+
+  const customSplitCode = encodeCustomReferralShortCode({
+    campaignId: sampleCampaigns[0].id,
+    referrerUpi: 'influencer@okaxis',
+    userPayoutInr: 400,
+    referrerPayoutInr: 200,
+  });
+  assert.equal(customSplitCode.length, 8);
+
+  // Advertiser Destination Redirect URL: Click ID = User UPI ID, Sub ID = Referral ID
+  const redirectWithMacros = buildAdvertiserRedirectUrl(
+    {
+      id: 'CMP-8492',
+      offerId: 'OFR-8492',
+      trackingUrl: 'https://trk.hiqmobi.com/click?offer_id={offer_id}&c={c}&x={x}',
+      trackingMethod: 'S2S',
+    },
+    'User.Cashback@okaxis',
+    customSplitCode
+  );
+  assert.equal(
+    redirectWithMacros,
+    `https://trk.hiqmobi.com/click?offer_id=OFR-8492&c=${encodeURIComponent('user.cashback@okaxis')}&x=${customSplitCode}`
+  );
+
+  const redirectPlainUrl = buildAdvertiserRedirectUrl(
+    {
+      id: 'CMP-8492',
+      offerId: 'OFR-8492',
+      trackingUrl: 'https://advertiser.in/offer/8492',
+      trackingMethod: 'S2S',
+    },
+    'rahul@ybl',
+    null
+  );
+  assert.equal(redirectPlainUrl.includes('click_id=rahul%40ybl'), true);
+  assert.equal(redirectPlainUrl.includes('sub_id=direct'), true);
 
   // Unconfigured template and disabled referral produce clear error messages
   const unconfiguredLinks = buildCampaignPermanentLinks(
@@ -1927,6 +1989,9 @@ test('backend-tracking-engine enforces CIDR IP whitelist matching, SSRF callback
   const ssrfMetadata = validateSafeOutboundCallbackUrl('http://169.254.169.254/latest/meta-data/');
   assert.equal(ssrfMetadata.valid, false);
 
+  process.env.API_KEY_PEPPER = 'test_api_key_pepper_secret_32_bytes_minimum_value';
+  process.env.CROSX_SESSION_SECRET = 'test_session_secret_32_characters_minimum_length';
+
   await applyBackendStoreAction(
     'register_api_key',
     {
@@ -1972,6 +2037,36 @@ test('backend-tracking-engine enforces CIDR IP whitelist matching, SSRF callback
   );
   assert.equal(validKey.valid, true);
   assert.equal(validKey.keyRecord?.id, 'KEY-901');
+
+  const forgedPrefixKey = await verifyProvisionedApiKey(
+    'Bearer cx_live_98a7_forged_prefix_guess',
+    'campaigns:read',
+    store
+  );
+  assert.equal(forgedPrefixKey.valid, false);
+
+  const serverCreatedRes = await applyBackendStoreAction(
+    'create_api_key',
+    {
+      name: 'Server CSPRNG Key',
+      environment: 'live',
+      scopes: ['payments:write'],
+    },
+    store
+  );
+  assert.equal(serverCreatedRes.ok, true);
+  const createdPayload = serverCreatedRes.data as {
+    record: { id: string };
+    rawSecret: string;
+  };
+  assert.equal(typeof createdPayload.rawSecret, 'string');
+  assert.equal(createdPayload.rawSecret.length >= 64, true);
+  const verifiedServerKey = await verifyProvisionedApiKey(
+    `Bearer ${createdPayload.rawSecret}`,
+    'payments:write',
+    store
+  );
+  assert.equal(verifiedServerKey.valid, true);
 
   const insufficientScope = await verifyProvisionedApiKey(
     'Bearer cx_test_11223344556677889900aabbccddeeff',

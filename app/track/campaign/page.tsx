@@ -31,6 +31,7 @@ import {
   validateTemplatePreviewSubmission,
   getSelectOptionsForTemplateField,
   getCampaignUnitPayoutInINR,
+  resolveCampaignEventDisplayName,
   type TrackerTimelineMilestoneStatus,
 } from '@/lib/crosx-logic';
 import { ThemedSelect } from '@/components/ui/themed-select';
@@ -126,7 +127,7 @@ function UniversalCampaignTrackerContent() {
   }, [campaigns, eligibleCampaigns, urlOfferId, urlCampaignId]);
 
   const [selectedCampaignId, setSelectedCampaignId] = useState<string>(
-    initialCampaign?.id || 'CMP-8492'
+    initialCampaign?.id || ''
   );
   const [upiInput, setUpiInput] = useState<string>('');
   const [submittedUpi, setSubmittedUpi] = useState<string>('');
@@ -267,7 +268,7 @@ function UniversalCampaignTrackerContent() {
         rawUpiId: submittedUpi,
         clickId: urlClickId && !urlClickId.includes('{') ? urlClickId : undefined,
         subId: urlSubId && !urlSubId.includes('{') ? urlSubId : undefined,
-        sessionInitiatedAt: clientContext?.timestampUtc || '2026-10-18T08:30:00Z',
+        sessionInitiatedAt: clientContext?.timestampUtc || new Date().toISOString(),
       },
       {
         campaigns,
@@ -710,7 +711,11 @@ function UniversalCampaignTrackerContent() {
                     {trackerEvaluation.campaign?.offerId}
                   </div>
                   <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                    Payable Event: {trackerEvaluation.campaign?.payableEventId}
+                    Payable Event:{' '}
+                    {resolveCampaignEventDisplayName(
+                      selectedCampaign,
+                      trackerEvaluation.campaign?.payableEventId
+                    )}
                   </div>
                 </div>
 

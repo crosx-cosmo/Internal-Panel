@@ -396,8 +396,11 @@ export function DashboardView() {
 
         {/* 3. Total Campaign */}
         <motion.div
-          whileHover={{ y: -3, scale: 1.006 }}
-          transition={{ duration: 0.18 }}
+          initial={{ opacity: 0, y: 16 }}
+          animate={{ opacity: 1, y: 0 }}
+          whileHover={{ y: -4, scale: 1.01 }}
+          whileTap={{ scale: 0.995 }}
+          transition={{ duration: 0.28, delay: 0.08, ease: [0.22, 1, 0.36, 1] }}
           data-testid="kpi-card-total-campaign"
           onClick={() => setActiveSection('campaign-all')}
           className="crosx-bento-item crosx-bento-card rounded-[26px] border border-black/[0.05] bg-white dark:bg-[#16110F] dark:border-white/[0.08] p-6 sm:p-7 flex flex-col justify-between cursor-pointer"
@@ -433,8 +436,11 @@ export function DashboardView() {
 
         {/* 4. Active Campaign */}
         <motion.div
-          whileHover={{ y: -3, scale: 1.006 }}
-          transition={{ duration: 0.18 }}
+          initial={{ opacity: 0, y: 16 }}
+          animate={{ opacity: 1, y: 0 }}
+          whileHover={{ y: -4, scale: 1.01 }}
+          whileTap={{ scale: 0.995 }}
+          transition={{ duration: 0.28, delay: 0.12, ease: [0.22, 1, 0.36, 1] }}
           data-testid="kpi-card-active-campaign"
           onClick={() => setActiveSection('campaign-all')}
           className="crosx-bento-item crosx-bento-card rounded-[26px] border border-black/[0.05] bg-white dark:bg-[#16110F] dark:border-white/[0.08] p-6 sm:p-7 flex flex-col justify-between cursor-pointer"

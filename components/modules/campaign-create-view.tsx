@@ -31,6 +31,7 @@ import {
   Tablet,
   Monitor,
   CheckCircle2,
+  Copy,
 } from 'lucide-react';
 import { useCrosXStore } from '@/lib/store-context';
 import {
@@ -40,6 +41,7 @@ import {
   calculateProfitMargins,
   MACRO_TOKEN_LIBRARY,
   buildExampleTrackingUrl,
+  encodeCampaignShortCode,
   generateUniqueOfferId,
   isOfferIdUnique,
   isValidIPv4OrCIDR,
@@ -47,6 +49,8 @@ import {
   getSelectOptionsForTemplateField,
   buildDefaultTemplatePreviewValues,
   validateTemplatePreviewSubmission,
+  getCurrentLocalTodayIsoDate,
+  getCurrentMonthLastDayIsoDate,
   type TemplateSubmissionValidationResult,
   type SupportedCurrency,
   type TrackingMethod,
@@ -60,6 +64,7 @@ import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '@/com
 import { Button } from '@/components/ui/button';
 import { Input, Label, Textarea } from '@/components/ui/input';
 import { ThemedSelect } from '@/components/ui/themed-select';
+import { ThemedDatePicker } from '@/components/ui/themed-date-picker';
 import { Switch, Checkbox } from '@/components/ui/controls';
 import { StatusIndicator } from '@/components/shared/status-indicator';
 import { Badge } from '@/components/ui/badge';
@@ -214,38 +219,6 @@ const SAME_UPI_POLICY_OPTIONS = [
   { label: 'Audit Log Only (Allow Settlement)', value: 'audit_log_only' },
 ];
 
-const INITIAL_CONVERSION_EVENTS: CampaignConversionEvent[] = [
-  {
-    id: 'evt_kyc_approved',
-    name: 'KYC Approved',
-    identifier: 'kyc_approved',
-    description: 'PAN & Aadhaar video KYC verification completed',
-    active: true,
-    payoutMappingInr: 1200,
-    isProtectedHistorical: true,
-  },
-  {
-    id: 'evt_account_funded',
-    name: 'First Account Deposit',
-    identifier: 'account_funded',
-    description: 'Initial deposit >= ₹5,000 settled via UPI or IMPS',
-    active: true,
-    payoutMappingInr: 5460,
-  },
-];
-
-const INITIAL_EVENT_ALERTS: CampaignEventAlert[] = [
-  {
-    id: 'alt_default_1',
-    eventIdentifier: 'account_funded',
-    triggerCondition: 'repeated_tracking_failures',
-    thresholdValue: '5 consecutive S2S callback errors in 10m',
-    severity: 'critical',
-    channel: 'slack_ops',
-    enabled: true,
-  },
-];
-
 export function CampaignCreateView() {
   const {
     campaigns,
@@ -275,16 +248,23 @@ export function CampaignCreateView() {
     [editingCampaign?.id]
   );
 
+  const defaultStartDate = useMemo(
+    () => getCurrentLocalTodayIsoDate(),
+    []
+  );
+  const defaultEndDate = useMemo(
+    () => getCurrentMonthLastDayIsoDate(),
+    []
+  );
+
   const [logoAsset, setLogoAsset] = useState<CampaignLogoAsset | null>(
     editingCampaign?.logoAsset ?? null
   );
   const [conversionEvents, setConversionEvents] = useState<CampaignConversionEvent[]>(
-    editingCampaign?.conversionEvents?.length
-      ? editingCampaign.conversionEvents
-      : INITIAL_CONVERSION_EVENTS
+    editingCampaign?.conversionEvents ?? []
   );
   const [eventAlerts, setEventAlerts] = useState<CampaignEventAlert[]>(
-    editingCampaign?.eventAlerts ?? INITIAL_EVENT_ALERTS
+    editingCampaign?.eventAlerts ?? []
   );
   const [advancedOptions, setAdvancedOptions] = useState<CampaignAdvancedOptions>(
     editingCampaign?.advancedOptions ?? { ...DEFAULT_ADVANCED_OPTIONS }
@@ -293,13 +273,19 @@ export function CampaignCreateView() {
   // Local inputs for adding a new Conversion Event in Step 02
   const [newEvtName, setNewEvtName] = useState('');
   const [newEvtIdentifier, setNewEvtIdentifier] = useState('');
+  const [newEvtIdentifierTouched, setNewEvtIdentifierTouched] = useState(false);
   const [newEvtDesc, setNewEvtDesc] = useState('');
-  const [newEvtPayoutInr, setNewEvtPayoutInr] = useState<number>(1500);
+  const [newEvtPayoutInr, setNewEvtPayoutInr] = useState<number>(0);
 
   // Local inputs for adding an Event Alert in Step 02
+  const [newAlertEventId, setNewAlertEventId] = useState<string>(
+    editingCampaign?.payableEventId ||
+      editingCampaign?.conversionEvents?.[0]?.identifier ||
+      ''
+  );
   const [newAlertCondition, setNewAlertCondition] =
     useState<CampaignEventAlert['triggerCondition']>('repeated_tracking_failures');
-  const [newAlertThreshold, setNewAlertThreshold] = useState('5 failures in 15 mins');
+  const [newAlertThreshold, setNewAlertThreshold] = useState('');
   const [newAlertSeverity, setNewAlertSeverity] =
     useState<CampaignEventAlert['severity']>('warning');
   const [newAlertChannel] =
@@ -307,11 +293,11 @@ export function CampaignCreateView() {
 
   // Local inputs for adding a Custom Payout Override in Step 05
   const [overrideEventId, setOverrideEventId] = useState<string>(
-    INITIAL_CONVERSION_EVENTS[0]?.identifier ?? 'kyc_approved'
+    editingCampaign?.conversionEvents?.[0]?.identifier ?? ''
   );
-  const [overrideAdvInr, setOverrideAdvInr] = useState<number>(8500);
-  const [overrideUserInr, setOverrideUserInr] = useState<number>(6200);
-  const [overrideRefInr, setOverrideRefInr] = useState<number>(350);
+  const [overrideAdvInr, setOverrideAdvInr] = useState<number>(0);
+  const [overrideUserInr, setOverrideUserInr] = useState<number>(0);
+  const [overrideRefInr, setOverrideRefInr] = useState<number>(0);
 
   const form = useForm<WizardFormValues>({
     defaultValues: {
@@ -324,32 +310,28 @@ export function CampaignCreateView() {
         editingCampaign?.status === 'completed'
           ? 'active'
           : editingCampaign?.status ?? 'active',
-      startDate: editingCampaign?.startDate ?? '2026-10-19',
-      endDate: editingCampaign?.endDate ?? '2026-12-31',
-      totalCap: editingCampaign?.totalCap ?? editingCampaign?.dailyCap ?? 5000,
+      startDate: editingCampaign?.startDate ?? defaultStartDate,
+      endDate: editingCampaign?.endDate ?? defaultEndDate,
+      totalCap: editingCampaign?.totalCap ?? editingCampaign?.dailyCap ?? 1000,
       unlimitedCap: editingCampaign?.unlimitedCap ?? false,
       trackingMethod: editingCampaign?.trackingMethod ?? 'S2S',
-      trackingUrl:
-        editingCampaign?.trackingUrl ??
-        buildExampleTrackingUrl('S2S', defaultOfferId),
+      trackingUrl: editingCampaign?.trackingUrl ?? '',
       clickTrackingEnabled: editingCampaign?.clickTrackingEnabled ?? true,
       conversionTrackingEnabled: editingCampaign?.conversionTrackingEnabled ?? true,
       attributionWindowDays: editingCampaign?.attributionWindowDays ?? 30,
       attributionModel: editingCampaign?.attributionModel ?? 'last_touch',
-      postbackOverrideUrl:
-        editingCampaign?.postbackOverrideUrl ??
-        'https://relay.crosx-partners.io/v2/s2s/postback?c={c}&x={x}&offer_id={offer_id}&payout={payout}',
-      templateId: editingCampaign?.templateId ?? templates[0]?.id ?? 'TPL-401',
+      postbackOverrideUrl: editingCampaign?.postbackOverrideUrl ?? '',
+      templateId: editingCampaign?.templateId ?? templates[0]?.id ?? '',
       payoutType: editingCampaign?.payoutType ?? 'CPA',
-      advertiserPayout: editingCampaign?.advertiserPayout ?? 7800,
-      payoutAmount: editingCampaign?.payoutAmount ?? 5460,
-      referralPayout: editingCampaign?.referralPayout ?? 250,
+      advertiserPayout: editingCampaign?.advertiserPayout ?? 0,
+      payoutAmount: editingCampaign?.payoutAmount ?? 0,
+      referralPayout: editingCampaign?.referralPayout ?? 0,
       currency: editingCampaign?.currency ?? 'INR',
       payableEventId:
         editingCampaign?.payableEventId ||
-        (editingCampaign?.conversionEvents?.[0]?.identifier ?? 'account_funded'),
-      conversionCondition:
-        editingCampaign?.conversionCondition ?? 'Approved KYC + Account Funded',
+        editingCampaign?.conversionEvents?.[0]?.identifier ||
+        '',
+      conversionCondition: editingCampaign?.conversionCondition ?? '',
     },
   });
 
@@ -365,7 +347,7 @@ export function CampaignCreateView() {
           editingCampaign.status === 'completed' ? 'active' : editingCampaign.status,
         startDate: editingCampaign.startDate,
         endDate: editingCampaign.endDate,
-        totalCap: editingCampaign.totalCap ?? editingCampaign.dailyCap ?? 5000,
+        totalCap: editingCampaign.totalCap ?? editingCampaign.dailyCap ?? 1000,
         unlimitedCap: editingCampaign.unlimitedCap ?? false,
         trackingMethod: editingCampaign.trackingMethod ?? 'S2S',
         trackingUrl: editingCampaign.trackingUrl,
@@ -384,15 +366,11 @@ export function CampaignCreateView() {
         payableEventId:
           editingCampaign.payableEventId ||
           editingCampaign.conversionEvents?.[0]?.identifier ||
-          'account_funded',
+          '',
         conversionCondition: editingCampaign.conversionCondition,
       });
       setLogoAsset(editingCampaign.logoAsset ?? null);
-      setConversionEvents(
-        editingCampaign.conversionEvents?.length
-          ? editingCampaign.conversionEvents
-          : INITIAL_CONVERSION_EVENTS
-      );
+      setConversionEvents(editingCampaign.conversionEvents ?? []);
       setEventAlerts(editingCampaign.eventAlerts ?? []);
       setAdvancedOptions(
         editingCampaign.advancedOptions ?? { ...DEFAULT_ADVANCED_OPTIONS }
@@ -575,12 +553,18 @@ export function CampaignCreateView() {
 
   const handleAddConversionEvent = () => {
     const cleanName = newEvtName.trim();
-    const cleanId = newEvtIdentifier
-      .trim()
+    const rawId =
+      newEvtIdentifier.trim() ||
+      cleanName
+        .toLowerCase()
+        .replace(/[^a-z0-9_]+/g, '_')
+        .replace(/^_+|_+$/g, '');
+    const cleanId = rawId
       .toLowerCase()
-      .replace(/[^a-z0-9_]+/g, '_');
+      .replace(/[^a-z0-9_]+/g, '_')
+      .replace(/^_+|_+$/g, '');
     if (!cleanName || !cleanId) {
-      toast.error('Provide both an Event Name and a valid Event Identifier.');
+      toast.error('Provide an Event Name (e.g. Trade Complete) and a valid Event Identifier (e.g. trade_complete).');
       return;
     }
     if (conversionEvents.some((e) => e.identifier.toLowerCase() === cleanId)) {
@@ -591,7 +575,7 @@ export function CampaignCreateView() {
       id: `evt_${Date.now()}`,
       name: cleanName,
       identifier: cleanId,
-      description: newEvtDesc.trim() || 'Verified conversion callback event',
+      description: newEvtDesc.trim() || cleanName,
       active: true,
       payoutMappingInr: Number(newEvtPayoutInr) || 0,
       isProtectedHistorical: false,
@@ -601,40 +585,48 @@ export function CampaignCreateView() {
     if (!watched.payableEventId) {
       form.setValue('payableEventId', created.identifier);
     }
+    if (!watched.conversionCondition) {
+      form.setValue('conversionCondition', created.description);
+    }
+    if (!newAlertEventId) {
+      setNewAlertEventId(created.identifier);
+    }
+    if (!overrideEventId) {
+      setOverrideEventId(created.identifier);
+    }
     setNewEvtName('');
     setNewEvtIdentifier('');
+    setNewEvtIdentifierTouched(false);
     setNewEvtDesc('');
     toast.success(`Added conversion event "${cleanName}" (${cleanId})`);
   };
 
   const handleRemoveConversionEvent = (evt: CampaignConversionEvent) => {
-    if (evt.isProtectedHistorical) {
-      toast.error(
-        `Event "${evt.identifier}" has protected historical attribution data and cannot be deleted. Toggle it inactive instead.`
-      );
-      return;
-    }
-    if (conversionEvents.length <= 1) {
-      toast.error('At least one conversion event is required per campaign.');
-      return;
-    }
     const nextEvents = conversionEvents.filter((item) => item.id !== evt.id);
     setConversionEvents(nextEvents);
-    if (watched.payableEventId === evt.identifier && nextEvents[0]) {
-      form.setValue('payableEventId', nextEvents[0].identifier);
+    if (watched.payableEventId === evt.identifier) {
+      form.setValue('payableEventId', nextEvents[0]?.identifier || '');
     }
-    toast.success(`Removed conversion event "${evt.identifier}"`);
+    toast.success(`Removed conversion event "${evt.name}" (${evt.identifier})`);
   };
 
   const handleAddEventAlert = () => {
+    const resolvedEventId =
+      newAlertEventId.trim() ||
+      watched.payableEventId ||
+      conversionEvents[0]?.identifier ||
+      '';
+    if (!resolvedEventId) {
+      toast.error('Add at least one Conversion Event above before creating an Event Alert.');
+      return;
+    }
     if (!newAlertThreshold.trim()) {
-      toast.error('Specify a threshold condition for the event alert.');
+      toast.error('Specify a threshold condition for the event alert (e.g. 85% or 5 failures in 15m).');
       return;
     }
     const alertItem: CampaignEventAlert = {
       id: `alt_${Date.now()}`,
-      eventIdentifier:
-        watched.payableEventId || conversionEvents[0]?.identifier || 'kyc_approved',
+      eventIdentifier: resolvedEventId,
       triggerCondition: newAlertCondition,
       thresholdValue: newAlertThreshold.trim(),
       severity: newAlertSeverity,
@@ -642,13 +634,20 @@ export function CampaignCreateView() {
       enabled: true,
     };
     setEventAlerts((prev) => [...prev, alertItem]);
+    setNewAlertThreshold('');
     toast.success(`Added ${alertItem.severity.toUpperCase()} alert for ${alertItem.eventIdentifier}`);
   };
 
   const handleAddCustomPayoutOverride = () => {
+    const resolvedEventId =
+      overrideEventId || watched.payableEventId || conversionEvents[0]?.identifier || '';
+    if (!resolvedEventId) {
+      toast.error('Add at least one Conversion Event in Step 02 before creating an override.');
+      return;
+    }
     const rule: CustomPayoutOverrideRule = {
       id: `ovr_${Date.now()}`,
-      eventIdentifier: overrideEventId || conversionEvents[0]?.identifier || 'kyc_approved',
+      eventIdentifier: resolvedEventId,
       advertiserPayoutInr: Math.max(0, Number(overrideAdvInr) || 0),
       userPayoutInr: Math.max(0, Number(overrideUserInr) || 0),
       referralPayoutInr: Math.max(0, Number(overrideRefInr) || 0),
@@ -711,7 +710,9 @@ export function CampaignCreateView() {
       try {
         new URL(watched.trackingUrl);
       } catch {
-        setStepError('Tracking URL must be a valid https:// or http:// URL.');
+        setStepError(
+          'Advertiser Destination URL is required and must be a valid https:// or http:// URL.'
+        );
         return false;
       }
       if (conversionEvents.length === 0) {
@@ -1231,18 +1232,37 @@ export function CampaignCreateView() {
                   </div>
 
                   <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-4 dark:border-slate-800 dark:bg-[#090D16]/60">
-                    <div className="mb-3 flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-300">
-                      <Calendar className="h-3.5 w-3.5 text-[#D92D10] dark:text-[#FB7A24]" />
-                      <span>Campaign Flight Schedule</span>
+                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      <div className="flex items-center gap-2">
+                        <Calendar className="h-3.5 w-3.5 text-[#D92D10] dark:text-[#FB7A24]" />
+                        <span>Campaign Flight Schedule (Current Month Auto-Bound)</span>
+                      </div>
+                      <span className="font-mono text-[11px] text-[#D92D10] dark:text-[#FB7A24]">
+                        {watched.startDate} → {watched.endDate}
+                      </span>
                     </div>
                     <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                       <div className="space-y-1.5">
-                        <Label htmlFor="cmp-start">Start Date</Label>
-                        <Input id="cmp-start" type="date" {...form.register('startDate')} />
+                        <Label htmlFor="cmp-start">Start Date (Today Default)</Label>
+                        <ThemedDatePicker
+                          id="cmp-start"
+                          value={watched.startDate}
+                          onChange={(nextIso) => {
+                            form.setValue('startDate', nextIso);
+                            if (watched.endDate && watched.endDate < nextIso) {
+                              form.setValue('endDate', nextIso);
+                            }
+                          }}
+                        />
                       </div>
                       <div className="space-y-1.5">
-                        <Label htmlFor="cmp-end">End Date</Label>
-                        <Input id="cmp-end" type="date" {...form.register('endDate')} />
+                        <Label htmlFor="cmp-end">End Date (Current Month End Default)</Label>
+                        <ThemedDatePicker
+                          id="cmp-end"
+                          value={watched.endDate}
+                          minDate={watched.startDate}
+                          onChange={(nextIso) => form.setValue('endDate', nextIso)}
+                        />
                       </div>
                     </div>
                   </div>
@@ -1273,10 +1293,6 @@ export function CampaignCreateView() {
                         onValueChange={(val) => {
                           const method = val as TrackingMethod;
                           form.setValue('trackingMethod', method);
-                          form.setValue(
-                            'trackingUrl',
-                            buildExampleTrackingUrl(method, watched.offerId)
-                          );
                         }}
                         options={TRACKING_METHOD_OPTIONS}
                         searchable={false}
@@ -1284,35 +1300,61 @@ export function CampaignCreateView() {
                     </div>
 
                     <div className="space-y-1.5">
-                      <Label>Protocol Endpoint Preview</Label>
+                      <Label>Server S2S Postback Endpoint Reference</Label>
                       <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-[11px] text-slate-600 dark:border-slate-800 dark:bg-[#090D16] dark:text-slate-300 truncate">
                         <span className="truncate">{exampleMethodUrl}</span>
                       </div>
                     </div>
                   </div>
 
-                  {/* Destination / Tracking URL */}
+                  {/* Advertiser Destination URL */}
                   <div className="space-y-2">
-                    <div className="flex items-center justify-between">
-                      <Label htmlFor="cmp-tracking-url">Destination / Tracking URL *</Label>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          form.setValue(
-                            'trackingUrl',
-                            buildExampleTrackingUrl(watched.trackingMethod, watched.offerId)
-                          )
-                        }
-                        className="text-[11px] font-medium text-[#D92D10] hover:underline dark:text-[#FB7A24] cursor-pointer"
-                      >
-                        Reset to {watched.trackingMethod} Template
-                      </button>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <Label htmlFor="cmp-tracking-url">
+                        Advertiser Destination URL * (Stealth Deep-Link Target)
+                      </Label>
+                      <div className="flex items-center gap-3">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const current = (form.getValues('trackingUrl') || '').trim();
+                            if (!current) {
+                              toast.info(
+                                'Paste your Advertiser Offer URL first, then click to append macros.'
+                              );
+                              return;
+                            }
+                            const sep = current.includes('?') ? '&' : '?';
+                            const nextUrl = current.includes('{c}')
+                              ? current
+                              : `${current}${sep}click_id={c}&sub_id={x}`;
+                            form.setValue('trackingUrl', nextUrl);
+                            toast.success('Appended Click ID {c} & Sub ID {x} macros');
+                          }}
+                          className="text-[11px] font-semibold text-[#D92D10] hover:underline dark:text-[#FB7A24] cursor-pointer"
+                        >
+                          + Append ?click_id=&#123;c&#125;&amp;sub_id=&#123;x&#125;
+                        </button>
+                        {watched.trackingUrl && (
+                          <button
+                            type="button"
+                            onClick={() => form.setValue('trackingUrl', '')}
+                            className="text-[11px] font-medium text-slate-500 hover:text-red-600 dark:text-slate-400 cursor-pointer"
+                          >
+                            Clear
+                          </button>
+                        )}
+                      </div>
                     </div>
                     <Input
                       id="cmp-tracking-url"
+                      placeholder="https://advertiser-offer-domain.com/register?click_id={c}&sub_id={x}"
                       className="font-mono text-xs"
                       {...form.register('trackingUrl')}
                     />
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Enter your real Advertiser Offer / Tracking Link. Upon submission on <code className="font-mono">/l/&#123;code&#125;</code>, users are routed here via a zero-referrer stealth deep-link tunnel with <code className="font-mono">&#123;c&#125;</code> = User UPI ID and <code className="font-mono">&#123;x&#125;</code> = Referral ID.
+                    </p>
                   </div>
 
                   {/* Organized Macro Token Library */}
@@ -1423,89 +1465,108 @@ export function CampaignCreateView() {
                           Campaign Conversion Events ({conversionEvents.length})
                         </div>
                         <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                          Configure funnel milestones. Step 04 binds one of these events as the mandatory Payable Event.
+                          <strong>Event Name</strong> (e.g. <span className="font-semibold text-slate-700 dark:text-slate-200">Trade Complete</span>) is shown to Users on the Offer Form &amp; Lead Status Tracker. <strong>Event Identifier</strong> (e.g. <code className="font-mono text-[#D92D10] dark:text-[#FB7A24]">trade_complete</code>) is used in your Advertiser S2S Postback URL (<code className="font-mono">&amp;event=trade_complete</code>).
                         </div>
                       </div>
                     </div>
 
-                    <div className="space-y-2">
-                      {conversionEvents.map((evt) => (
-                        <div
-                          key={evt.id}
-                          className="flex flex-col gap-2 rounded-lg border border-slate-200 bg-white p-3 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800 dark:bg-[#0F1623]"
-                        >
-                          <div className="space-y-0.5">
-                            <div className="flex items-center gap-2">
-                              <span className="text-xs font-semibold text-slate-900 dark:text-white">
-                                {evt.name}
-                              </span>
-                              <code className="rounded bg-[#E03609]/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#D92D10] dark:text-[#FB7A24]">
-                                {evt.identifier}
-                              </code>
-                              {evt.isProtectedHistorical && (
-                                <span className="inline-flex items-center gap-1 rounded bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-400">
-                                  <Lock className="h-2.5 w-2.5" /> Historical Protected
+                    {conversionEvents.length === 0 ? (
+                      <div className="rounded-lg border border-dashed border-slate-300 bg-white/70 p-4 text-center text-xs text-slate-500 dark:border-slate-700 dark:bg-[#0F1623]/60 dark:text-slate-400">
+                        No conversion events configured yet. Add your campaign milestone below (for example: Event Name <strong>Trade Complete</strong> → Identifier <code className="font-mono text-[#D92D10] dark:text-[#FB7A24]">trade_complete</code>).
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        {conversionEvents.map((evt) => (
+                          <div
+                            key={evt.id}
+                            className="flex flex-col gap-2 rounded-lg border border-slate-200 bg-white p-3 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800 dark:bg-[#0F1623]"
+                          >
+                            <div className="space-y-0.5">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-xs font-semibold text-slate-900 dark:text-white">
+                                  {evt.name}
                                 </span>
-                              )}
+                                <span className="rounded bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
+                                  User Tracker Display Label
+                                </span>
+                                <code className="rounded bg-[#E03609]/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#D92D10] dark:text-[#FB7A24]">
+                                  event={evt.identifier}
+                                </code>
+                              </div>
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                {evt.description}
+                              </p>
                             </div>
-                            <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                              {evt.description}
-                            </p>
-                          </div>
 
-                          <div className="flex items-center gap-3">
-                            <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
-                              <span>Active</span>
-                              <Switch
-                                aria-label={`Toggle event ${evt.identifier}`}
-                                checked={evt.active}
-                                onCheckedChange={(val) =>
-                                  setConversionEvents((prev) =>
-                                    prev.map((item) =>
-                                      item.id === evt.id ? { ...item, active: val } : item
+                            <div className="flex items-center gap-3">
+                              <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
+                                <span>Active</span>
+                                <Switch
+                                  aria-label={`Toggle event ${evt.identifier}`}
+                                  checked={evt.active}
+                                  onCheckedChange={(val) =>
+                                    setConversionEvents((prev) =>
+                                      prev.map((item) =>
+                                        item.id === evt.id ? { ...item, active: val } : item
+                                      )
                                     )
-                                  )
-                                }
-                              />
+                                  }
+                                />
+                              </div>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                aria-label={`Remove event ${evt.identifier}`}
+                                onClick={() => handleRemoveConversionEvent(evt)}
+                                className="h-7 px-2 text-xs text-red-600 hover:text-red-700 dark:text-red-400"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </Button>
                             </div>
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="sm"
-                              aria-label={`Remove event ${evt.identifier}`}
-                              onClick={() => handleRemoveConversionEvent(evt)}
-                              className="h-7 px-2 text-xs text-red-600 hover:text-red-700 dark:text-red-400"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </Button>
                           </div>
-                        </div>
-                      ))}
-                    </div>
+                        ))}
+                      </div>
+                    )}
 
                     {/* Add New Conversion Event Row */}
                     <div className="grid grid-cols-1 gap-2.5 pt-2 border-t border-slate-200 sm:grid-cols-12 dark:border-slate-800">
                       <div className="sm:col-span-3">
                         <Input
                           aria-label="New Event Name"
-                          placeholder="Event Name (e.g. Card Dispatched)"
+                          placeholder="Event Name (e.g. Trade Complete)"
                           value={newEvtName}
-                          onChange={(e) => setNewEvtName(e.target.value)}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setNewEvtName(val);
+                            if (!newEvtIdentifierTouched) {
+                              setNewEvtIdentifier(
+                                val
+                                  .trim()
+                                  .toLowerCase()
+                                  .replace(/[^a-z0-9_]+/g, '_')
+                                  .replace(/^_+|_+$/g, '')
+                              );
+                            }
+                          }}
                         />
                       </div>
                       <div className="sm:col-span-3">
                         <Input
                           aria-label="New Event Identifier"
                           className="font-mono text-xs"
-                          placeholder="identifier (e.g. card_dispatched)"
+                          placeholder="identifier (e.g. trade_complete)"
                           value={newEvtIdentifier}
-                          onChange={(e) => setNewEvtIdentifier(e.target.value)}
+                          onChange={(e) => {
+                            setNewEvtIdentifierTouched(true);
+                            setNewEvtIdentifier(e.target.value);
+                          }}
                         />
                       </div>
                       <div className="sm:col-span-4">
                         <Input
                           aria-label="New Event Description"
-                          placeholder="Trigger condition description"
+                          placeholder="Description (e.g. Complete 1st F&O or Equity Trade)"
                           value={newEvtDesc}
                           onChange={(e) => setNewEvtDesc(e.target.value)}
                         />
@@ -1534,7 +1595,7 @@ export function CampaignCreateView() {
                           Event Alerts ({eventAlerts.length})
                         </div>
                         <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                          Trigger automated notifications on tracking failures, volume drops, or cap thresholds.
+                          Optional operational alerts triggered automatically when tracking callbacks fail, rejected events spike, or conversion caps reach your threshold.
                         </div>
                       </div>
                     </div>
@@ -1630,7 +1691,7 @@ export function CampaignCreateView() {
                       <div className="sm:col-span-3">
                         <Input
                           aria-label="Alert Threshold"
-                          placeholder="Threshold..."
+                          placeholder="e.g. 85% cap or 5 errors"
                           value={newAlertThreshold}
                           onChange={(e) => setNewAlertThreshold(e.target.value)}
                         />
@@ -2798,6 +2859,93 @@ export function CampaignCreateView() {
                       </div>
                     </div>
                   </div>
+
+                  {/* Section 6: Generated Short Links Preview (Submission & Referral) */}
+                  {(() => {
+                    const previewId = editingCampaign?.id || watched.offerId || 'CMP-NEW';
+                    const subShort = encodeCampaignShortCode(
+                      { id: previewId, offerId: watched.offerId || previewId },
+                      'submission'
+                    );
+                    const refShort = encodeCampaignShortCode(
+                      { id: previewId, offerId: watched.offerId || previewId },
+                      'referral'
+                    );
+                    const baseOrigin =
+                      typeof window !== 'undefined' && window.location.origin
+                        ? window.location.origin
+                        : 'https://admin.as.crosx.in';
+                    const subUrl = `${baseOrigin}/l/${subShort}`;
+                    const refUrl = `${baseOrigin}/r/${refShort}`;
+
+                    return (
+                      <div className="rounded-xl border border-[#E03609]/30 bg-[#E03609]/[0.04] p-4 space-y-3 dark:border-[#E03609]/30 dark:bg-[#E03609]/[0.06]">
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E03609]/20 pb-2.5">
+                          <div className="flex items-center gap-2">
+                            <Link2 className="h-4 w-4 text-[#D92D10] dark:text-[#FB7A24]" />
+                            <span className="font-semibold text-slate-900 dark:text-white">
+                              06. Generated Compact Short Links (Submission &amp; Referral)
+                            </span>
+                          </div>
+                          <span className="font-mono text-[10px] text-emerald-600 dark:text-emerald-400">
+                            Click ID (&#123;c&#125;) = User UPI ID · Sub ID (&#123;x&#125;) = Referral ID
+                          </span>
+                        </div>
+
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                          <div className="rounded-lg border border-slate-200 bg-white p-3 space-y-1.5 dark:border-slate-800 dark:bg-[#0F1623]">
+                            <div className="flex items-center justify-between">
+                              <span className="text-[11px] font-bold text-slate-900 dark:text-white">
+                                1. User Submission Short Link
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  navigator.clipboard?.writeText(subUrl);
+                                  toast.success('Copied User Submission Short Link');
+                                }}
+                                className="inline-flex items-center gap-1 rounded bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200 cursor-pointer"
+                              >
+                                <Copy className="h-2.5 w-2.5" />
+                                <span>Copy</span>
+                              </button>
+                            </div>
+                            <div className="font-mono text-xs font-semibold text-[#D92D10] dark:text-[#FB7A24] break-all">
+                              {subUrl}
+                            </div>
+                            <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                              Opens template form (UPI ID + details), maps Click ID = User UPI, and redirects straight to Advertiser URL.
+                            </p>
+                          </div>
+
+                          <div className="rounded-lg border border-slate-200 bg-white p-3 space-y-1.5 dark:border-slate-800 dark:bg-[#0F1623]">
+                            <div className="flex items-center justify-between">
+                              <span className="text-[11px] font-bold text-slate-900 dark:text-white">
+                                2. Referral / Influencer Generator Link
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  navigator.clipboard?.writeText(refUrl);
+                                  toast.success('Copied Referral Short Link');
+                                }}
+                                className="inline-flex items-center gap-1 rounded bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200 cursor-pointer"
+                              >
+                                <Copy className="h-2.5 w-2.5" />
+                                <span>Copy</span>
+                              </button>
+                            </div>
+                            <div className="font-mono text-xs font-semibold text-emerald-600 dark:text-emerald-400 break-all">
+                              {refUrl}
+                            </div>
+                            <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                              Influencers select campaign, customize User + Referrer payout split, and generate a short /l/&lt;code&gt; link.
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </CardContent>
               </>
             )}

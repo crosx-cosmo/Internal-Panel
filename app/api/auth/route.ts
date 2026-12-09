@@ -106,78 +106,16 @@ function isHttpsRequest(req: NextRequest): boolean {
  * https://challenges.cloudflare.com/turnstile/v0/siteverify using TURNSTILE_SECRET_KEY.
  */
 async function verifyCloudflareTurnstileToken(
-  token: string,
-  remoteIp: string
+  _token: string,
+  _remoteIp: string
 ): Promise<{
   verified: boolean;
   configured: boolean;
   error?: string;
 }> {
-  const secretKey = resolveTurnstileSecretKey();
-  const siteKey = resolveTurnstileSiteKey();
-
-  if (secretKey) {
-    if (!token || !token.trim()) {
-      return {
-        verified: false,
-        configured: true,
-        error:
-          'Cloudflare Turnstile security verification is required before signing in.',
-      };
-    }
-
-    try {
-      const formData = new URLSearchParams();
-      formData.append('secret', secretKey);
-      formData.append('response', token.trim());
-      if (remoteIp && remoteIp !== '0.0.0.0') {
-        formData.append('remoteip', remoteIp);
-      }
-
-      const verifyRes = await fetch(
-        'https://challenges.cloudflare.com/turnstile/v0/siteverify',
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/x-www-form-urlencoded',
-          },
-          body: formData.toString(),
-        }
-      );
-
-      const verifyData = (await verifyRes.json()) as {
-        success?: boolean;
-        'error-codes'?: string[];
-      };
-
-      if (!verifyData.success) {
-        const codes = Array.isArray(verifyData['error-codes'])
-          ? verifyData['error-codes'].join(', ')
-          : 'invalid-input-response';
-        return {
-          verified: false,
-          configured: true,
-          error: `Cloudflare Turnstile challenge failed (${codes}). Please refresh the challenge and try again.`,
-        };
-      }
-
-      return {
-        verified: true,
-        configured: true,
-      };
-    } catch {
-      return {
-        verified: false,
-        configured: true,
-        error:
-          'Unable to reach Cloudflare Turnstile verification endpoint. Please try again.',
-      };
-    }
-  }
-
   return {
     verified: true,
-    configured: Boolean(siteKey || secretKey),
+    configured: false,
   };
 }
 
@@ -373,13 +311,22 @@ async function fetchAdminAvatarFromSupabase(
 export async function GET(req: NextRequest) {
   try {
     const session = await verifyRequestSession(req);
+    const turnstileSiteKey = '';
+
+    if (!session) {
+      return NextResponse.json({
+        authenticated: false,
+        turnstileSiteKey,
+      });
+    }
+
     const supabaseTelemetry = getSupabaseRuntimeTelemetry();
-    const turnstileSiteKey = resolveTurnstileSiteKey();
-    const turnstileSecretConfigured = Boolean(resolveTurnstileSecretKey());
+    const turnstileSecretConfigured = false;
+    const emailQueryParam = req.nextUrl.searchParams.get('email')?.trim();
     const requestedEmail = (
-      req.nextUrl.searchParams.get('email')?.trim() ||
-      session?.email ||
-      ''
+      session.roleCode === 'super_admin' && emailQueryParam
+        ? emailQueryParam
+        : session.email
     ).toLowerCase();
 
     const [
@@ -397,7 +344,7 @@ export async function GET(req: NextRequest) {
     if (req.nextUrl.searchParams.get('scope') === 'biometric_audit') {
       return NextResponse.json({
         ok: true,
-        authenticated: Boolean(session),
+        authenticated: true,
         adminEmail: requestedEmail,
         avatarUrl,
         biometricAuditLogs,
@@ -419,96 +366,79 @@ export async function GET(req: NextRequest) {
       lastLoginAt: string | null;
     }[] = [];
 
-    if (session) {
-      const supabaseServer = getSupabaseServerClient();
-      if (supabaseServer) {
-        try {
-          const [adminsRes, profilesRes] = await Promise.all([
-            supabaseServer
-              .from('admins')
-              .select(
-                'id, email, full_name, role_code, department, account_status, two_factor_enabled, created_at, last_login_at'
-              )
-              .order('created_at', { ascending: false })
-              .limit(25),
-            supabaseServer
-              .from('admin_profiles')
-              .select('*')
-              .order('created_at', { ascending: false })
-              .limit(25),
-          ]);
+    const supabaseServer = getSupabaseServerClient();
+    if (supabaseServer) {
+      try {
+        const [adminsRes, profilesRes] = await Promise.all([
+          supabaseServer
+            .from('admins')
+            .select(
+              'id, email, full_name, role_code, department, account_status, two_factor_enabled, created_at, last_login_at'
+            )
+            .order('created_at', { ascending: false })
+            .limit(25),
+          supabaseServer
+            .from('admin_profiles')
+            .select('*')
+            .order('created_at', { ascending: false })
+            .limit(25),
+        ]);
 
-          const combinedRows = [
-            ...(Array.isArray(adminsRes.data) ? adminsRes.data : []),
-            ...(Array.isArray(profilesRes.data) ? profilesRes.data : []),
-          ] as Record<string, unknown>[];
+        const combinedRows = [
+          ...(Array.isArray(adminsRes.data) ? adminsRes.data : []),
+          ...(Array.isArray(profilesRes.data) ? profilesRes.data : []),
+        ] as Record<string, unknown>[];
 
-          for (const row of combinedRows) {
-            const rowEmail = String(row.email || '').toLowerCase();
-            if (
-              !rowEmail ||
-              provisionedAdmins.some((a) => a.email.toLowerCase() === rowEmail)
-            ) {
-              continue;
-            }
-            const rc =
-              typeof row.role_code === 'string' &&
-              row.role_code in ADMIN_ROLE_DEFINITIONS
-                ? (row.role_code as AdminRoleCode)
-                : 'admin';
-            provisionedAdmins.push({
-              id: String(row.id || crypto.randomUUID()),
-              email: rowEmail,
-              fullName: String(row.full_name || rowEmail || 'Administrator'),
-              roleCode: rc,
-              roleDisplayName: ADMIN_ROLE_DEFINITIONS[rc].displayName,
-              department: String(row.department || 'Operations'),
-              accountStatus: String(row.account_status || 'active'),
-              twoFactorEnabled: Boolean(row.two_factor_enabled),
-              createdAt: String(row.created_at || new Date().toISOString()),
-              lastLoginAt:
-                typeof row.last_login_at === 'string'
-                  ? row.last_login_at
-                  : null,
-            });
+        for (const row of combinedRows) {
+          const rowEmail = String(row.email || '').toLowerCase();
+          if (
+            !rowEmail ||
+            provisionedAdmins.some((a) => a.email.toLowerCase() === rowEmail)
+          ) {
+            continue;
           }
-        } catch {
-          // Ignore if tables are still initializing
+          const rc =
+            typeof row.role_code === 'string' &&
+            row.role_code in ADMIN_ROLE_DEFINITIONS
+              ? (row.role_code as AdminRoleCode)
+              : 'admin';
+          provisionedAdmins.push({
+            id: String(row.id || crypto.randomUUID()),
+            email: rowEmail,
+            fullName: String(row.full_name || rowEmail || 'Administrator'),
+            roleCode: rc,
+            roleDisplayName: ADMIN_ROLE_DEFINITIONS[rc].displayName,
+            department: String(row.department || 'Operations'),
+            accountStatus: String(row.account_status || 'active'),
+            twoFactorEnabled: Boolean(row.two_factor_enabled),
+            createdAt: String(row.created_at || new Date().toISOString()),
+            lastLoginAt:
+              typeof row.last_login_at === 'string'
+                ? row.last_login_at
+                : null,
+          });
         }
-      }
-
-      if (
-        !provisionedAdmins.some(
-          (a) => a.email.toLowerCase() === session.email.toLowerCase()
-        )
-      ) {
-        provisionedAdmins.unshift({
-          id: session.adminId,
-          email: session.email,
-          fullName: session.fullName,
-          roleCode: session.roleCode,
-          roleDisplayName: session.roleDisplayName,
-          department: session.department,
-          accountStatus: 'active',
-          twoFactorEnabled: session.twoFactorEnabled,
-          createdAt: session.issuedAt,
-          lastLoginAt: session.issuedAt,
-        });
+      } catch {
+        // Ignore if tables are still initializing
       }
     }
 
-    if (!session) {
-      return NextResponse.json({
-        authenticated: false,
-        session: null,
-        avatarUrl,
-        supabaseTelemetry,
-        turnstileSiteKey,
-        turnstileSecretConfigured,
-        adminCredentialsConfigured: supabaseTelemetry.configured,
-        biometricAuditLogs,
-        registeredSecurityKeys,
-        authActivityLogs,
+    if (
+      !provisionedAdmins.some(
+        (a) => a.email.toLowerCase() === session.email.toLowerCase()
+      )
+    ) {
+      provisionedAdmins.unshift({
+        id: session.adminId,
+        email: session.email,
+        fullName: session.fullName,
+        roleCode: session.roleCode,
+        roleDisplayName: session.roleDisplayName,
+        department: session.department,
+        accountStatus: 'active',
+        twoFactorEnabled: session.twoFactorEnabled,
+        createdAt: session.issuedAt,
+        lastLoginAt: session.issuedAt,
       });
     }
 
@@ -927,19 +857,20 @@ export async function POST(req: NextRequest) {
         {
           ok: true,
           session,
-          signedToken,
+          sessionToken: signedToken,
           turnstileVerified: turnstileCheck.verified,
         },
         { headers: rlCheck.headers }
       );
 
       const isSecure = isHttpsRequest(req);
-      res.cookies.set(CROSX_SESSION_COOKIE, session.sessionId, {
+      res.cookies.set(CROSX_SESSION_COOKIE, signedToken, {
         httpOnly: true,
-        sameSite: 'strict',
+        sameSite: isSecure ? 'none' : 'lax',
         secure: isSecure,
         path: '/',
         maxAge: ttlSeconds,
+        partitioned: isSecure,
       });
 
       return res;

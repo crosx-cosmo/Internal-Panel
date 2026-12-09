@@ -30,6 +30,7 @@ import {
   validateAndNormalizeUpiId,
   evaluateUniversalReferralTracker,
   getCampaignEffectiveReferralPayoutInINR,
+  resolveCampaignEventDisplayName,
   type TrackerTimelineMilestoneStatus,
   type AuthorizedReferralTrackerRecordView,
 } from '@/lib/crosx-logic';
@@ -137,7 +138,7 @@ function UniversalReferralTrackerContent() {
   }, [campaigns, urlCampaignId, urlOfferId]);
 
   const [selectedCampaignId, setSelectedCampaignId] = useState<string>(
-    initialMatchedCampaign?.id || eligibleReferralCampaigns[0]?.id || 'CMP-8492'
+    initialMatchedCampaign?.id || eligibleReferralCampaigns[0]?.id || ''
   );
 
   useEffect(() => {
@@ -476,39 +477,14 @@ function UniversalReferralTrackerContent() {
     setReferredUpiInput('');
     setSelectedReferralId(created.id);
 
-    toast.success(
-      `Referral ${created.id} attributed (${referredCheck.maskedUpi}). Qualification and payout remain locked until the referred user completes "${effectiveReferralReward.eventIdentifier}".`
+    const friendlyEventName = resolveCampaignEventDisplayName(
+      activeCampaign,
+      effectiveReferralReward.eventIdentifier
     );
-  };
 
-  const handleLoadQuickDemoReferrer = (demo: {
-    referrerName: string;
-    referrerUpi: string;
-    referredName?: string;
-    referredUpi?: string;
-    campaignId: string;
-    label: string;
-  }) => {
-    setSelectedCampaignId(demo.campaignId);
-    setReferrerNameInput(demo.referrerName);
-    setReferrerUpiInput(demo.referrerUpi);
-    setReferredNameInput(demo.referredName || '');
-    setReferredUpiInput(demo.referredUpi || '');
-    setUpiError(null);
-    setSelectedReferralId(null);
-
-    const refCheck = validateAndNormalizeUpiId(demo.referrerUpi);
-    const targetCheck = demo.referredUpi
-      ? validateAndNormalizeUpiId(demo.referredUpi)
-      : { valid: false, normalizedUpi: '' };
-
-    if (refCheck.valid) {
-      setVerifiedReferrerName(demo.referrerName);
-      setVerifiedReferrerUpi(refCheck.normalizedUpi);
-      setVerifiedReferredName(demo.referredName || '');
-      setVerifiedReferredUpi(targetCheck.valid ? targetCheck.normalizedUpi : '');
-      toast.info(`Loaded persisted referral profile: ${demo.label}`);
-    }
+    toast.success(
+      `Referral ${created.id} attributed (${referredCheck.maskedUpi}). Qualification and payout remain locked until the referred user completes "${friendlyEventName}".`
+    );
   };
 
   return (
@@ -611,7 +587,10 @@ function UniversalReferralTrackerContent() {
                 {' · '}
                 Qualifying Event:{' '}
                 <span className="font-mono font-semibold text-slate-700 dark:text-slate-200">
-                  {effectiveReferralReward.eventIdentifier}
+                  {resolveCampaignEventDisplayName(
+                    activeCampaign,
+                    effectiveReferralReward.eventIdentifier
+                  )}
                 </span>
               </p>
             </div>

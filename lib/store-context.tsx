@@ -59,6 +59,7 @@ import {
   AUTH_ACTIVITY_LOGS_STORAGE_KEY,
   INITIAL_AUTH_LOGIN_ATTEMPTS,
   appendStoredAuthLoginAttempt,
+  getClientSessionHeaders,
   type AuthLoginAttemptRecord,
 } from './auth-rbac';
 
@@ -253,7 +254,7 @@ interface CrosXStoreContextValue {
     name: string,
     environment: 'live' | 'sandbox',
     scopes: string[]
-  ) => { record: ApiKeyRecord; rawSecret: string };
+  ) => Promise<{ record: ApiKeyRecord; rawSecret: string } | null>;
   revokeApiKey: (id: string) => void;
   activityLogs: ActivityLogItem[];
   logActivity: (action: string, target: string, category: ActivityLogItem['category']) => void;
@@ -545,7 +546,10 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
 
     // Hydrate from server-side operational tracking store (/api/backend/state)
     let cancelled = false;
-    fetch('/api/backend/state', { cache: 'no-store' })
+    fetch('/api/backend/state', {
+      cache: 'no-store',
+      headers: getClientSessionHeaders(),
+    })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (cancelled || !data?.ok || !data?.snapshot) return;
@@ -573,7 +577,10 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
         // Fallback to local state when offline
       });
 
-    fetch('/api/auth', { cache: 'no-store' })
+    fetch('/api/auth', {
+      cache: 'no-store',
+      headers: getClientSessionHeaders(),
+    })
       .then((res) => (res.ok ? res.json() : null))
       .then((authData) => {
         if (cancelled || !authData) return;
@@ -654,10 +661,10 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
     if (typeof window === 'undefined') return;
     fetch('/api/backend/state', {
       method: 'POST',
-      headers: {
+      headers: getClientSessionHeaders({
         'Content-Type': 'application/json',
         'X-Requested-With': 'crosx-internal-client',
-      },
+      }),
       body: JSON.stringify({ action, payload }),
     }).catch(() => {
       // background sync best-effort
@@ -1205,33 +1212,34 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
     syncBackendAction('delete_template', { id });
   };
 
-  const createApiKey: CrosXStoreContextValue['createApiKey'] = (
+  const createApiKey: CrosXStoreContextValue['createApiKey'] = async (
     name,
     environment,
     scopes
   ) => {
-    const randHex = Math.random().toString(16).substring(2, 6);
-    const tailHex = Math.random().toString(16).substring(2, 6);
-    const midSecret =
-      Math.random().toString(36).substring(2, 14) +
-      Math.random().toString(36).substring(2, 10);
-    const prefix = `cx_${environment === 'live' ? 'live' : 'test'}_${randHex}`;
-    const rawSecret = `${prefix}_${midSecret}_${tailHex}`;
-    const record: ApiKeyRecord = {
-      id: `KEY-${Math.floor(905 + Math.random() * 90)}`,
-      name,
-      prefix,
-      maskedKey: `${prefix}••••••••••••••••••••${tailHex}`,
-      environment,
-      scopes,
-      status: 'active',
-      createdAt: new Date().toISOString().slice(0, 10),
-      lastUsed: 'Never',
-    };
-    setApiKeys((prev) => [record, ...prev]);
-    syncBackendAction('register_api_key', { record, rawSecret });
-    logActivity('Provisioned API key', `${record.name} (${record.prefix})`, 'api');
-    return { record, rawSecret };
+    try {
+      const res = await fetch('/api/backend/state', {
+        method: 'POST',
+        headers: getClientSessionHeaders({
+          'Content-Type': 'application/json',
+        }),
+        body: JSON.stringify({
+          action: 'create_api_key',
+          payload: { name, environment, scopes },
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.ok || !json.data?.record || !json.data?.rawSecret) {
+        return null;
+      }
+      const record = json.data.record as ApiKeyRecord;
+      const rawSecret = String(json.data.rawSecret);
+      setApiKeys((prev) => [record, ...prev.filter((k) => k.id !== record.id)]);
+      logActivity('Provisioned API key', `${record.name} (${record.prefix})`, 'api');
+      return { record, rawSecret };
+    } catch {
+      return null;
+    }
   };
 
   const revokeApiKey: CrosXStoreContextValue['revokeApiKey'] = (id) => {

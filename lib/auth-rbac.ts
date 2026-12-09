@@ -560,13 +560,20 @@ export function appendStoredAuthLoginAttempt(
   return newRecord;
 }
 
+let inMemoryClientSessionToken: string | null = null;
+
 export function saveClientSessionToken(token: string | null): void {
+  inMemoryClientSessionToken = token && token.trim() ? token.trim() : null;
   if (typeof window === 'undefined') return;
   try {
-    if (token) {
-      window.localStorage.setItem(CROSX_CLIENT_TOKEN_STORAGE_KEY, token);
+    window.localStorage.removeItem(CROSX_CLIENT_TOKEN_STORAGE_KEY);
+    if (inMemoryClientSessionToken) {
+      window.sessionStorage.setItem(
+        CROSX_CLIENT_TOKEN_STORAGE_KEY,
+        inMemoryClientSessionToken
+      );
     } else {
-      window.localStorage.removeItem(CROSX_CLIENT_TOKEN_STORAGE_KEY);
+      window.sessionStorage.removeItem(CROSX_CLIENT_TOKEN_STORAGE_KEY);
     }
   } catch {
     // Ignore storage restriction errors
@@ -576,18 +583,21 @@ export function saveClientSessionToken(token: string | null): void {
 export function getClientSessionHeaders(
   extraHeaders?: Record<string, string>
 ): Record<string, string> {
-  const headers: Record<string, string> = { ...(extraHeaders || {}) };
-  if (typeof window !== 'undefined') {
+  let token = inMemoryClientSessionToken;
+  if (!token && typeof window !== 'undefined') {
     try {
-      const token = window.localStorage.getItem(CROSX_CLIENT_TOKEN_STORAGE_KEY);
+      token = window.sessionStorage.getItem(CROSX_CLIENT_TOKEN_STORAGE_KEY);
       if (token) {
-        headers['x-crosx-session-token'] = token;
+        inMemoryClientSessionToken = token;
       }
     } catch {
       // Ignore storage access errors
     }
   }
-  return headers;
+  return {
+    ...(token ? { 'x-crosx-session-token': token } : {}),
+    ...(extraHeaders || {}),
+  };
 }
 
 export type BiometricCredentialType =

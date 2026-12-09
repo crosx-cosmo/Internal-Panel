@@ -49,7 +49,8 @@ In **Project Settings > Environment Variables**, configure the variables listed 
 | `TURNSTILE_SECRET_KEY` | **Server-Only** | Cloudflare Turnstile server verification secret key |
 | `UPSTASH_REDIS_REST_URL` / `KV_REST_API_URL` | **Server-Only** | Upstash Redis REST endpoint URL |
 | `UPSTASH_REDIS_REST_TOKEN` / `KV_REST_API_TOKEN` | **Server-Only** | Upstash Redis REST bearer token |
-| `CROSX_SESSION_SECRET` | **Server-Only** | 32+ byte secret for HMAC-SHA256 session & tracker cookies |
+| `CROSX_SESSION_SECRET` | **Server-Only** | Required 32+ character secret for HMAC-SHA256 session & tracker cookies |
+| `API_KEY_PEPPER` | **Server-Only** | Required server secret for HMAC-SHA256 API key hashing & verification |
 | `CROSX_ENCRYPTION_SECRET` | **Server-Only** | 32+ byte secret for AES-256-GCM field encryption |
 | `CROSX_POSTBACK_HMAC_SECRET` | **Server-Only** | 32+ byte secret for S2S postback & click token signing |
 | `GEMINI_API_KEY` | **Server-Only** | Google Gemini API key for `/api/gemini` server route |

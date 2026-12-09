@@ -104,11 +104,17 @@ export function PostbackView({ subSection }: PostbackViewProps) {
   // Unified Multi-Method Simulator State
   const [testMethod, setTestMethod] = useState<TrackingMethod>('S2S');
   const [testMode, setTestMode] = useState<'simulation' | 'production'>('simulation');
-  const [testOfferId, setTestOfferId] = useState('OFR-8492');
-  const [testClickId, setTestClickId] = useState('cx_clk_9948210a');
-  const [testPayout, setTestPayout] = useState('5712.00');
-  const [testEvent, setTestEvent] = useState('kyc_approved');
-  const [testTxId, setTestTxId] = useState('ptx_live_90421');
+  const [testOfferId, setTestOfferId] = useState(campaigns[0]?.offerId || '');
+  const [testClickId, setTestClickId] = useState('');
+  const [testPayout, setTestPayout] = useState(
+    campaigns[0]?.payoutAmount ? String(campaigns[0].payoutAmount) : ''
+  );
+  const [testEvent, setTestEvent] = useState(
+    campaigns[0]?.payableEventId ||
+      campaigns[0]?.conversionEvents?.[0]?.identifier ||
+      ''
+  );
+  const [testTxId, setTestTxId] = useState('');
   const [enforceIpCheck, setEnforceIpCheck] = useState(false);
   const [testResult, setTestResult] = useState<{
     resolvedUrl: string;

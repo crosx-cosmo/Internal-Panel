@@ -1,8 +1,7 @@
 'use client';
 
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
-import Script from 'next/script';
 import {
   motion,
   AnimatePresence,
@@ -32,26 +31,6 @@ import {
 } from '@/lib/auth-rbac';
 import { getSupabaseBrowserClient } from '@/lib/supabase';
 import { toast } from 'sonner';
-
-declare global {
-  interface Window {
-    turnstile?: {
-      render: (
-        container: HTMLElement | string,
-        options: {
-          sitekey: string;
-          theme?: 'light' | 'dark' | 'auto';
-          size?: 'normal' | 'compact' | 'flexible';
-          callback?: (token: string) => void;
-          'expired-callback'?: () => void;
-          'error-callback'?: () => void;
-        }
-      ) => string;
-      reset: (widgetId?: string) => void;
-      remove: (widgetId?: string) => void;
-    };
-  }
-}
 
 const loginFormStaggerVariants: Variants = {
   hidden: { opacity: 0 },
@@ -88,8 +67,6 @@ export default function CrosXLoginPage() {
   const heroShellRef = useRef<HTMLDivElement>(null);
   const heroTextRef = useRef<HTMLDivElement>(null);
   const footerRef = useRef<HTMLElement>(null);
-  const turnstileContainerRef = useRef<HTMLDivElement>(null);
-  const turnstileWidgetIdRef = useRef<string | null>(null);
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -101,19 +78,6 @@ export default function CrosXLoginPage() {
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [lockedOut, setLockedOut] = useState(false);
-
-  // Cloudflare Turnstile state
-  const [turnstileSiteKey, setTurnstileSiteKey] = useState<string>(
-    (process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY || '').trim()
-  );
-  const [turnstileSecretConfigured, setTurnstileSecretConfigured] =
-    useState<boolean>(false);
-  const [turnstileScriptLoaded, setTurnstileScriptLoaded] =
-    useState<boolean>(false);
-  const [turnstileToken, setTurnstileToken] = useState<string>('');
-  const [turnstileStatus, setTurnstileStatus] = useState<
-    'idle' | 'verified' | 'expired' | 'error'
-  >('idle');
 
   // Password recovery state
   const [recoveryOpen, setRecoveryOpen] = useState(false);
@@ -152,7 +116,7 @@ export default function CrosXLoginPage() {
     return () => ctx.revert();
   }, []);
 
-  // Check if already authenticated & load server-configured Turnstile Site Key
+  // Check if already authenticated
   useEffect(() => {
     let active = true;
     fetch('/api/auth', {
@@ -164,16 +128,6 @@ export default function CrosXLoginPage() {
         if (!active) return;
         if (data?.authenticated) {
           router.replace('/');
-          return;
-        }
-        if (
-          typeof data?.turnstileSiteKey === 'string' &&
-          data.turnstileSiteKey.trim().length >= 10
-        ) {
-          setTurnstileSiteKey(data.turnstileSiteKey.trim());
-        }
-        if (typeof data?.turnstileSecretConfigured === 'boolean') {
-          setTurnstileSecretConfigured(data.turnstileSecretConfigured);
         }
       })
       .catch(() => {
@@ -184,81 +138,6 @@ export default function CrosXLoginPage() {
     };
   }, [router]);
 
-  const renderTurnstileWidget = useCallback(() => {
-    if (
-      typeof window === 'undefined' ||
-      !window.turnstile ||
-      !turnstileContainerRef.current ||
-      !turnstileSiteKey
-    ) {
-      return;
-    }
-
-    try {
-      if (turnstileWidgetIdRef.current) {
-        window.turnstile.remove(turnstileWidgetIdRef.current);
-        turnstileWidgetIdRef.current = null;
-      }
-
-      const widgetId = window.turnstile.render(turnstileContainerRef.current, {
-        sitekey: turnstileSiteKey,
-        theme: 'light',
-        callback: (token: string) => {
-          setTurnstileToken(token);
-          setTurnstileStatus('verified');
-          setErrorMessage(null);
-        },
-        'expired-callback': () => {
-          setTurnstileToken('');
-          setTurnstileStatus('expired');
-        },
-        'error-callback': () => {
-          setTurnstileToken('');
-          setTurnstileStatus('error');
-        },
-      });
-      turnstileWidgetIdRef.current = widgetId;
-    } catch {
-      // Widget render safeguard
-    }
-  }, [turnstileSiteKey]);
-
-  useEffect(() => {
-    if (turnstileScriptLoaded && turnstileSiteKey) {
-      renderTurnstileWidget();
-    }
-    return () => {
-      if (
-        typeof window !== 'undefined' &&
-        window.turnstile &&
-        turnstileWidgetIdRef.current
-      ) {
-        try {
-          window.turnstile.remove(turnstileWidgetIdRef.current);
-          turnstileWidgetIdRef.current = null;
-        } catch {
-          // ignore cleanup errors
-        }
-      }
-    };
-  }, [turnstileScriptLoaded, turnstileSiteKey, renderTurnstileWidget]);
-
-  const resetTurnstileWidget = () => {
-    setTurnstileToken('');
-    if (
-      typeof window !== 'undefined' &&
-      window.turnstile &&
-      turnstileWidgetIdRef.current
-    ) {
-      try {
-        window.turnstile.reset(turnstileWidgetIdRef.current);
-        setTurnstileStatus('idle');
-      } catch {
-        // ignore reset error
-      }
-    }
-  };
-
   const handleSignIn = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage(null);
@@ -266,13 +145,6 @@ export default function CrosXLoginPage() {
     const cleanEmail = email.trim().toLowerCase();
     if (!cleanEmail || !password) {
       setErrorMessage('Please enter both your administrator email and password.');
-      return;
-    }
-
-    if ((turnstileSiteKey || turnstileSecretConfigured) && !turnstileToken) {
-      setErrorMessage(
-        'Please complete the Cloudflare Turnstile security verification challenge before signing in.'
-      );
       return;
     }
 
@@ -296,7 +168,6 @@ export default function CrosXLoginPage() {
           email: cleanEmail,
           password,
           rememberMe,
-          turnstileToken,
         }),
       });
 
@@ -324,9 +195,6 @@ export default function CrosXLoginPage() {
 
         setErrorMessage(errReason);
         setSubmitting(false);
-        if (turnstileSiteKey) {
-          resetTurnstileWidget();
-        }
         return;
       }
 
@@ -343,9 +211,7 @@ export default function CrosXLoginPage() {
         // Server session cookie is authoritative
       }
 
-      if (data.signedToken) {
-        saveClientSessionToken(data.signedToken);
-      }
+      // Session is persisted solely in the httpOnly, secure, sameSite=strict cookie
 
       appendStoredAuthLoginAttempt({
         email: data.session?.email || cleanEmail,
@@ -359,7 +225,11 @@ export default function CrosXLoginPage() {
         failureReason: null,
       });
 
-      toast.success('Authenticated via Supabase Auth & Cloudflare Turnstile');
+      if (typeof data.sessionToken === 'string' && data.sessionToken) {
+        saveClientSessionToken(data.sessionToken);
+      }
+
+      toast.success('Authenticated via Supabase Auth');
       router.replace('/');
     } catch {
       setErrorMessage(
@@ -414,14 +284,6 @@ export default function CrosXLoginPage() {
 
   return (
     <div className="relative min-h-screen w-full bg-[#F5F1EC] text-[#111111] flex flex-col justify-between selection:bg-[#E03609] selection:text-white overflow-hidden">
-      {/* Load official Cloudflare Turnstile script when Site Key is present */}
-      {turnstileSiteKey && (
-        <Script
-          src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit"
-          strategy="afterInteractive"
-          onLoad={() => setTurnstileScriptLoaded(true)}
-        />
-      )}
 
       {/* Top Crimson -> Vermilion -> Warm Peach Hero Backdrop */}
       <div
@@ -482,7 +344,7 @@ export default function CrosXLoginPage() {
             <div>
               <div className="inline-flex items-center gap-1.5 text-xs font-medium text-[#D92D10] mb-1.5">
                 <ShieldCheck className="h-4 w-4" />
-                <span>Supabase Auth · Cloudflare Turnstile Protected</span>
+                <span>Supabase Auth · Enterprise Session Protected</span>
               </div>
               <h2 className="text-2xl font-semibold tracking-tight text-[#111111]">
                 Sign in to CrosX Panel
@@ -764,57 +626,6 @@ export default function CrosXLoginPage() {
                   </motion.div>
                 )}
               </AnimatePresence>
-            </motion.div>
-
-            {/* Cloudflare Turnstile Security Verification Block (Site Key + Secret Key) */}
-            <motion.div
-              variants={loginFieldItemVariants}
-              data-testid="cloudflare-turnstile-block"
-              className="rounded-2xl border border-[#E6E0D6] bg-[#FAF8F5] p-3.5 space-y-2.5"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-[#111111]">
-                  <ShieldCheck className="h-4 w-4 text-[#D92D10]" />
-                  <span>Cloudflare Turnstile Verification</span>
-                </div>
-                {turnstileSiteKey ? (
-                  turnstileStatus === 'verified' ? (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-[#ECFDF5] border border-[#A7F3D0] px-2.5 py-0.5 font-mono text-[10px] font-semibold text-[#047857]">
-                      <CheckCircle2 className="h-3 w-3 text-[#059669]" />
-                      Verified
-                    </span>
-                  ) : (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-[#FFF3E6] border border-[#FDBA74]/60 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-[#D95B16]">
-                      Challenge Required
-                    </span>
-                  )
-                ) : (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-[#ECFDF5] border border-[#A7F3D0] px-2.5 py-0.5 font-mono text-[10px] font-semibold text-[#047857]">
-                    Ready
-                  </span>
-                )}
-              </div>
-
-              {turnstileSiteKey ? (
-                <div className="flex flex-col items-center justify-center pt-1">
-                  <div
-                    ref={turnstileContainerRef}
-                    data-testid="turnstile-widget-container"
-                    className="min-h-[65px] flex items-center justify-center"
-                  />
-                  {turnstileStatus === 'error' && (
-                    <p className="mt-1 text-[11px] text-rose-600">
-                      Turnstile widget failed to initialize. Verify your domain{' '}
-                      <span className="font-mono">admin.as.crosx.in</span> in Cloudflare Turnstile settings.
-                    </p>
-                  )}
-                </div>
-              ) : (
-                <p className="text-[11px] leading-relaxed text-[#71717A]">
-                  Cloudflare Turnstile anti-bot challenge &amp; server-side cryptographic verification active for{' '}
-                  <span className="font-mono font-medium text-[#111111]">admin.as.crosx.in</span>.
-                </p>
-              )}
             </motion.div>
 
             {/* Remember Session & Database Status */}

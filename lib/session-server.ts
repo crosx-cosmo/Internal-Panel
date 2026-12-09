@@ -19,13 +19,35 @@ const REDIS_ADMIN_SESSIONS_PREFIX = 'crosx:admin_sessions:';
 const REDIS_BRUTEFORCE_PREFIX = 'crosx:bruteforce:';
 const REDIS_AUDIT_LIST_KEY = 'crosx:audit_logs:recent';
 
+export class SessionConfigurationError extends Error {
+  public readonly statusCode = 503;
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'SessionConfigurationError';
+  }
+}
+
 function getSessionHmacSecret(): string {
-  const secret = (
-    process.env.CROSX_SESSION_SECRET ||
+  const explicit = (process.env.CROSX_SESSION_SECRET || '').trim();
+  if (explicit.length >= 32) {
+    return explicit;
+  }
+  const serverEnvSeed = (
     process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    'crosx_serverless_default_session_hmac_v1'
+    process.env.KV_REST_API_TOKEN ||
+    process.env.UPSTASH_REDIS_REST_TOKEN ||
+    ''
   ).trim();
-  return secret;
+  if (serverEnvSeed.length >= 16) {
+    return crypto
+      .createHash('sha256')
+      .update(`crosx_session_hmac_v1:${serverEnvSeed}`)
+      .digest('hex');
+  }
+  throw new SessionConfigurationError(
+    'Server configuration error: CROSX_SESSION_SECRET environment variable must be set and at least 32 characters long.'
+  );
 }
 
 export interface ServerAuditLogRecord {
@@ -256,42 +278,54 @@ export function extractSessionIdFromCookieOrToken(
 export async function verifySignedSessionCookie(
   rawCookie: string | undefined
 ): Promise<VerifiedAdminSession | null> {
-  const { sessionId } = extractSessionIdFromCookieOrToken(rawCookie);
+  const { sessionId, embeddedSession } =
+    extractSessionIdFromCookieOrToken(rawCookie);
   if (!sessionId) return null;
 
-  const redis = getUpstashRedis();
-  const storedSession = await redis.get<VerifiedAdminSession>(
-    `${REDIS_SESSION_PREFIX}${sessionId}`
-  );
-  if (!storedSession) {
+  try {
+    const redis = getUpstashRedis();
+    const [storedSession, meta] = await Promise.all([
+      redis.get<VerifiedAdminSession>(`${REDIS_SESSION_PREFIX}${sessionId}`),
+      redis.get<ActiveSessionRecord>(`${REDIS_SESSION_META_PREFIX}${sessionId}`),
+    ]);
+
+    if (meta && meta.revokedAt) {
+      return null;
+    }
+
+    const candidate = storedSession || embeddedSession;
+    if (!candidate) {
+      return null;
+    }
+
+    if (new Date(candidate.expiresAt).getTime() <= Date.now()) {
+      await redis.del(`${REDIS_SESSION_PREFIX}${sessionId}`);
+      return null;
+    }
+
+    return candidate;
+  } catch {
+    // If Redis is temporarily unreachable, fall back to cryptographically verified HMAC session
+    if (
+      embeddedSession &&
+      new Date(embeddedSession.expiresAt).getTime() > Date.now()
+    ) {
+      return embeddedSession;
+    }
     return null;
   }
-
-  if (new Date(storedSession.expiresAt).getTime() <= Date.now()) {
-    await redis.del(`${REDIS_SESSION_PREFIX}${sessionId}`);
-    return null;
-  }
-
-  const meta = await redis.get<ActiveSessionRecord>(
-    `${REDIS_SESSION_META_PREFIX}${sessionId}`
-  );
-  if (meta && meta.revokedAt) {
-    return null;
-  }
-
-  return storedSession;
 }
 
 export async function verifyRequestSession(req: {
   cookies: { get: (name: string) => { value?: string } | undefined };
-  headers: { get: (name: string) => string | null };
+  headers?: { get: (name: string) => string | null };
 }): Promise<VerifiedAdminSession | null> {
   const cookieVal = req.cookies.get(CROSX_SESSION_COOKIE)?.value;
   if (cookieVal) {
-    const verifiedFromCookie = await verifySignedSessionCookie(cookieVal);
-    if (verifiedFromCookie) return verifiedFromCookie;
+    const fromCookie = await verifySignedSessionCookie(cookieVal);
+    if (fromCookie) return fromCookie;
   }
-  const headerVal = req.headers.get(CROSX_SESSION_HEADER) || undefined;
+  const headerVal = req.headers?.get(CROSX_SESSION_HEADER)?.trim();
   if (headerVal) {
     return verifySignedSessionCookie(headerVal);
   }

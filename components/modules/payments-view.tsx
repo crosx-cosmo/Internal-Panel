@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useCrosXStore } from '@/lib/store-context';
+import { getClientSessionHeaders } from '@/lib/auth-rbac';
 import {
   calculatePaymentSummaryMetrics,
   formatINR,
@@ -67,7 +68,9 @@ export function PaymentsView() {
 
   useEffect(() => {
     let active = true;
-    fetch('/api/earning/payments')
+    fetch('/api/earning/payments', {
+      headers: getClientSessionHeaders(),
+    })
       .then((r) => r.json())
       .then((data) => {
         if (active && data?.ok && data.gateway) {

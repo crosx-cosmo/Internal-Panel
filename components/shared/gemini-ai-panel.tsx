@@ -10,6 +10,7 @@ import {
   ArrowUpRight,
 } from 'lucide-react';
 import { useCrosXStore } from '@/lib/store-context';
+import { getClientSessionHeaders } from '@/lib/auth-rbac';
 import {
   calculateDashboardKPIs,
   calculateReferralMetrics,
@@ -81,7 +82,7 @@ export function GeminiAiOperationsPanel({
 
       const res = await fetch('/api/gemini', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getClientSessionHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           focusArea: selectedFocus,
           customPrompt: promptOverride !== undefined ? promptOverride : customPrompt,

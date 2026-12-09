@@ -56,6 +56,7 @@ import {
   getCampaignUnitPayoutInINR,
   getCampaignAdvertiserPayoutInINR,
   getCampaignEffectiveReferralPayoutInINR,
+  buildAdvertiserRedirectUrl,
   type CampaignRecord,
   type ReferralRecord,
   type ReferralStatus,
@@ -149,10 +150,25 @@ export interface BackendOperationalStore {
   totalProcessedEvents: number;
 }
 
+export class ApiKeyConfigurationError extends Error {
+  public readonly statusCode = 503;
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'ApiKeyConfigurationError';
+  }
+}
+
 export function hashApiKeySecret(rawSecret: string): string {
+  const pepper = (process.env.API_KEY_PEPPER || '').trim();
+  if (!pepper) {
+    throw new ApiKeyConfigurationError(
+      'Server configuration error: API_KEY_PEPPER environment variable must be set to hash or verify API keys.'
+    );
+  }
   return crypto
-    .createHash('sha256')
-    .update(`crosx_api_key_salt_v1:${rawSecret.trim()}`)
+    .createHmac('sha256', pepper)
+    .update(rawSecret.trim())
     .digest('hex');
 }
 
@@ -1109,18 +1125,22 @@ export async function verifyProvisionedApiKey(
 
   const store = contextStore || (await loadBackendStoreFromSupabase());
   const candidateHash = hashApiKeySecret(token);
-  const secretEntry = store.apiKeySecrets.find((s) => s.keyHash === candidateHash);
+  const candidateBuf = Buffer.from(candidateHash, 'utf8');
 
-  let keyRecord: ApiKeyRecord | null = null;
-  if (secretEntry) {
-    keyRecord = store.apiKeys.find((k) => k.id === secretEntry.keyId) || null;
-  } else {
-    keyRecord =
-      store.apiKeys.find(
-        (k) => k.status === 'active' && token.startsWith(`${k.prefix}_`)
-      ) || null;
+  const secretEntry = store.apiKeySecrets.find((s) => {
+    if (!s.keyHash) return false;
+    const storedBuf = Buffer.from(s.keyHash, 'utf8');
+    if (storedBuf.length !== candidateBuf.length || storedBuf.length === 0) {
+      return false;
+    }
+    return crypto.timingSafeEqual(storedBuf, candidateBuf);
+  });
+
+  if (!secretEntry) {
+    return { valid: false, keyRecord: null, error: 'Invalid or unrecognized API key.' };
   }
 
+  const keyRecord = store.apiKeys.find((k) => k.id === secretEntry.keyId) || null;
   if (!keyRecord) {
     return { valid: false, keyRecord: null, error: 'Invalid or unrecognized API key.' };
   }
@@ -1335,13 +1355,11 @@ export async function processTrackingClickIngestion(
     }
   }
 
-  const redirectBase = campaign.trackingUrl || store.postbackConfig.canonicalIngestUrl;
-  const separator = redirectBase.includes('?') ? '&' : '?';
-  const redirectUrl = `${redirectBase}${separator}click_id=${encodeURIComponent(
-    clickId
-  )}&campaign_id=${encodeURIComponent(campaign.id)}&sub_id=${encodeURIComponent(
-    clickRecord.subId || 'direct_s2s'
-  )}`;
+  const redirectUrl = buildAdvertiserRedirectUrl(
+    campaign,
+    (input.upiId || clickId).trim(),
+    clickRecord.subId || 'direct'
+  );
 
   await persistTrackingTelemetryToSupabase(
     {
@@ -1670,6 +1688,9 @@ export async function processReferralRegistration(
     referredEmail?: string;
     referrerUser?: string;
     referrerEmail?: string;
+    referralCode?: string;
+    userPayoutInr?: number;
+    referrerPayoutInr?: number;
   },
   contextStore?: BackendOperationalStore
 ): Promise<{
@@ -1763,13 +1784,24 @@ export async function processReferralRegistration(
   const defaultEvent =
     campaign.conversionEvents[0]?.identifier || 'kyc_approved';
 
+  const effectiveReferrerPayout =
+    typeof input.referrerPayoutInr === 'number' && input.referrerPayoutInr >= 0
+      ? roundPaise(input.referrerPayoutInr)
+      : refPayout.amountInr || 420;
+  const customSplitNote =
+    typeof input.userPayoutInr === 'number'
+      ? ` [Split: User ₹${roundPaise(input.userPayoutInr)} + Referrer ₹${effectiveReferrerPayout}]`
+      : '';
+
   const newReferral: ReferralRecord = {
     id: `REF-${9410 + store.referrals.length}`,
     campaignId: campaign.id,
     offerId: campaign.offerId,
     campaignName: campaign.name,
     referrerName: (input.referrerUser || 'Partner Referrer').trim(),
-    referrerId: `PRT-${210 + store.referrals.length}`,
+    referrerId:
+      (input.referralCode || '').trim() ||
+      `PRT-${210 + store.referrals.length}`,
     referrerEmail:
       (input.referrerEmail || '').trim() ||
       `${referrerCheck.normalizedUpi.split('@')[0]}@partner.crosx.in`,
@@ -1782,11 +1814,11 @@ export async function processReferralRegistration(
     linkedEventIdentifier: defaultEvent,
     attributionModel: 'first_referrer',
     conversionCompleted: false,
-    payoutAmount: refPayout.amountInr || 420,
+    payoutAmount: effectiveReferrerPayout,
     currency: 'INR',
     exchangeRateToInr: 1,
     status: 'pending',
-    notes: `Registered referral attribution (${referrerCheck.maskedUpi} -> ${referredCheck.maskedUpi}).`,
+    notes: `Registered referral attribution (${referrerCheck.maskedUpi} -> ${referredCheck.maskedUpi})${customSplitNote}.`,
     createdAt: new Date().toISOString(),
   };
 
@@ -2214,8 +2246,11 @@ export async function processTrackingPostbackIngestion(
       }
 
       let targetUpiHash: string | null = null;
-      if (input.upiId && input.upiId.trim()) {
-        const upiCheck = validateAndNormalizeUpiId(input.upiId);
+      const candidateUpi =
+        (input.upiId && input.upiId.trim()) ||
+        (input.clickId && input.clickId.includes('@') ? input.clickId.trim() : '');
+      if (candidateUpi) {
+        const upiCheck = validateAndNormalizeUpiId(candidateUpi);
         if (upiCheck.valid) {
           targetUpiHash = upiCheck.upiHash;
         }
@@ -2227,10 +2262,12 @@ export async function processTrackingPostbackIngestion(
           sub.clickId !== '—' &&
           sub.clickId.toLowerCase() === convRecord.clickId.toLowerCase();
         const upiMatches =
-          input.upiId &&
           sub.userData?.upi_id &&
-          String(sub.userData.upi_id).toLowerCase() ===
-            input.upiId.trim().toLowerCase();
+          (String(sub.userData.upi_id).toLowerCase() ===
+            convRecord.clickId.toLowerCase() ||
+            (candidateUpi &&
+              String(sub.userData.upi_id).toLowerCase() ===
+                candidateUpi.toLowerCase()));
         if (sameCampaign && (clickMatches || upiMatches)) {
           sub.status = 'verified';
           matchedSubmission = sub;
@@ -2239,11 +2276,18 @@ export async function processTrackingPostbackIngestion(
         }
       }
 
+      const normSubId = (convRecord.subId || '').trim().toLowerCase();
       for (const ref of store.referrals) {
         const sameCampaign = ref.campaignId === convRecord.campaignId;
         const hashMatches = targetUpiHash && ref.referredUpiHash === targetUpiHash;
+        const subIdMatches =
+          normSubId &&
+          normSubId !== 'direct' &&
+          normSubId !== 'direct_s2s' &&
+          (ref.referrerId.toLowerCase() === normSubId ||
+            ref.id.toLowerCase() === normSubId);
         const pendingInCampaign = !targetUpiHash && ref.status === 'pending';
-        if (sameCampaign && (hashMatches || pendingInCampaign)) {
+        if (sameCampaign && (hashMatches || subIdMatches || pendingInCampaign)) {
           ref.conversionCompleted = true;
           if (ref.status === 'pending') {
             ref.status = 'approved';
@@ -2287,6 +2331,53 @@ export async function processTrackingPostbackIngestion(
     },
     contextStore
   );
+
+  if (mode === 'production' && matchedCamp && Array.isArray(matchedCamp.eventAlerts)) {
+    const enabledAlerts = matchedCamp.eventAlerts.filter((a) => a.enabled);
+    for (const alertCfg of enabledAlerts) {
+      let triggeredReason: string | null = null;
+
+      if (
+        alertCfg.triggerCondition === 'cap_reached_threshold' &&
+        matchedCamp.totalCap > 0
+      ) {
+        const capPercent = Math.round(
+          (matchedCamp.conversions / matchedCamp.totalCap) * 100
+        );
+        const parsedThreshold = Number.parseInt(
+          String(alertCfg.thresholdValue || '').replace(/[^0-9]/g, ''),
+          10
+        );
+        const threshold = Number.isFinite(parsedThreshold) && parsedThreshold > 0
+          ? parsedThreshold
+          : 90;
+        if (capPercent >= threshold) {
+          triggeredReason = `Cap threshold alert (${capPercent}% >= ${threshold}%): ${matchedCamp.conversions}/${matchedCamp.totalCap} conversions on ${matchedCamp.name} (${matchedCamp.offerId}).`;
+        }
+      } else if (
+        alertCfg.triggerCondition === 'rejected_events_spike' &&
+        evaluation.normalizedEvent.conversionStatus === 'chargeback'
+      ) {
+        triggeredReason = `Rejected/Chargeback event spike alert triggered on ${matchedCamp.name} (${matchedCamp.offerId}) for event "${evaluation.normalizedEvent.event}" (Tx: ${evaluation.normalizedEvent.txId}).`;
+      } else if (
+        alertCfg.triggerCondition === 'low_conversion_volume' &&
+        matchedCamp.clicks >= 50 &&
+        matchedCamp.conversions / Math.max(1, matchedCamp.clicks) < 0.01
+      ) {
+        triggeredReason = `Low conversion volume alert (<1% CR after ${matchedCamp.clicks} clicks) on ${matchedCamp.name} (${matchedCamp.offerId}).`;
+      }
+
+      if (triggeredReason) {
+        await persistActivityLogToSupabase(
+          `Event Alert [${alertCfg.channel.toUpperCase()}]`,
+          triggeredReason,
+          `${matchedCamp.id} (${matchedCamp.offerId})`,
+          'postback',
+          store
+        );
+      }
+    }
+  }
 
   if (mode === 'production' && createdConversion) {
     const supabase = getSupabaseServerClient();
@@ -3014,22 +3105,60 @@ export async function applyBackendStoreAction(
 
     case 'create_api_key':
     case 'register_api_key': {
-      const keyRecord = (payload.apiKey || payload.record || payload) as ApiKeyRecord;
-      const rawSecret = String(payload.rawSecret || '');
-      if (!keyRecord || !keyRecord.id) {
-        return { ok: false, statusCode: 400, message: 'Invalid API key payload.' };
+      const inputRecord = (payload.apiKey || payload.record || payload) as Partial<ApiKeyRecord>;
+      const name = String(inputRecord.name || payload.name || '').trim();
+      if (!name) {
+        return { ok: false, statusCode: 400, message: 'Invalid API key payload: name is required.' };
       }
+      const environment: 'live' | 'sandbox' =
+        (inputRecord.environment || payload.environment) === 'sandbox' ? 'sandbox' : 'live';
+      const scopes: string[] = Array.isArray(inputRecord.scopes)
+        ? (inputRecord.scopes as string[])
+        : Array.isArray(payload.scopes)
+          ? (payload.scopes as string[])
+          : ['campaigns:read'];
+
+      const entropyHex = crypto.randomBytes(32).toString('hex');
+      const prefix =
+        typeof inputRecord.prefix === 'string' && inputRecord.prefix.trim()
+          ? inputRecord.prefix.trim()
+          : `cx_${environment === 'live' ? 'live' : 'test'}_${entropyHex.slice(0, 4)}`;
+      const tailHex = entropyHex.slice(-4);
+      const providedSecret =
+        typeof payload.rawSecret === 'string' && payload.rawSecret.trim().length >= 16
+          ? payload.rawSecret.trim()
+          : '';
+      const rawSecret = providedSecret || `${prefix}_${entropyHex}`;
+      const keyHash = hashApiKeySecret(rawSecret);
+
+      const keyRecord: ApiKeyRecord = {
+        id:
+          typeof inputRecord.id === 'string' && inputRecord.id.trim()
+            ? inputRecord.id.trim()
+            : `KEY-${crypto.randomBytes(4).toString('hex').toUpperCase()}`,
+        name,
+        prefix,
+        maskedKey:
+          typeof inputRecord.maskedKey === 'string' && inputRecord.maskedKey.trim()
+            ? inputRecord.maskedKey.trim()
+            : `${prefix}••••••••••••••••••••${tailHex}`,
+        environment,
+        scopes,
+        status: inputRecord.status === 'revoked' ? 'revoked' : 'active',
+        createdAt:
+          typeof inputRecord.createdAt === 'string' && inputRecord.createdAt.trim()
+            ? inputRecord.createdAt.trim()
+            : new Date().toISOString().slice(0, 10),
+        lastUsed: inputRecord.lastUsed || 'Never',
+      };
+
       store.apiKeys.unshift(keyRecord);
-      const keyHash = rawSecret
-        ? hashApiKeySecret(rawSecret)
-        : hashApiKeySecret(keyRecord.id);
-      if (rawSecret) {
-        store.apiKeySecrets.unshift({
-          keyId: keyRecord.id,
-          keyHash,
-          scopes: keyRecord.scopes,
-        });
-      }
+      store.apiKeySecrets.unshift({
+        keyId: keyRecord.id,
+        keyHash,
+        scopes: keyRecord.scopes,
+      });
+
       if (supabase) {
         await supabase.from('api_keys').upsert({
           id: keyRecord.id,
@@ -3051,7 +3180,12 @@ export async function applyBackendStoreAction(
         contextStore
       );
       await safeInvalidateRedisCaches();
-      return { ok: true, statusCode: 201, message: 'API key provisioned.', data: keyRecord };
+      return {
+        ok: true,
+        statusCode: 201,
+        message: 'API key provisioned.',
+        data: { record: keyRecord, rawSecret },
+      };
     }
 
     case 'revoke_api_key': {

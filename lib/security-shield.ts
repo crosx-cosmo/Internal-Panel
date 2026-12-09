@@ -533,7 +533,7 @@ export async function enforceUpstashDistributedRateLimit(
   const mappedBucket: RateLimitBucketName =
     bucket === 'login_bruteforce'
       ? 'auth_login'
-      : bucket === 'api_v1'
+      : bucket === 'api_v1' || bucket === 'gemini_brief'
         ? 'admin_mutation'
         : bucket;
 

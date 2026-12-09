@@ -518,6 +518,21 @@ export interface DashboardKPIs {
   epc: number;
 }
 
+export function getCurrentLocalTodayIsoDate(now: Date = new Date()): string {
+  const year = String(now.getFullYear()).padStart(4, '0');
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+export function getCurrentMonthLastDayIsoDate(now: Date = new Date()): string {
+  const lastDayDate = new Date(now.getFullYear(), now.getMonth() + 1, 0);
+  const year = String(lastDayDate.getFullYear()).padStart(4, '0');
+  const month = String(lastDayDate.getMonth() + 1).padStart(2, '0');
+  const day = String(lastDayDate.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
 export function isCampaignScheduleActive(
   campaign: Pick<CampaignRecord, 'status' | 'startDate' | 'endDate'>,
   referenceDate?: Date
@@ -634,7 +649,7 @@ export function filterRecordsByQueryAndFacets<T extends object>(
     facets = {},
     dateKey,
     datePreset = 'all',
-    referenceDate = new Date('2026-10-18T12:00:00Z'),
+    referenceDate = new Date(),
   } = options;
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
@@ -979,6 +994,8 @@ export interface CampaignPermanentLinks {
     label: string;
     shortLabel: string;
     url: string;
+    alternateShortUrl?: string;
+    shortCode: string;
     appRoute: string;
     description: string;
     statusLabel: string;
@@ -994,6 +1011,7 @@ export interface CampaignPermanentLinks {
     label: string;
     shortLabel: string;
     url: string;
+    shortCode: string;
     appRoute: string;
     description: string;
     statusLabel: string;
@@ -1006,6 +1024,231 @@ export interface CampaignPermanentLinks {
     offerId: string;
     requiredParams: string[];
   };
+}
+
+const SHORT_CODE_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789';
+
+function computeDeterministicShortSlug(seed: string, length: number = 8): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < seed.length; i++) {
+    const ch = seed.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193) >>> 0;
+    h2 ^= ch + i * 31;
+    h2 = Math.imul(h2, 0x85ebca6b) >>> 0;
+  }
+  let out = '';
+  let a = h1 >>> 0;
+  let b = h2 >>> 0;
+  for (let i = 0; i < length; i++) {
+    const idx = ((a ^ (b >>> (i * 2))) + i * 17) >>> 0;
+    out += SHORT_CODE_ALPHABET[idx % SHORT_CODE_ALPHABET.length];
+    a = ((a >>> 5) | (b << 27)) >>> 0;
+    b = Math.imul(b ^ a, 0xc2b2ae35) >>> 0;
+  }
+  return out;
+}
+
+/**
+ * Generates a compact 8-character lowercase alphanumeric short code (e.g. "rgzx5b3p")
+ * for a campaign's User Submission link (/l/<code> or /go/<code>) or Referral generator link (/r/<code>).
+ */
+export function encodeCampaignShortCode(
+  campaign: Pick<CampaignRecord, 'id' | 'offerId'>,
+  mode: 'submission' | 'referral' = 'submission'
+): string {
+  const cid = (campaign.id || '').trim().toLowerCase();
+  const oid = (campaign.offerId || campaign.id || '').trim().toLowerCase();
+  return computeDeterministicShortSlug(`crosx:${mode}:${cid}:${oid}`, 8);
+}
+
+/**
+ * Generates a compact 8-character lowercase alphanumeric short code for an influencer's
+ * customized payout-split referral submission link (/l/<code>), which also acts as the Referral ID (sub_id).
+ */
+export function encodeCustomReferralShortCode(params: {
+  campaignId: string;
+  referrerUpi: string;
+  userPayoutInr: number;
+  referrerPayoutInr: number;
+}): string {
+  const cid = params.campaignId.trim().toLowerCase();
+  const upi = params.referrerUpi.trim().toLowerCase();
+  const uPay = roundPaise(params.userPayoutInr);
+  const rPay = roundPaise(params.referrerPayoutInr);
+  return computeDeterministicShortSlug(
+    `crosx:refsplit:${cid}:${upi}:${uPay}:${rPay}`,
+    8
+  );
+}
+
+/**
+ * Resolves a campaign from a short code (/l/[code], /go/[code], or /r/[code]).
+ */
+export function resolveCampaignByShortCode(
+  shortCode: string,
+  campaigns: CampaignRecord[]
+): {
+  campaign: CampaignRecord;
+  mode: 'submission' | 'referral';
+} | null {
+  const clean = (shortCode || '').trim().toLowerCase();
+  if (!clean || !Array.isArray(campaigns) || campaigns.length === 0) {
+    return null;
+  }
+
+  for (const camp of campaigns) {
+    if (encodeCampaignShortCode(camp, 'submission') === clean) {
+      return { campaign: camp, mode: 'submission' };
+    }
+    if (encodeCampaignShortCode(camp, 'referral') === clean) {
+      return { campaign: camp, mode: 'referral' };
+    }
+  }
+
+  for (const camp of campaigns) {
+    if (
+      camp.id.trim().toLowerCase() === clean ||
+      (camp.offerId || '').trim().toLowerCase() === clean
+    ) {
+      return { campaign: camp, mode: 'submission' };
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Builds the final Advertiser Destination Redirect URL upon User Campaign Form Submission.
+ * Enforces the CPA attribution rule:
+ * - Click ID ({c} / {click_id} / click_id) = User's normalized UPI ID
+ * - Sub ID ({x} / {sub_id} / sub_id) = Referral ID (or 'direct' when unreferred)
+ */
+export function buildAdvertiserRedirectUrl(
+  campaign: Pick<
+    CampaignRecord,
+    'id' | 'offerId' | 'trackingUrl' | 'trackingMethod'
+  >,
+  userUpiId: string,
+  referralId?: string | null
+): string {
+  const offerId = (campaign.offerId || campaign.id || '').trim();
+  const method = campaign.trackingMethod || 'S2S';
+  const rawBase =
+    campaign.trackingUrl && campaign.trackingUrl.trim().length > 0
+      ? campaign.trackingUrl.trim()
+      : buildExampleTrackingUrl(method, offerId);
+
+  const cleanUpi = userUpiId.trim().toLowerCase();
+  const cleanRefId =
+    referralId && referralId.trim().length > 0 && referralId.trim() !== '—'
+      ? referralId.trim()
+      : 'direct';
+
+  const hadClickMacro = /\{(c|click_id|upi|upi_id)\}/i.test(rawBase);
+  const hadSubMacro = /\{(x|sub_id|ref_id|referrer_id)\}/i.test(rawBase);
+
+  let resolved = rawBase
+    .replace(/\{(c|click_id|upi|upi_id)\}/gi, encodeURIComponent(cleanUpi))
+    .replace(/\{(x|sub_id|ref_id|referrer_id)\}/gi, encodeURIComponent(cleanRefId))
+    .replace(/\{offer_id\}/gi, encodeURIComponent(offerId))
+    .replace(/\{campaign_id\}/gi, encodeURIComponent(campaign.id))
+    .replace(/\{event\}/gi, 'click')
+    .replace(/\{timestamp\}/gi, String(Date.now()));
+
+  try {
+    const parsed = new URL(resolved);
+    if (!hadClickMacro) {
+      if (parsed.searchParams.has('c')) {
+        parsed.searchParams.set('c', cleanUpi);
+      } else {
+        parsed.searchParams.set('click_id', cleanUpi);
+      }
+    }
+    if (!hadSubMacro) {
+      if (parsed.searchParams.has('x')) {
+        parsed.searchParams.set('x', cleanRefId);
+      } else {
+        parsed.searchParams.set('sub_id', cleanRefId);
+      }
+    }
+    return parsed.toString();
+  } catch {
+    const sep = resolved.includes('?') ? '&' : '?';
+    const extra: string[] = [];
+    if (!hadClickMacro) {
+      extra.push(`click_id=${encodeURIComponent(cleanUpi)}`);
+    }
+    if (!hadSubMacro) {
+      extra.push(`sub_id=${encodeURIComponent(cleanRefId)}`);
+    }
+    return extra.length > 0 ? `${resolved}${sep}${extra.join('&')}` : resolved;
+  }
+}
+
+/**
+ * Encodes an advertiser destination URL into an obfuscated, anti-extension,
+ * anti-redirect-analyzer stealth deep-link payload so the raw URL never appears
+ * in the DOM, HTML attributes, or HTTP 301/302 Location headers.
+ */
+export function encodeStealthDeepLinkPayload(
+  destinationUrl: string,
+  shortCode: string
+): string {
+  const key = `crosx_stealth_dl_${(shortCode || 'hop').trim().toLowerCase()}_v2`;
+  const raw = destinationUrl.trim();
+  const hexBytes: string[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i) ^ key.charCodeAt(i % key.length) ^ ((i * 13) & 0xff);
+    hexBytes.push(code.toString(16).padStart(2, '0'));
+  }
+  return `cxdl1_${hexBytes.join('')}`;
+}
+
+/**
+ * Decodes a stealth deep-link token back into the destination URL inside memory
+ * only at the exact millisecond of deep-link execution.
+ */
+export function decodeStealthDeepLinkPayload(
+  stealthToken: string,
+  shortCode: string
+): string | null {
+  if (!stealthToken || !stealthToken.startsWith('cxdl1_')) return null;
+  const hex = stealthToken.slice(6);
+  if (!hex || hex.length % 2 !== 0) return null;
+  const key = `crosx_stealth_dl_${(shortCode || 'hop').trim().toLowerCase()}_v2`;
+  let out = '';
+  for (let i = 0; i < hex.length; i += 2) {
+    const byteIdx = i / 2;
+    const byteVal = parseInt(hex.slice(i, i + 2), 16);
+    if (Number.isNaN(byteVal)) return null;
+    const chCode =
+      byteVal ^ key.charCodeAt(byteIdx % key.length) ^ ((byteIdx * 13) & 0xff);
+    out += String.fromCharCode(chCode);
+  }
+  return out;
+}
+
+/**
+ * Converts an HTTPS advertiser destination URL into an Android Chrome Intent Deep-Link
+ * (`intent://host/path#Intent;scheme=https;S.browser_fallback_url=...;end`) when on Android,
+ * or preserves custom app deep-link schemes (`intent://`, `upi://`, `market://`, `tg://`).
+ */
+export function buildAndroidIntentDeepLinkUrl(destinationUrl: string): string {
+  const trimmed = destinationUrl.trim();
+  if (/^(intent|upi|market|tg|whatsapp|phonepe|paytmmp|gpay):\/\//i.test(trimmed)) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    const scheme = parsed.protocol.replace(':', '') || 'https';
+    const hostAndPath = `${parsed.host}${parsed.pathname}${parsed.search}${parsed.hash}`;
+    const fallbackEncoded = encodeURIComponent(trimmed);
+    return `intent://${hostAndPath}#Intent;scheme=${scheme};action=android.intent.action.VIEW;category=android.intent.category.BROWSABLE;S.browser_fallback_url=${fallbackEncoded};end`;
+  } catch {
+    return trimmed;
+  }
 }
 
 /**
@@ -1056,7 +1299,7 @@ export function getCampaignEffectiveReferralPayoutInINR(
 }
 
 /**
- * Generates the three primary campaign links (Main Advertiser URL, User Submission URL, Referral URL)
+ * Generates the three primary campaign links (Main Advertiser URL, User Submission Short URL, Referral Short URL)
  * for All Campaigns and Campaign Details views.
  */
 export function buildCampaignPermanentLinks(
@@ -1077,7 +1320,7 @@ export function buildCampaignPermanentLinks(
     ''
   );
 
-  // 1. Main Advertiser URL (Primary campaign tracking / redirect URL)
+  // 1. Main Advertiser URL (Primary campaign tracking / redirect destination URL)
   const rawTrackingUrl =
     campaign.trackingUrl && campaign.trackingUrl.trim().length > 0
       ? campaign.trackingUrl.trim()
@@ -1098,33 +1341,34 @@ export function buildCampaignPermanentLinks(
 
   const trackingRequiredParams =
     method === 'Offer Code'
-      ? ['offer_id', 'code={x}', 'c={c}', 'event={event}']
+      ? ['click_id={user_upi}', 'sub_id={referral_id}', 'code={x}']
       : method === 'Browser Pixel'
-        ? ['offer_id', 'c={c}', 'event={event}', 'timestamp={timestamp}']
-        : ['offer_id', 'c={c}', 'x={x}', 'event={event}'];
+        ? ['click_id={user_upi}', 'sub_id={referral_id}', 'timestamp={timestamp}']
+        : ['click_id={user_upi} ({c})', 'sub_id={referral_id} ({x})'];
 
-  // 2. User Submission URL (Opens Universal Campaign Tracker)
+  // 2. User Submission Short URL (Opens Campaign Lead & UPI Intake Form -> Redirects to Advertiser URL)
   const templateExists =
     options?.templateExists ?? Boolean(campaign.templateId && campaign.templateId.trim().length > 0);
   const templateName = options?.templateName ?? null;
-  const campaignTrackerAppRoute = `/track/campaign?offer_id=${encodeURIComponent(offerId)}&campaign_id=${encodeURIComponent(campaign.id)}&c={c}&x={x}`;
+  const subShortCode = encodeCampaignShortCode(campaign, 'submission');
+  const campaignTrackerAppRoute = `/l/${subShortCode}`;
   const submissionUrl = templateExists
-    ? `${baseOrigin}/track/campaign?offer_id=${encodeURIComponent(offerId)}&campaign_id=${encodeURIComponent(campaign.id)}&tpl=${encodeURIComponent(campaign.templateId)}&c={c}&x={x}`
+    ? `${baseOrigin}/l/${subShortCode}`
     : 'Unavailable — No valid Template ID bound to this campaign';
 
   const submissionErrorMessage = !templateExists
     ? `Campaign ${campaign.id} (${offerId}) does not have a valid bound Template ID. Bind an active lead intake template in Wizard Step 03.`
     : null;
 
-  // 3. Referral URL (Opens Universal Referral Tracker)
+  // 3. Referral Short URL (Opens Campaign Selector + Custom Payout Split Referral Link Generator)
   const effectiveRef = getCampaignEffectiveReferralPayoutInINR(campaign, rates);
   const refPayoutInr = effectiveRef.amountInr;
   const referralEnabled =
     Boolean(campaign.advancedOptions?.referralFeaturesEnabled) || refPayoutInr > 0;
   const refEvent = effectiveRef.eventIdentifier;
-  const cleanReferrer = options?.referrerId?.trim() || '{referrer_id}';
-  const referralTrackerAppRoute = `/track/referral?offer_id=${encodeURIComponent(offerId)}&campaign_id=${encodeURIComponent(campaign.id)}&ref_id=${encodeURIComponent(cleanReferrer)}&c={c}&x={x}`;
-  const referralUrl = `${baseOrigin}/track/referral?offer_id=${encodeURIComponent(offerId)}&campaign_id=${encodeURIComponent(campaign.id)}&ref_id=${encodeURIComponent(cleanReferrer)}&c={c}&x={x}&event=${encodeURIComponent(refEvent)}`;
+  const refShortCode = encodeCampaignShortCode(campaign, 'referral');
+  const referralTrackerAppRoute = `/r/${refShortCode}`;
+  const referralUrl = `${baseOrigin}/r/${refShortCode}`;
 
   const referralErrorMessage = !referralEnabled
     ? `Referral tracking and payouts are not configured for ${campaign.id} (${offerId}). Enable Referral Features or configure a Referral Payout (> ₹0) in Wizard Step 04/05.`
@@ -1136,9 +1380,9 @@ export function buildCampaignPermanentLinks(
       shortLabel: 'Main Advertiser URL',
       url: rawTrackingUrl,
       appRoute: rawTrackingUrl,
-      description: `Primary ${method} advertiser tracking & attribution URL for ${campaign.id} (${offerId}). Preserves Click ID ({c}), Sub ID ({x}), and tracking token attribution.`,
+      description: `Destination Advertiser URL for ${campaign.id} (${offerId}). On form submit, user is automatically redirected here with Click ID ({c}) = User UPI ID and Sub ID ({x}) = Referral ID.`,
       statusLabel: trackingConfigured
-        ? `Configured · ${method} Active`
+        ? `Configured · ${method} Redirect Active`
         : campaign.status === 'draft'
           ? 'Not Configured · Draft Campaign'
           : 'Click Tracking Paused',
@@ -1153,12 +1397,14 @@ export function buildCampaignPermanentLinks(
       label: '2. User Submission URL',
       shortLabel: 'User Submission URL',
       url: submissionUrl,
+      alternateShortUrl: templateExists ? `${baseOrigin}/go/${subShortCode}` : undefined,
+      shortCode: subShortCode,
       appRoute: campaignTrackerAppRoute,
       description: templateExists
-        ? `Opens the Universal Campaign Tracker for ${campaign.name} (${offerId}) bound to Template ${campaign.templateId}${templateName ? ` (${templateName})` : ''}. Zero secrets or raw UPI IDs in URL.`
-        : 'Universal Campaign Tracker requires a valid Template ID bound to this campaign.',
+        ? `Compact Submission Short Link (/l/${subShortCode} or /go/${subShortCode}) bound to Template ${campaign.templateId}${templateName ? ` (${templateName})` : ''}. Collects User UPI ID & details, passes Click ID = User UPI ID, and redirects immediately to the Advertiser Destination URL.`
+        : 'User Submission Short Link requires a valid Template ID bound to this campaign.',
       statusLabel: templateExists
-        ? `Configured · ${campaign.templateId}`
+        ? `Short Link · /l/${subShortCode}`
         : 'Not Configured · Missing Template',
       configured: templateExists,
       errorMessage: submissionErrorMessage,
@@ -1166,18 +1412,19 @@ export function buildCampaignPermanentLinks(
       templateName,
       campaignId: campaign.id,
       offerId,
-      requiredParams: ['offer_id', 'campaign_id', 'tpl', 'c={c}', 'x={x}'],
+      requiredParams: ['click_id = User UPI ID', 'sub_id = direct / Referral ID'],
     },
     referralLink: {
       label: '3. Referral URL',
       shortLabel: 'Referral URL',
       url: referralUrl,
+      shortCode: refShortCode,
       appRoute: referralTrackerAppRoute,
       description: referralEnabled
-        ? `Opens the Universal Referral Tracker (${campaign.advancedOptions?.referralAttributionModel === 'last_referrer' ? 'Last Referrer' : 'First Referrer'} · Configured Reward ${formatINR(refPayoutInr)}${effectiveRef.isCustomOverride ? ' [Custom Override]' : ''} on ${refEvent}).`
+        ? `Compact Referral Generator Short Link (/r/${refShortCode} · Default Referral Pool ${formatINR(refPayoutInr)}${effectiveRef.isCustomOverride ? ' [Custom Override]' : ''} on ${refEvent}). Influencers select campaign, customize User + Referrer payout split, and generate a short /l/<code> submission link.`
         : 'Referral attribution is not enabled for this campaign.',
       statusLabel: referralEnabled
-        ? `Configured · ${formatINR(refPayoutInr)} Reward`
+        ? `Short Link · /r/${refShortCode}`
         : 'Not Configured · Referral Disabled',
       configured: referralEnabled,
       errorMessage: referralErrorMessage,
@@ -1186,7 +1433,7 @@ export function buildCampaignPermanentLinks(
       referrerIdentityRequired: true,
       campaignId: campaign.id,
       offerId,
-      requiredParams: ['offer_id', 'campaign_id', 'ref_id={referrer_id}', 'c={c}', 'x={x}', `event=${refEvent}`],
+      requiredParams: ['click_id = User UPI ID', 'sub_id = Referral ID'],
     },
   };
 }
@@ -1520,7 +1767,7 @@ export function evaluateSubmissionLifecycle(
     status: string;
     timestamp: string;
   }[] = [],
-  referenceDate: Date | string = new Date('2026-10-18T12:00:00Z')
+  referenceDate: Date | string = new Date()
 ): SubmissionLifecycleEvaluation {
   const refDateObj =
     typeof referenceDate === 'string' ? new Date(referenceDate) : referenceDate;
@@ -2513,7 +2760,55 @@ export interface UniversalCampaignTrackerEvaluation {
   paymentId: string | null;
 }
 
-const DEMO_USER_UPI_TO_SUBMISSION_ID: Record<string, Record<string, string>> = {};
+/**
+ * Resolves a human-friendly Event Name (e.g. "Trade Complete") for any campaign event identifier
+ * (e.g. "trade_complete") so user-facing pages and status trackers never show raw snake_case keys.
+ */
+export function resolveCampaignEventDisplayName(
+  campaign:
+    | Pick<CampaignRecord, 'conversionEvents' | 'payableEventId'>
+    | null
+    | undefined,
+  rawIdentifierOrName?: string | null
+): string {
+  const candidate = (
+    rawIdentifierOrName ||
+    campaign?.payableEventId ||
+    ''
+  ).trim();
+
+  if (campaign && Array.isArray(campaign.conversionEvents)) {
+    if (candidate) {
+      const exactMatch = campaign.conversionEvents.find(
+        (evt) =>
+          evt.identifier.toLowerCase() === candidate.toLowerCase() ||
+          evt.name.toLowerCase() === candidate.toLowerCase()
+      );
+      if (exactMatch && exactMatch.name.trim()) {
+        return exactMatch.name.trim();
+      }
+    }
+    if (campaign.conversionEvents[0]?.name?.trim()) {
+      return campaign.conversionEvents[0].name.trim();
+    }
+  }
+
+  if (!candidate) {
+    return 'Offer Completion';
+  }
+
+  // If the string already contains spaces or uppercase letters, return as-is
+  if (candidate.includes(' ') || /[A-Z]/.test(candidate)) {
+    return candidate;
+  }
+
+  // Humanize snake_case or kebab-case identifier (e.g. "trade_complete" -> "Trade Complete")
+  return candidate
+    .split(/[_-]+/)
+    .filter(Boolean)
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(' ');
+}
 
 /**
  * Evaluates a user's campaign tracking state from real persisted campaign events,
@@ -2588,6 +2883,11 @@ export function evaluateUniversalCampaignTracker(
     };
   }
 
+  const friendlyPayableEventName = resolveCampaignEventDisplayName(
+    campaign,
+    campaign.payableEventId
+  );
+
   const upiVal = validateAndNormalizeUpiId(input.rawUpiId);
   if (!upiVal.valid) {
     return {
@@ -2603,7 +2903,7 @@ export function evaluateUniversalCampaignTracker(
         status: campaign.status,
         trackingMethod: campaign.trackingMethod,
         templateId: campaign.templateId,
-        payableEventId: campaign.payableEventId,
+        payableEventId: friendlyPayableEventName,
         conversionCondition: campaign.conversionCondition,
         eligible: campaign.status === 'active',
       },
@@ -2631,10 +2931,8 @@ export function evaluateUniversalCampaignTracker(
   const trackingReference = `TRK-USR-${campaign.offerId}-${shortRef}`;
 
   // Resolve ONLY records belonging to this user's upiHash on this campaign (record-level isolation)
-  const demoMappedSubId = DEMO_USER_UPI_TO_SUBMISSION_ID[upiHash]?.[campaign.id];
   const userSubmission = context.submissions.find((s) => {
     if (s.campaignId !== campaign.id) return false;
-    if (demoMappedSubId && s.id === demoMappedSubId) return true;
     const storedHash = String(s.userData?.upi_hash || '');
     return storedHash === upiHash;
   });
@@ -2679,9 +2977,10 @@ export function evaluateUniversalCampaignTracker(
       : [
           {
             id: 'evt_default',
-            name: 'Required Campaign Milestone',
+            name: friendlyPayableEventName,
             identifier: campaign.payableEventId || 'conversion_approved',
-            description: campaign.conversionCondition || 'Campaign qualification completed',
+            description:
+              campaign.conversionCondition || 'Campaign qualification completed',
             active: true,
             payoutMappingInr: contractualUserPayoutInr,
           },
@@ -2690,7 +2989,7 @@ export function evaluateUniversalCampaignTracker(
   const initiatedAt =
     userSubmission?.timestamp ||
     input.sessionInitiatedAt ||
-    '2026-10-18T08:00:00Z';
+    new Date().toISOString();
 
   // Build chronological timeline from actual persisted state
   const timeline: CampaignTrackerTimelineStep[] = [];
@@ -2776,9 +3075,14 @@ export function evaluateUniversalCampaignTracker(
         ? evt.payoutMappingInr
         : contractualUserPayoutInr;
 
+    const cleanEventDisplayName = resolveCampaignEventDisplayName(
+      campaign,
+      evt.name || evt.identifier
+    );
+
     timeline.push({
       id: `step_milestone_${evt.identifier}`,
-      eventName: evt.name,
+      eventName: cleanEventDisplayName,
       eventIdentifier: evt.identifier,
       status: isCompleted ? 'completed' : isCurrent ? 'current' : 'upcoming',
       statusLabel: isCompleted
@@ -2787,7 +3091,7 @@ export function evaluateUniversalCampaignTracker(
           ? 'Awaiting Advertiser Callback'
           : 'Upcoming Milestone',
       timestamp: isCompleted ? approvedConversion!.timestamp : null,
-      progressionInfo: `${evt.description || campaign.conversionCondition} (${evt.identifier}).`,
+      progressionInfo: `${evt.description || campaign.conversionCondition || cleanEventDisplayName}.`,
       eligiblePayoutInr: evtPayout,
       nextExpectedMilestone: nextName,
     });
@@ -2806,7 +3110,7 @@ export function evaluateUniversalCampaignTracker(
     timestamp: approvedConversion?.timestamp ?? null,
     progressionInfo: isConvConfirmed
       ? `Verified conversion ${approvedConversion!.conversionId} confirmed for ${formatINR(contractualUserPayoutInr)} payout eligibility.`
-      : `Payout eligibility unlocks only after advertiser confirms "${campaign.payableEventId || 'conversion'}".`,
+      : `Payout eligibility unlocks only after advertiser confirms "${friendlyPayableEventName}".`,
     eligiblePayoutInr: contractualUserPayoutInr,
     nextExpectedMilestone: 'Payment Completed',
   });
@@ -2887,7 +3191,7 @@ export function evaluateUniversalCampaignTracker(
             : hasSub
               ? userSubmission!.status === 'rejected'
                 ? 'Submission Rejected'
-                : `Submission ${userSubmission!.status === 'verified' ? 'Verified' : 'In Review'} · Awaiting Milestone`
+                : `Submission ${userSubmission!.status === 'verified' ? 'Verified' : 'In Review'} · Awaiting ${friendlyPayableEventName}`
               : 'Tracking Initiated · Awaiting Submission';
 
   const nextMilestoneGuidance: NextMilestoneGuidance | null =
@@ -2902,7 +3206,7 @@ export function evaluateUniversalCampaignTracker(
           instructions: !hasSub
             ? `Complete and submit the required "${campaign.templateId}" intake form for ${campaign.name} to register your participation.`
             : !isConvConfirmed
-              ? `Complete the advertiser requirement: "${campaign.conversionCondition}" (Payable event: ${campaign.payableEventId}). Confirmation is recorded automatically when the advertiser fires a verified postback within the ${SUBMISSION_CONFIRMATION_WINDOW_DAYS}-day window.`
+              ? `Complete the advertiser requirement: "${campaign.conversionCondition || friendlyPayableEventName}" (Milestone: ${friendlyPayableEventName}). Confirmation is recorded automatically when the advertiser fires a verified postback within the ${SUBMISSION_CONFIRMATION_WINDOW_DAYS}-day window.`
               : `Your conversion (${approvedConversion?.conversionId}) is confirmed. Payout of ${formatINR(contractualUserPayoutInr)} is processed by CrosX Finance upon verified gateway settlement.`,
           currentStatus: currentEventStatus,
           lastUpdated: latestStep?.timestamp || initiatedAt,
@@ -2921,7 +3225,7 @@ export function evaluateUniversalCampaignTracker(
       status: campaign.status,
       trackingMethod: campaign.trackingMethod,
       templateId: campaign.templateId,
-      payableEventId: campaign.payableEventId,
+      payableEventId: friendlyPayableEventName,
       conversionCondition: campaign.conversionCondition,
       eligible: campaign.status === 'active',
     },
@@ -3013,8 +3317,6 @@ export interface UniversalReferralTrackerEvaluation {
   authorizedRecords: AuthorizedReferralTrackerRecordView[];
 }
 
-const DEMO_REFERRER_UPI_HASH_TO_PARTNER_ID: Record<string, string> = {};
-
 /**
  * Evaluates Universal Referral Tracker state with strict record-level access control,
  * Same-UPI collision detection, custom campaign referral payout resolution, and
@@ -3070,6 +3372,10 @@ export function evaluateUniversalReferralTracker(
   const referralEnabled =
     Boolean(campaign.advancedOptions?.referralFeaturesEnabled) ||
     effectiveRefPayout.amountInr > 0;
+  const friendlyCampaignPayableEvent = resolveCampaignEventDisplayName(
+    campaign,
+    effectiveRefPayout.eventIdentifier
+  );
 
   const campaignSummary = {
     id: campaign.id,
@@ -3080,7 +3386,7 @@ export function evaluateUniversalReferralTracker(
     referralEnabled,
     configuredReferralPayoutInr: effectiveRefPayout.amountInr,
     isCustomOverride: effectiveRefPayout.isCustomOverride,
-    applicablePayableEvent: effectiveRefPayout.eventIdentifier,
+    applicablePayableEvent: friendlyCampaignPayableEvent,
     attributionModel:
       campaign.advancedOptions?.referralAttributionModel || 'first_referrer',
     sameUpiPolicyEnabled: Boolean(
@@ -3151,13 +3457,10 @@ export function evaluateUniversalReferralTracker(
   }
 
   // Record-level authorization: only return referral records owned by this referrer
-  const mappedPartnerId =
-    DEMO_REFERRER_UPI_HASH_TO_PARTNER_ID[referrerUpiVal.upiHash];
   const cleanReferrerName = input.referrerName.trim().toLowerCase();
 
   const matchingReferrals = context.referrals.filter((r) => {
     if (r.campaignId !== campaign.id) return false;
-    if (mappedPartnerId && r.referrerId === mappedPartnerId) return true;
     const matchesHashInId = r.referrerId
       .toLowerCase()
       .includes(
@@ -3179,6 +3482,11 @@ export function evaluateUniversalReferralTracker(
         ref.payoutAmount > 0
           ? getReferralPayoutInINR(ref, rates)
           : effectiveRefPayout.amountInr;
+
+      const friendlyRecordEventName = resolveCampaignEventDisplayName(
+        campaign,
+        ref.linkedEventIdentifier || effectiveRefPayout.eventIdentifier
+      );
 
       const linkedSub = context.submissions.find(
         (s) => s.referralId === ref.id && s.campaignId === campaign.id
@@ -3263,7 +3571,7 @@ export function evaluateUniversalReferralTracker(
         {
           id: `${ref.id}_qualified`,
           stageCategory: 'Qualification',
-          eventName: `Qualification Event Achieved (${ref.linkedEventIdentifier})`,
+          eventName: `Qualification Event Achieved (${friendlyRecordEventName})`,
           status: isRejected
             ? 'failed'
             : isQualified
@@ -3280,8 +3588,8 @@ export function evaluateUniversalReferralTracker(
                 : 'Pending Milestone',
           timestamp: isQualified ? ref.createdAt : null,
           detail: isQualified
-            ? `Referred user achieved payable milestone "${ref.linkedEventIdentifier}".`
-            : `Requires referred user to complete "${ref.linkedEventIdentifier}" and pass compliance verification.`,
+            ? `Referred user achieved payable milestone "${friendlyRecordEventName}".`
+            : `Requires referred user to complete "${friendlyRecordEventName}" and pass compliance verification.`,
         },
         {
           id: `${ref.id}_eligible`,
@@ -3366,8 +3674,7 @@ export function evaluateUniversalReferralTracker(
         isCustomPayoutOverride:
           effectiveRefPayout.isCustomOverride ||
           recordPayoutInr !== getCampaignReferralPayoutInINR(campaign, rates),
-        applicablePayableEvent:
-          ref.linkedEventIdentifier || effectiveRefPayout.eventIdentifier,
+        applicablePayableEvent: friendlyRecordEventName,
         latestEventName: latestStep.eventName,
         latestEventTimestamp: latestStep.timestamp || ref.createdAt,
         sameUpiFlagged: ref.sameUpiFlagged,
@@ -3472,7 +3779,7 @@ export interface UniversalTrackerKpiSummary {
 }
 
 const BOT_OR_PREVIEW_USER_AGENT_REGEX =
-  /(googlebot|bingbot|slurp|duckduckbot|baiduspider|yandexbot|facebookexternalhit|twitterbot|linkedinbot|whatsapp|telegrambot|discordbot|curl\/|wget\/|python-requests|scrapy|postmanruntime|lighthouse|gtmetrix|pingdom|uptimerobot)/i;
+  /(googlebot|bingbot|slurp|duckduckbot|baiduspider|yandexbot|facebookexternalhit|twitterbot|linkedinbot|whatsapp|telegrambot|discordbot|curl\/|wget\/|python-requests|python-urllib|scrapy|postmanruntime|lighthouse|gtmetrix|pingdom|uptimerobot|wheregoes|redirectdetective|redirectchecker|redirect-path|linkgrabber|http-client|axios\/|got\/|node-fetch|undici|headlesschrome|phantomjs|puppeteer|playwright)/i;
 
 /**
  * Identifies automated crawlers, social-media link previewers (WhatsApp/Telegram/Twitter bots),

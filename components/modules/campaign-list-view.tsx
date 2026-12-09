@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useMemo } from 'react';
+import { motion } from 'motion/react';
 import type { ColumnDef } from '@tanstack/react-table';
 import {
   PlusCircle,
@@ -221,7 +222,10 @@ export function CampaignListView() {
 
   const renderPermanentLinksPanel = (campaign: CampaignRecord) => {
     const boundTemplate = templates.find((t) => t.id === campaign.templateId);
-    const origin = 'https://admin.as.crosx.in';
+    const origin =
+      typeof window !== 'undefined' && window.location.origin
+        ? window.location.origin
+        : 'https://admin.as.crosx.in';
     const links = buildCampaignPermanentLinks(campaign, {
       templateExists: Boolean(boundTemplate),
       templateName: boundTemplate?.name ?? null,
@@ -251,13 +255,32 @@ export function CampaignListView() {
         key: 'user-submission',
         item: links.userSubmissionUrl,
         actionButton: links.userSubmissionUrl.configured ? (
-          <a
-            href={links.userSubmissionUrl.appRoute}
-            className="inline-flex h-7 items-center gap-1.5 rounded-lg bg-[#E03609] px-2.5 text-[11px] font-medium text-white hover:bg-[#B9160A] transition-colors"
-          >
-            <ExternalLink className="h-3 w-3" />
-            <span>Open Campaign Tracker</span>
-          </a>
+          <div className="inline-flex items-center gap-1.5">
+            <a
+              href={links.userSubmissionUrl.appRoute}
+              className="inline-flex h-7 items-center gap-1.5 rounded-lg bg-[#E03609] px-2.5 text-[11px] font-medium text-white hover:bg-[#B9160A] transition-colors"
+            >
+              <ExternalLink className="h-3 w-3" />
+              <span>Open Submission Link (/l/{links.userSubmissionUrl.shortCode})</span>
+            </a>
+            {links.userSubmissionUrl.alternateShortUrl && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  navigator.clipboard?.writeText(
+                    links.userSubmissionUrl.alternateShortUrl!
+                  );
+                  toast.success('Copied /go/ short link to clipboard');
+                }}
+                className="h-7 px-2 text-[11px]"
+              >
+                <Copy className="h-3 w-3" />
+                <span>Copy /go/</span>
+              </Button>
+            )}
+          </div>
         ) : (
           <Button
             type="button"
@@ -284,7 +307,7 @@ export function CampaignListView() {
             className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-medium text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700 transition-colors"
           >
             <ExternalLink className="h-3 w-3" />
-            <span>Open Referral Tracker</span>
+            <span>Open Referral Generator (/r/{links.referralLink.shortCode})</span>
           </a>
         ),
       },
@@ -308,11 +331,19 @@ export function CampaignListView() {
         </div>
 
         <div className="space-y-3">
-          {rows.map(({ key, item, actionButton }) => (
-            <div
+          {rows.map(({ key, item, actionButton }, index) => (
+            <motion.div
               key={key}
+              initial={{ opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              whileHover={{ y: -2, scale: 1.004 }}
+              transition={{
+                duration: 0.28,
+                delay: index * 0.05,
+                ease: [0.22, 1, 0.36, 1],
+              }}
               data-testid={`campaign-link-row-${key}`}
-              className="rounded-lg border border-slate-200 bg-white p-3.5 shadow-2xs dark:border-slate-800 dark:bg-[#0F1623]"
+              className="rounded-lg border border-slate-200 bg-white p-3.5 shadow-2xs transition-shadow hover:shadow-md dark:border-slate-800 dark:bg-[#0F1623]"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
@@ -384,7 +415,7 @@ export function CampaignListView() {
                   <span>{item.errorMessage}</span>
                 </div>
               )}
-            </div>
+            </motion.div>
           ))}
         </div>
       </div>
@@ -938,118 +969,155 @@ export function CampaignListView() {
 
         {/* Attribution Telemetry Summary Cards */}
         <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-          <Card className="p-4">
-            <div className="text-xs text-slate-500 dark:text-slate-400">
-              Tracked Clicks
-            </div>
-            <div className="mt-1 font-mono text-lg font-bold text-slate-900 dark:text-white">
-              {formatCompactNumber(fullPageCampaign.clicks)} ({campaignClicks.length} recent)
-            </div>
-          </Card>
-          <Card className="p-4">
-            <div className="text-xs text-slate-500 dark:text-slate-400">
-              User Submissions ({fullPageCampaign.templateId})
-            </div>
-            <div className="mt-1 font-mono text-lg font-bold text-[#D92D10] dark:text-[#FB7A24]">
-              {campaignSubmissions.length}
-            </div>
-          </Card>
-          <Card className="p-4">
-            <div className="text-xs text-slate-500 dark:text-slate-400">
-              Conversions / Cap
-            </div>
-            <div className="mt-1 font-mono text-lg font-bold text-emerald-600 dark:text-emerald-400">
-              {formatCompactNumber(fullPageCampaign.conversions)} /{' '}
-              {fullPageCampaign.unlimitedCap
-                ? '∞'
-                : formatCompactNumber(fullPageCampaign.totalCap)}
-            </div>
-          </Card>
-          <Card className="p-4">
-            <div className="text-xs text-slate-500 dark:text-slate-400">
-              Confirmed Ledger Events
-            </div>
-            <div className="mt-1 font-mono text-lg font-bold text-slate-900 dark:text-white">
-              {campaignConversions.filter((c) => c.status === 'approved').length}
-            </div>
-          </Card>
+          {[
+            {
+              key: 'clicks',
+              label: 'Tracked Clicks',
+              value: `${formatCompactNumber(fullPageCampaign.clicks)} (${campaignClicks.length} recent)`,
+              valueClass: 'text-slate-900 dark:text-white',
+            },
+            {
+              key: 'submissions',
+              label: `User Submissions (${fullPageCampaign.templateId})`,
+              value: String(campaignSubmissions.length),
+              valueClass: 'text-[#D92D10] dark:text-[#FB7A24]',
+            },
+            {
+              key: 'conversions',
+              label: 'Conversions / Cap',
+              value: `${formatCompactNumber(fullPageCampaign.conversions)} / ${
+                fullPageCampaign.unlimitedCap
+                  ? '∞'
+                  : formatCompactNumber(fullPageCampaign.totalCap)
+              }`,
+              valueClass: 'text-emerald-600 dark:text-emerald-400',
+            },
+            {
+              key: 'confirmed',
+              label: 'Confirmed Ledger Events',
+              value: String(
+                campaignConversions.filter((c) => c.status === 'approved').length
+              ),
+              valueClass: 'text-slate-900 dark:text-white',
+            },
+          ].map((stat, idx) => (
+            <motion.div
+              key={stat.key}
+              initial={{ opacity: 0, y: 14 }}
+              animate={{ opacity: 1, y: 0 }}
+              whileHover={{ y: -3, scale: 1.015 }}
+              transition={{
+                duration: 0.3,
+                delay: idx * 0.05,
+                ease: [0.22, 1, 0.36, 1],
+              }}
+            >
+              <Card className="p-4 transition-shadow hover:shadow-md">
+                <div className="text-xs text-slate-500 dark:text-slate-400">
+                  {stat.label}
+                </div>
+                <div
+                  className={cn(
+                    'mt-1 font-mono text-lg font-bold',
+                    stat.valueClass
+                  )}
+                >
+                  {stat.value}
+                </div>
+              </Card>
+            </motion.div>
+          ))}
         </div>
 
         {/* Linked Submissions, Conversions & Click Attribution Stream */}
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-          <Card className="p-4 space-y-3">
-            <div className="flex items-center justify-between">
-              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-900 dark:text-white">
-                Linked User Submissions ({campaignSubmissions.length})
-              </h3>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => setActiveSection('reports-submission')}
-                className="h-7 text-xs"
-              >
-                View Submission Report
-              </Button>
-            </div>
-            {campaignSubmissions.length === 0 ? (
-              <p className="text-xs text-slate-400 py-4">
-                No submissions recorded for this campaign yet. Click &ldquo;Open Submission Form&rdquo; above to test.
-              </p>
-            ) : (
-              <div className="divide-y divide-slate-200 dark:divide-slate-800 text-xs">
-                {campaignSubmissions.slice(0, 5).map((sub) => (
-                  <div key={sub.id} className="py-2.5 flex items-center justify-between gap-2">
-                    <div>
-                      <div className="font-mono font-semibold text-slate-900 dark:text-white">
-                        {sub.id} · Click: {sub.clickId}
-                      </div>
-                      <div className="text-[11px] text-slate-500">
-                        {sub.leadEmail} · {sub.templateId} · {sub.ipAddress}
-                      </div>
-                    </div>
-                    <StatusIndicator status={sub.status} />
-                  </div>
-                ))}
+          <motion.div
+            initial={{ opacity: 0, y: 16 }}
+            animate={{ opacity: 1, y: 0 }}
+            whileHover={{ y: -2 }}
+            transition={{ duration: 0.32, delay: 0.15, ease: [0.22, 1, 0.36, 1] }}
+          >
+            <Card className="p-4 space-y-3 transition-shadow hover:shadow-md">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-900 dark:text-white">
+                  Linked User Submissions ({campaignSubmissions.length})
+                </h3>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setActiveSection('reports-submission')}
+                  className="h-7 text-xs"
+                >
+                  View Submission Report
+                </Button>
               </div>
-            )}
-          </Card>
+              {campaignSubmissions.length === 0 ? (
+                <p className="text-xs text-slate-400 py-4">
+                  No submissions recorded for this campaign yet. Click &ldquo;Open Submission Form&rdquo; above to test.
+                </p>
+              ) : (
+                <div className="divide-y divide-slate-200 dark:divide-slate-800 text-xs">
+                  {campaignSubmissions.slice(0, 5).map((sub) => (
+                    <div key={sub.id} className="py-2.5 flex items-center justify-between gap-2">
+                      <div>
+                        <div className="font-mono font-semibold text-slate-900 dark:text-white">
+                          {sub.id} · Click: {sub.clickId}
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          {sub.leadEmail} · {sub.templateId} · {sub.ipAddress}
+                        </div>
+                      </div>
+                      <StatusIndicator status={sub.status} />
+                    </div>
+                  ))}
+                </div>
+              )}
+            </Card>
+          </motion.div>
 
-          <Card className="p-4 space-y-3">
-            <div className="flex items-center justify-between">
-              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-900 dark:text-white">
-                Linked Conversions & Clicks ({campaignConversions.length} Conv / {campaignClicks.length} Clicks)
-              </h3>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => setActiveSection('reports-conversion')}
-                className="h-7 text-xs"
-              >
-                View Conversion Ledger
-              </Button>
-            </div>
-            {campaignConversions.length === 0 ? (
-              <p className="text-xs text-slate-400 py-4">
-                No conversions recorded for this campaign yet.
-              </p>
-            ) : (
-              <div className="divide-y divide-slate-200 dark:divide-slate-800 text-xs">
-                {campaignConversions.slice(0, 5).map((conv) => (
-                  <div key={conv.id} className="py-2.5 flex items-center justify-between gap-2">
-                    <div>
-                      <div className="font-mono font-semibold text-slate-900 dark:text-white">
-                        {conv.conversionId} · Click: {conv.clickId}
-                      </div>
-                      <div className="text-[11px] text-slate-500">
-                        Event: {conv.eventType} · Tracking: {conv.trackingStatus} · IP: {conv.ipAddress}
-                      </div>
-                    </div>
-                    <StatusIndicator status={conv.status} />
-                  </div>
-                ))}
+          <motion.div
+            initial={{ opacity: 0, y: 16 }}
+            animate={{ opacity: 1, y: 0 }}
+            whileHover={{ y: -2 }}
+            transition={{ duration: 0.32, delay: 0.2, ease: [0.22, 1, 0.36, 1] }}
+          >
+            <Card className="p-4 space-y-3 transition-shadow hover:shadow-md">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-900 dark:text-white">
+                  Linked Conversions & Clicks ({campaignConversions.length} Conv / {campaignClicks.length} Clicks)
+                </h3>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setActiveSection('reports-conversion')}
+                  className="h-7 text-xs"
+                >
+                  View Conversion Ledger
+                </Button>
               </div>
-            )}
-          </Card>
+              {campaignConversions.length === 0 ? (
+                <p className="text-xs text-slate-400 py-4">
+                  No conversions recorded for this campaign yet.
+                </p>
+              ) : (
+                <div className="divide-y divide-slate-200 dark:divide-slate-800 text-xs">
+                  {campaignConversions.slice(0, 5).map((conv) => (
+                    <div key={conv.id} className="py-2.5 flex items-center justify-between gap-2">
+                      <div>
+                        <div className="font-mono font-semibold text-slate-900 dark:text-white">
+                          {conv.conversionId} · Click: {conv.clickId}
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          Event: {conv.eventType} · Tracking: {conv.trackingStatus} · IP: {conv.ipAddress}
+                        </div>
+                      </div>
+                      <StatusIndicator status={conv.status} />
+                    </div>
+                  ))}
+                </div>
+              )}
+            </Card>
+          </motion.div>
         </div>
 
         {submissionModalDialog}
@@ -1078,6 +1146,141 @@ export function CampaignListView() {
           <PlusCircle className="h-3.5 w-3.5" />
           <span>Create Campaign</span>
         </Button>
+      </div>
+
+      {/* Animated Campaign Cards Grid */}
+      <div
+        data-testid="campaign-cards-grid"
+        className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3"
+      >
+        {campaigns.map((c, index) => {
+          const revInr = getCampaignRevenueInINR(c, settings.exchangeRates);
+          const advInr = getCampaignAdvertiserPayoutInINR(c, settings.exchangeRates);
+          const unitInr = getCampaignUnitPayoutInINR(c, settings.exchangeRates);
+          const refInr = getCampaignReferralPayoutInINR(c, settings.exchangeRates);
+          const margins = calculateProfitMargins(advInr, unitInr, refInr);
+          const subCount = submissions.filter((s) => s.campaignId === c.id).length;
+          const displaySubmissionCount = subCount > 0 ? subCount : c.clicks;
+
+          return (
+            <motion.div
+              key={c.id}
+              data-testid={`campaign-card-${c.id}`}
+              initial={{ opacity: 0, y: 18 }}
+              animate={{ opacity: 1, y: 0 }}
+              whileHover={{ y: -4, scale: 1.012 }}
+              whileTap={{ scale: 0.995 }}
+              transition={{
+                duration: 0.32,
+                delay: index * 0.045,
+                ease: [0.22, 1, 0.36, 1],
+              }}
+              className="group relative flex flex-col justify-between rounded-[22px] border border-black/[0.06] bg-white p-5 shadow-2xs transition-shadow duration-200 hover:shadow-[0_14px_30px_-10px_rgba(217,45,16,0.16)] dark:border-white/[0.08] dark:bg-[#16110F]"
+            >
+              <div>
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    {c.logoAsset?.dataUrl ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={c.logoAsset.dataUrl}
+                        alt={c.name}
+                        className="h-10 w-10 shrink-0 rounded-xl border border-slate-200 object-cover dark:border-slate-700"
+                      />
+                    ) : (
+                      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#E03609]/10 font-mono text-xs font-bold text-[#D92D10] dark:bg-[#E03609]/20 dark:text-[#FB7A24]">
+                        {(c.brand || c.name || 'CX').slice(0, 2).toUpperCase()}
+                      </div>
+                    )}
+                    <div className="min-w-0">
+                      <button
+                        type="button"
+                        onClick={() => setFullPageCampaignId(c.id)}
+                        className="truncate block text-left text-sm font-bold text-slate-900 group-hover:text-[#D92D10] dark:text-white dark:group-hover:text-[#FB7A24] transition-colors cursor-pointer"
+                      >
+                        {c.name}
+                      </button>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                        <span>{c.offerId || c.id}</span>
+                        <span>·</span>
+                        <span>{c.brand}</span>
+                      </div>
+                    </div>
+                  </div>
+                  <StatusIndicator status={c.status} />
+                </div>
+
+                <div className="mt-4 grid grid-cols-3 gap-2 rounded-xl bg-[#FAF8F5] p-3 text-xs dark:bg-neutral-900/70">
+                  <div>
+                    <div className="text-[10px] font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      Payout
+                    </div>
+                    <div className="mt-0.5 font-mono font-bold text-slate-900 dark:text-white tabular-nums">
+                      {formatINR(unitInr)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      Conv / Sub
+                    </div>
+                    <div className="mt-0.5 font-mono font-bold text-slate-900 dark:text-white tabular-nums">
+                      {formatCompactNumber(c.conversions)} / {formatCompactNumber(displaySubmissionCount)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      Revenue
+                    </div>
+                    <div className="mt-0.5 font-mono font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                      {formatINR(revInr)}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="mt-4 flex items-center justify-between gap-2 border-t border-black/[0.05] pt-3 text-[11px] dark:border-white/[0.06]">
+                <div className="flex items-center gap-2 font-mono text-slate-500 dark:text-slate-400">
+                  <span className="rounded-md bg-slate-100 px-2 py-0.5 font-semibold text-slate-700 dark:bg-neutral-800 dark:text-slate-300">
+                    {c.trackingMethod || 'S2S'}
+                  </span>
+                  <span
+                    className={cn(
+                      'font-semibold',
+                      margins.isNegativeGross
+                        ? 'text-red-500'
+                        : 'text-emerald-600 dark:text-emerald-400'
+                    )}
+                  >
+                    {margins.isZeroAdvertiser ? 'N/A' : `${margins.grossMarginPercent}% margin`}
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setViewingCampaignId(c.id)}
+                    className="h-7 px-2.5 text-[11px]"
+                  >
+                    <Link2 className="h-3 w-3" />
+                    <span>Links</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setFullPageCampaignId(c.id)}
+                    className="h-7 px-2.5 text-[11px] text-[#D92D10] hover:text-[#B9160A] dark:text-[#FB7A24]"
+                  >
+                    <Eye className="h-3 w-3" />
+                    <span>Details</span>
+                  </Button>
+                </div>
+              </div>
+            </motion.div>
+          );
+        })}
       </div>
 
       <DataTable

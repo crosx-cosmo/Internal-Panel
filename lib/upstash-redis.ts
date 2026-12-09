@@ -58,7 +58,8 @@ export type UpstashRateLimitBucket =
   | 'tracking_referral'
   | 'postback_ingest'
   | 'tracker_eval'
-  | 'admin_mutation';
+  | 'admin_mutation'
+  | 'gemini_brief';
 
 const BUCKET_CONFIG: Record<
   UpstashRateLimitBucket,
@@ -72,6 +73,7 @@ const BUCKET_CONFIG: Record<
   postback_ingest: { requests: 120, window: '60 s' },
   tracker_eval: { requests: 60, window: '60 s' },
   admin_mutation: { requests: 90, window: '60 s' },
+  gemini_brief: { requests: 20, window: '60 m' },
 };
 
 export interface UpstashRateLimitResult {

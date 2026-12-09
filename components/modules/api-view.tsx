@@ -199,14 +199,18 @@ export function ApiView() {
     }
   };
 
-  const handleCreateKeySubmit = (e: React.FormEvent) => {
+  const handleCreateKeySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!keyName.trim() || keyName.trim().length < 3) {
       toast.error('Enter a descriptive name for the API key');
       return;
     }
-    const { rawSecret } = createApiKey(keyName.trim(), keyEnv, selectedScopes);
-    setNewlyCreatedSecret(rawSecret);
+    const created = await createApiKey(keyName.trim(), keyEnv, selectedScopes);
+    if (!created) {
+      toast.error('Failed to provision API key (Super Admin session required)');
+      return;
+    }
+    setNewlyCreatedSecret(created.rawSecret);
     setKeyName('');
     toast.success('API key provisioned');
   };

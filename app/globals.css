@@ -5,6 +5,7 @@
 
 @theme inline {
   --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-display: var(--font-display), var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
   --font-mono: var(--font-geist-mono), var(--font-geist-sans), ui-monospace, monospace;
 }
 
@@ -50,6 +51,10 @@
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
+}
+
+.font-display {
+  font-family: var(--font-display), var(--font-geist-sans), sans-serif;
 }
 
 .tabular-nums {
@@ -113,6 +118,59 @@
       #4A1609 88%,
       #0D0908 100%
     );
+}
+
+/* Izanagi-Inspired Luminous Sunset-Aura Canvas with Architectural Perspective Grid */
+.izanagi-aurora-canvas {
+  position: relative;
+  background:
+    radial-gradient(65% 55% at 12% 48%, rgba(255, 126, 71, 0.42) 0%, rgba(255, 177, 136, 0.14) 48%, transparent 78%),
+    radial-gradient(65% 55% at 88% 52%, rgba(255, 107, 74, 0.44) 0%, rgba(244, 143, 177, 0.22) 50%, transparent 80%),
+    radial-gradient(75% 60% at 50% 88%, rgba(225, 170, 255, 0.34) 0%, rgba(255, 182, 193, 0.18) 45%, transparent 78%),
+    linear-gradient(180deg, #FFFFFF 0%, #FFFDFB 24%, #FFF3EB 56%, #FCE7F3 84%, #F7EEFF 100%);
+}
+
+.izanagi-grid-overlay {
+  background-size: 48px 48px;
+  background-image:
+    linear-gradient(to right, rgba(24, 24, 27, 0.032) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(24, 24, 27, 0.032) 1px, transparent 1px);
+  mask-image: radial-gradient(ellipse 85% 70% at 50% 45%, #000 35%, transparent 100%);
+  -webkit-mask-image: radial-gradient(ellipse 85% 70% at 50% 45%, #000 35%, transparent 100%);
+}
+
+/* Outer Frosted Glass Frame for Floating Bento Window */
+.izanagi-floating-frame {
+  background: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.78) 0%,
+    rgba(255, 245, 238, 0.62) 50%,
+    rgba(255, 235, 245, 0.72) 100%
+  );
+  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: blur(24px);
+  border: 1px solid rgba(255, 255, 255, 0.92);
+  box-shadow:
+    0 34px 84px -18px rgba(224, 54, 9, 0.16),
+    0 16px 36px -10px rgba(24, 24, 27, 0.07),
+    inset 0 1px 1px 0 rgba(255, 255, 255, 0.95);
+}
+
+/* Signature Glowing Vermilion-Orange Primary CTA Button */
+.izanagi-primary-btn {
+  background: linear-gradient(180deg, #FF4D12 0%, #FF3300 100%);
+  box-shadow:
+    0 12px 26px -6px rgba(255, 59, 0, 0.48),
+    0 3px 8px -2px rgba(255, 59, 0, 0.28),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.38);
+}
+
+.izanagi-primary-btn:hover {
+  background: linear-gradient(180deg, #FF5A24 0%, #E62E00 100%);
+  box-shadow:
+    0 16px 32px -6px rgba(255, 59, 0, 0.56),
+    0 4px 10px -2px rgba(255, 59, 0, 0.34),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.45);
 }
 
 /* 3D Stacked Translucent Frosted Glass Card */

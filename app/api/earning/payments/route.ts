@@ -59,13 +59,42 @@ function getGatewayConfiguration() {
   };
 }
 
-export async function GET() {
-  const config = getGatewayConfiguration();
-  return NextResponse.json({
-    ok: true,
-    gateway: config,
-    timestamp: new Date().toISOString(),
-  });
+export async function GET(req: NextRequest) {
+  try {
+    const session = await verifyRequestSession(req);
+    if (!session) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: 'Unauthorized: Active administrator session required.',
+        },
+        { status: 401 }
+      );
+    }
+    const config = getGatewayConfiguration();
+    return NextResponse.json({
+      ok: true,
+      gateway: config,
+      timestamp: new Date().toISOString(),
+    });
+  } catch (err) {
+    if (err instanceof UpstashConfigurationError) {
+      return NextResponse.json(
+        { ok: false, error: err.message },
+        { status: err.statusCode }
+      );
+    }
+    return NextResponse.json(
+      {
+        ok: false,
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Failed to load payment gateway status.',
+      },
+      { status: 500 }
+    );
+  }
 }
 
 export async function POST(req: NextRequest) {
@@ -86,22 +115,52 @@ export async function POST(req: NextRequest) {
     const session = await verifyRequestSession(req);
     const apiKeyHeader =
       req.headers.get('authorization') || req.headers.get('x-api-key');
-    const customInternalHeader = req.headers.get('x-requested-with');
-    if (!session && !customInternalHeader) {
-      const apiVerify = await verifyProvisionedApiKey(
-        apiKeyHeader,
-        'conversions:write'
-      );
-      if (!apiVerify.valid) {
+
+    if (session) {
+      if (session.roleCode !== 'super_admin' && session.roleCode !== 'finance') {
         return NextResponse.json(
           {
             ok: false,
             error:
-              'Unauthorized: Administrator session or authorized API key required to execute payout operations.',
+              'Forbidden: Finance or Super Admin role required to execute payout operations.',
+          },
+          { status: 403, headers: rlHeaders }
+        );
+      }
+    } else if (apiKeyHeader) {
+      const baseVerify = await verifyProvisionedApiKey(apiKeyHeader);
+      if (!baseVerify.valid || !baseVerify.keyRecord) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error:
+              baseVerify.error ||
+              'Unauthorized: Valid API key required to execute payout operations.',
           },
           { status: 401, headers: rlHeaders }
         );
       }
+      const hasPaymentsScope =
+        baseVerify.keyRecord.scopes.includes('payments:write') ||
+        baseVerify.keyRecord.scopes.includes('payments');
+      if (!hasPaymentsScope) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: "Forbidden: API key lacks required 'payments:write' scope.",
+          },
+          { status: 403, headers: rlHeaders }
+        );
+      }
+    } else {
+      return NextResponse.json(
+        {
+          ok: false,
+          error:
+            'Unauthorized: Finance/Super Admin session or API key with payments scope required.',
+        },
+        { status: 401, headers: rlHeaders }
+      );
     }
 
     const rawBody = await req.json();
