@@ -11,6 +11,10 @@
 
 @layer base {
   :root {
+    --font-geist-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+    --font-display: "Bricolage Grotesque", "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+    --font-geist-mono: "JetBrains Mono", ui-monospace, monospace;
+
     /* 1. REM & CLAMP() — Fluid Typography & Spacing Scale */
     --font-size-xs: clamp(0.75rem, 0.72rem + 0.14vw, 0.8125rem);
     --font-size-sm: clamp(0.875rem, 0.84rem + 0.18vw, 0.9375rem);

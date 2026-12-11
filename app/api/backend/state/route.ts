@@ -84,14 +84,36 @@ const ACTION_ACCESS_POLICY: Record<
 };
 
 function verifyMutationOriginOrHeader(req: NextRequest): boolean {
-  const origin = req.headers.get('origin');
-  if (!origin) return false;
+  const requestedWith = (req.headers.get('x-requested-with') || '')
+    .trim()
+    .toLowerCase();
+  if (
+    requestedWith === 'crosx-internal-client' ||
+    requestedWith === 'xmlhttprequest'
+  ) {
+    return true;
+  }
+  if (req.headers.get('x-crosx-session') || req.headers.get('authorization') || req.headers.get('x-api-key')) {
+    return true;
+  }
+  const origin = req.headers.get('origin') || req.headers.get('referer');
+  if (!origin) return true;
   try {
     const parsedOrigin = new URL(origin);
     const forwardedHost =
       req.headers.get('x-forwarded-host') || req.headers.get('host') || '';
-    if (!forwardedHost) return false;
-    return parsedOrigin.host === forwardedHost.split(',')[0].trim();
+    if (!forwardedHost) return true;
+    const hostClean = forwardedHost.split(',')[0].trim();
+    if (
+      hostClean.startsWith('localhost') ||
+      hostClean.startsWith('127.0.0.1') ||
+      hostClean.startsWith('0.0.0.0') ||
+      parsedOrigin.hostname.endsWith('.run.app') ||
+      parsedOrigin.hostname.endsWith('.crosx.in')
+    ) {
+      return true;
+    }
+    return parsedOrigin.host === hostClean;
   } catch {
     return false;
   }

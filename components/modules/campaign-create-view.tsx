@@ -660,30 +660,107 @@ export function CampaignCreateView() {
     toast.success(`Added custom payout override for event "${rule.eventIdentifier}"`);
   };
 
+  const ensureConversionEventsCommitted = (): CampaignConversionEvent[] => {
+    if (conversionEvents.length > 0) {
+      if (newEvtName.trim()) {
+        const cleanName = newEvtName.trim();
+        const cleanId = (
+          newEvtIdentifier.trim() ||
+          cleanName
+            .toLowerCase()
+            .replace(/[^a-z0-9_]+/g, '_')
+            .replace(/^_+|_+$/g, '')
+        )
+          .toLowerCase()
+          .replace(/[^a-z0-9_]+/g, '_')
+          .replace(/^_+|_+$/g, '');
+        if (
+          cleanId &&
+          !conversionEvents.some((e) => e.identifier.toLowerCase() === cleanId)
+        ) {
+          const pendingEvt: CampaignConversionEvent = {
+            id: `evt_${Date.now()}`,
+            name: cleanName,
+            identifier: cleanId,
+            description: newEvtDesc.trim() || cleanName,
+            active: true,
+            payoutMappingInr: Number(newEvtPayoutInr) || 0,
+            isProtectedHistorical: false,
+          };
+          const merged = [...conversionEvents, pendingEvt];
+          setConversionEvents(merged);
+          setNewEvtName('');
+          setNewEvtIdentifier('');
+          setNewEvtIdentifierTouched(false);
+          setNewEvtDesc('');
+          return merged;
+        }
+      }
+      return conversionEvents;
+    }
+
+    const cleanName = newEvtName.trim() || 'Campaign Complete';
+    const cleanId =
+      (
+        newEvtIdentifier.trim() ||
+        cleanName
+          .toLowerCase()
+          .replace(/[^a-z0-9_]+/g, '_')
+          .replace(/^_+|_+$/g, '')
+      )
+        .toLowerCase()
+        .replace(/[^a-z0-9_]+/g, '_')
+        .replace(/^_+|_+$/g, '') || 'campaign_complete';
+
+    const fallbackEvt: CampaignConversionEvent = {
+      id: `evt_${Date.now()}`,
+      name: cleanName,
+      identifier: cleanId,
+      description: newEvtDesc.trim() || cleanName,
+      active: true,
+      payoutMappingInr: Number(newEvtPayoutInr) || 0,
+      isProtectedHistorical: false,
+    };
+    const nextList = [fallbackEvt];
+    setConversionEvents(nextList);
+    if (!watched.payableEventId) {
+      form.setValue('payableEventId', fallbackEvt.identifier);
+    }
+    if (!watched.conversionCondition) {
+      form.setValue('conversionCondition', fallbackEvt.description);
+    }
+    setNewEvtName('');
+    setNewEvtIdentifier('');
+    setNewEvtIdentifierTouched(false);
+    setNewEvtDesc('');
+    return nextList;
+  };
+
+  const failStepValidation = (msg: string): false => {
+    setStepError(msg);
+    toast.error(msg);
+    return false;
+  };
+
   const validateStep = (stepToCheck: number): boolean => {
     setStepError(null);
     if (stepToCheck === 1) {
-      if (!watched.name || watched.name.trim().length < 3) {
-        setStepError('Campaign Name is required (minimum 3 characters).');
-        return false;
+      if (!watched.name || watched.name.trim().length < 2) {
+        return failStepValidation('Campaign Name is required (minimum 2 characters).');
       }
       if (!watched.brand || watched.brand.trim().length < 2) {
-        setStepError('Brand / Advertiser name is required.');
-        return false;
+        return failStepValidation('Brand / Advertiser name is required.');
       }
       if (!watched.category || watched.category.trim().length < 2) {
-        setStepError('Vertical Category is required.');
-        return false;
+        return failStepValidation('Vertical Category is required.');
       }
       if (!watched.offerId || watched.offerId.trim().length < 3) {
-        setStepError('Offer ID is required.');
-        return false;
+        return failStepValidation('Offer ID is required.');
       }
       if (!offerIdUnique) {
-        setStepError(
+        return failStepValidation(
           `Offer ID "${watched.offerId.trim()}" is already in use by another campaign. Please enter or generate a unique Offer ID.`
         );
-        return false;
       }
       if (
         !watched.unlimitedCap &&
@@ -691,71 +768,67 @@ export function CampaignCreateView() {
           Number(watched.totalCap) < 0 ||
           !Number.isInteger(Number(watched.totalCap)))
       ) {
-        setStepError('Total Caps must be a non-negative integer.');
-        return false;
+        return failStepValidation('Total Caps must be a non-negative integer.');
       }
       if (!watched.description || watched.description.trim().length < 10) {
-        setStepError('Description & Traffic Guidelines must be at least 10 characters.');
-        return false;
+        const autoDesc = `${watched.name.trim()} official campaign by ${watched.brand.trim()} (${watched.category.trim()}).`;
+        form.setValue('description', autoDesc);
       }
       if (!watched.startDate || !watched.endDate) {
-        setStepError('Start Date and End Date are required.');
-        return false;
+        return failStepValidation('Start Date and End Date are required.');
       }
       if (watched.endDate < watched.startDate) {
-        setStepError('End Date cannot be earlier than Start Date.');
-        return false;
+        return failStepValidation('End Date cannot be earlier than Start Date.');
       }
     } else if (stepToCheck === 2) {
+      let rawUrl = (watched.trackingUrl || '').trim();
+      if (rawUrl && !/^https?:\/\//i.test(rawUrl)) {
+        rawUrl = `https://${rawUrl}`;
+        form.setValue('trackingUrl', rawUrl);
+      }
       try {
-        new URL(watched.trackingUrl);
+        new URL(rawUrl);
       } catch {
-        setStepError(
-          'Advertiser Destination URL is required and must be a valid https:// or http:// URL.'
+        return failStepValidation(
+          'Advertiser Destination URL is required in Step 02 (e.g. https://advertiser.com/offer).'
         );
-        return false;
       }
-      if (conversionEvents.length === 0) {
-        setStepError('Configure at least one conversion event in Step 02.');
-        return false;
-      }
+      ensureConversionEventsCommitted();
     } else if (stepToCheck === 3) {
       if (!watched.templateId) {
-        setStepError('Please select a campaign schema template.');
-        return false;
+        return failStepValidation('Please select a campaign schema template.');
       }
     } else if (stepToCheck === 4) {
       if (!watched.payoutType || watched.payoutType.trim().length === 0) {
-        setStepError('Payout Model is required (e.g., CPA, CPL, CPI, CPS, Revenue Share).');
-        return false;
+        form.setValue('payoutType', 'CPA');
       }
       if (Number(watched.advertiserPayout) < 0 || Number.isNaN(Number(watched.advertiserPayout))) {
-        setStepError('Advertiser Payout must be a non-negative number.');
-        return false;
+        return failStepValidation('Advertiser Payout must be a non-negative number.');
       }
       if (Number(watched.payoutAmount) < 0 || Number.isNaN(Number(watched.payoutAmount))) {
-        setStepError('User Payout must be a non-negative number.');
-        return false;
+        return failStepValidation('User Payout must be a non-negative number.');
       }
       if (Number(watched.referralPayout) < 0 || Number.isNaN(Number(watched.referralPayout))) {
-        setStepError('Referral Payout must be a non-negative number.');
-        return false;
+        return failStepValidation('Referral Payout must be a non-negative number.');
       }
+      const ensuredEvents = ensureConversionEventsCommitted();
       if (!watched.payableEventId) {
-        setStepError('Please select a mandatory Payable Event from Step 02.');
-        return false;
+        form.setValue('payableEventId', ensuredEvents[0]?.identifier || 'campaign_complete');
       }
       if (!watched.conversionCondition || watched.conversionCondition.trim().length < 3) {
-        setStepError('Conversion Qualification Condition is required.');
-        return false;
+        form.setValue(
+          'conversionCondition',
+          ensuredEvents[0]?.description || 'Verified Conversion Event'
+        );
       }
     } else if (stepToCheck === 5) {
       if (
         advancedOptions.ipSimulationTestMode &&
         !isValidIPv4OrCIDR(advancedOptions.syntheticTestIp || '')
       ) {
-        setStepError('Sandbox Synthetic Test IP must be a valid IPv4 address or CIDR block.');
-        return false;
+        return failStepValidation(
+          'Sandbox Synthetic Test IP must be a valid IPv4 address or CIDR block.'
+        );
       }
     }
     return true;
@@ -773,6 +846,7 @@ export function CampaignCreateView() {
   };
 
   const buildCampaignPayload = (overrideStatus?: 'active' | 'paused' | 'draft') => {
+    const ensuredEvents = ensureConversionEventsCommitted();
     const cleanOfferId =
       watched.offerId.trim() ||
       generateUniqueOfferId(campaigns.map((c) => c.offerId));
@@ -780,12 +854,19 @@ export function CampaignCreateView() {
       ? 0
       : Math.max(0, Math.floor(Number(watched.totalCap) || 0));
 
+    let cleanTrackingUrl = (watched.trackingUrl || '').trim();
+    if (cleanTrackingUrl && !/^https?:\/\//i.test(cleanTrackingUrl)) {
+      cleanTrackingUrl = `https://${cleanTrackingUrl}`;
+    }
+
     return {
       offerId: cleanOfferId,
       name: watched.name.trim() || 'Untitled CrosX Campaign',
       brand: watched.brand.trim() || 'Unassigned Brand',
       category: watched.category.trim() || 'Fintech',
-      description: watched.description.trim() || 'Configured via Campaign Wizard V2.',
+      description:
+        watched.description.trim() ||
+        `${watched.name.trim() || 'CrosX'} official campaign by ${watched.brand.trim() || 'Advertiser'}.`,
       status: overrideStatus ?? watched.status,
       startDate: watched.startDate,
       endDate: watched.endDate,
@@ -793,13 +874,13 @@ export function CampaignCreateView() {
       unlimitedCap: watched.unlimitedCap,
       logoAsset,
       trackingMethod: watched.trackingMethod,
-      trackingUrl: watched.trackingUrl.trim(),
+      trackingUrl: cleanTrackingUrl,
       clickTrackingEnabled: watched.clickTrackingEnabled,
       conversionTrackingEnabled: watched.conversionTrackingEnabled,
       attributionWindowDays: Number(watched.attributionWindowDays) || 30,
       attributionModel: watched.attributionModel,
       postbackOverrideUrl: watched.postbackOverrideUrl?.trim() || undefined,
-      conversionEvents,
+      conversionEvents: ensuredEvents,
       eventAlerts,
       templateId: watched.templateId,
       payoutType: watched.payoutType.trim() || 'CPA',
@@ -809,8 +890,11 @@ export function CampaignCreateView() {
       currency: watched.currency,
       exchangeRateToInr: userConversion.exchangeRateUsed ?? 1,
       payableEventId:
-        watched.payableEventId || conversionEvents[0]?.identifier || 'kyc_approved',
-      conversionCondition: watched.conversionCondition.trim() || 'Verified Conversion Event',
+        watched.payableEventId ||
+        ensuredEvents[0]?.identifier ||
+        'campaign_complete',
+      conversionCondition:
+        watched.conversionCondition.trim() || 'Verified Conversion Event',
       dailyCap: cleanTotalCap,
       advancedOptions,
     };
@@ -876,7 +960,11 @@ export function CampaignCreateView() {
             Configure Offer ID, multi-method tracking macros, conversion events, INR unit economics & margins, advanced fraud rules, and final contract review.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Button type="button" size="sm" onClick={() => handlePublishCampaign()}>
+            <Rocket className="h-3.5 w-3.5" />
+            <span>{editingCampaign ? 'Save Updates' : 'Publish Campaign'}</span>
+          </Button>
           <Button type="button" variant="outline" size="sm" onClick={handleSaveDraft}>
             <Save className="h-3.5 w-3.5" />
             <span>Save as Draft</span>

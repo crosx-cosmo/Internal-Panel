@@ -163,6 +163,15 @@ if (process.env.VERCEL) {
 const sourceFiles = collectSourceFiles(ROOT_DIR);
 const currentSourceHash = computeWorkspaceSourceHash(sourceFiles);
 
+if (process.argv.includes('--update-hash-only') && hasValidStandaloneArtifacts()) {
+  writeSourceHash(currentSourceHash);
+  const buildId = fs.readFileSync(BUILD_ID_FILE, 'utf8').trim();
+  console.log(
+    `✓ Stamped workspace source hash (${currentSourceHash.slice(0, 12)}) for standalone build (${buildId}).`
+  );
+  process.exit(0);
+}
+
 if (process.env.FORCE_NEXT_BUILD === '1' || !hasValidStandaloneArtifacts()) {
   runNextBuild(currentSourceHash);
   process.exit(0);

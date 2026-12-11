@@ -346,9 +346,12 @@ export function inspectPayloadForMaliciousPatterns(
   }
 
   if (typeof payload === 'string') {
-    // Allow data:image/* base64 strings up to 4MB for verified avatar uploads, cap all other strings at 8192 chars
+    // Allow data:image/* base64 strings up to 4MB for verified avatar and campaign logo uploads, cap all other strings at 8192 chars
+    const lowerField = fieldPath.toLowerCase();
     const isDataImage =
-      fieldPath.toLowerCase().includes('avatar') &&
+      (lowerField.includes('avatar') ||
+        lowerField.includes('logo') ||
+        lowerField.includes('dataurl')) &&
       payload.startsWith('data:image/');
     const maxLen = isDataImage ? 4_200_000 : 8192;
 
@@ -529,7 +532,6 @@ export async function enforceUpstashDistributedRateLimit(
   clientIp: string,
   bucket: UpstashRateLimitBucket
 ): Promise<RateLimitEvaluationResult> {
-  const res = await checkUpstashRateLimit(bucket, clientIp || '0.0.0.0');
   const mappedBucket: RateLimitBucketName =
     bucket === 'login_bruteforce'
       ? 'auth_login'
@@ -537,18 +539,26 @@ export async function enforceUpstashDistributedRateLimit(
         ? 'admin_mutation'
         : bucket;
 
-  return {
-    allowed: res.allowed,
-    quarantined: false,
-    bucket: mappedBucket,
-    limit: res.limit,
-    remaining: res.remaining,
-    resetAtEpochSeconds: Math.ceil(res.resetEpochMs / 1000),
-    retryAfterSeconds: res.retryAfterSeconds,
-    reason: res.allowed
-      ? null
-      : `Rate limit exceeded for '${bucket}' (${res.limit} requests per window). Retry after ${res.retryAfterSeconds}s.`,
-  };
+  try {
+    const res = await checkUpstashRateLimit(bucket, clientIp || '0.0.0.0');
+    return {
+      allowed: res.allowed,
+      quarantined: false,
+      bucket: mappedBucket,
+      limit: res.limit,
+      remaining: res.remaining,
+      resetAtEpochSeconds: Math.ceil(res.resetEpochMs / 1000),
+      retryAfterSeconds: res.retryAfterSeconds,
+      reason: res.allowed
+        ? null
+        : `Rate limit exceeded for '${bucket}' (${res.limit} requests per window). Retry after ${res.retryAfterSeconds}s.`,
+    };
+  } catch {
+    return evaluateRateLimitAndDdosShield(
+      clientIp || '0.0.0.0',
+      mappedBucket
+    );
+  }
 }
 
 /**

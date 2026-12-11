@@ -545,6 +545,28 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
     window.addEventListener('crosx-auth-activity-updated', onCustomAuthUpdate);
 
     // Hydrate from server-side operational tracking store (/api/backend/state)
+    const mergeListsById = <T extends { id: string }>(
+      localList: T[],
+      serverList: T[]
+    ): T[] => {
+      if (!Array.isArray(serverList) || serverList.length === 0) {
+        return localList;
+      }
+      const map = new Map<string, T>();
+      for (const item of localList) {
+        if (item && typeof item.id === 'string') {
+          map.set(item.id, item);
+        }
+      }
+      for (const item of serverList) {
+        if (item && typeof item.id === 'string') {
+          const existing = map.get(item.id);
+          map.set(item.id, existing ? { ...existing, ...item } : item);
+        }
+      }
+      return Array.from(map.values());
+    };
+
     let cancelled = false;
     fetch('/api/backend/state', {
       cache: 'no-store',
@@ -554,22 +576,56 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
       .then((data) => {
         if (cancelled || !data?.ok || !data?.snapshot) return;
         const snap = data.snapshot;
-        if (Array.isArray(snap.campaigns)) setCampaigns(snap.campaigns);
-        if (Array.isArray(snap.referrals)) setReferrals(snap.referrals);
-        if (Array.isArray(snap.trackers)) setTrackers(snap.trackers);
+        if (Array.isArray(snap.campaigns)) {
+          const serverIds = new Set(
+            snap.campaigns.map((c: CampaignRecord) => c.id)
+          );
+          setCampaigns((prev) => {
+            const unsynced = prev.filter((c) => !serverIds.has(c.id));
+            for (const camp of unsynced) {
+              fetch('/api/backend/state', {
+                method: 'POST',
+                headers: getClientSessionHeaders({
+                  'Content-Type': 'application/json',
+                  'X-Requested-With': 'crosx-internal-client',
+                }),
+                body: JSON.stringify({
+                  action: 'add_campaign',
+                  payload: camp,
+                }),
+              }).catch(() => {});
+            }
+            return mergeListsById(prev, snap.campaigns);
+          });
+        }
+        if (Array.isArray(snap.referrals))
+          setReferrals((prev) => mergeListsById(prev, snap.referrals));
+        if (Array.isArray(snap.trackers))
+          setTrackers((prev) => mergeListsById(prev, snap.trackers));
         if (Array.isArray(snap.trackerOpenEvents))
-          setTrackerOpenEvents(snap.trackerOpenEvents);
-        if (Array.isArray(snap.submissions)) setSubmissions(snap.submissions);
-        if (Array.isArray(snap.clicks)) setClicks(snap.clicks);
-        if (Array.isArray(snap.conversions)) setConversions(snap.conversions);
+          setTrackerOpenEvents((prev) =>
+            mergeListsById(prev, snap.trackerOpenEvents)
+          );
+        if (Array.isArray(snap.submissions))
+          setSubmissions((prev) => mergeListsById(prev, snap.submissions));
+        if (Array.isArray(snap.clicks))
+          setClicks((prev) => mergeListsById(prev, snap.clicks));
+        if (Array.isArray(snap.conversions))
+          setConversions((prev) => mergeListsById(prev, snap.conversions));
         if (snap.postbackConfig && typeof snap.postbackConfig === 'object')
           setPostbackConfig(snap.postbackConfig);
-        if (Array.isArray(snap.ipWhitelist)) setIpWhitelist(snap.ipWhitelist);
-        if (Array.isArray(snap.templates)) setTemplates(snap.templates);
-        if (Array.isArray(snap.apiKeys)) setApiKeys(snap.apiKeys);
-        if (Array.isArray(snap.payments)) setPayments(snap.payments);
-        if (Array.isArray(snap.billings)) setBillings(snap.billings);
-        if (Array.isArray(snap.activityLogs)) setActivityLogs(snap.activityLogs);
+        if (Array.isArray(snap.ipWhitelist) && snap.ipWhitelist.length > 0)
+          setIpWhitelist((prev) => mergeListsById(prev, snap.ipWhitelist));
+        if (Array.isArray(snap.templates))
+          setTemplates((prev) => mergeListsById(prev, snap.templates));
+        if (Array.isArray(snap.apiKeys) && snap.apiKeys.length > 0)
+          setApiKeys((prev) => mergeListsById(prev, snap.apiKeys));
+        if (Array.isArray(snap.payments))
+          setPayments((prev) => mergeListsById(prev, snap.payments));
+        if (Array.isArray(snap.billings))
+          setBillings((prev) => mergeListsById(prev, snap.billings));
+        if (Array.isArray(snap.activityLogs) && snap.activityLogs.length > 0)
+          setActivityLogs((prev) => mergeListsById(prev, snap.activityLogs));
         if (snap.settings && typeof snap.settings === 'object')
           setSettings((prev) => ({ ...prev, ...snap.settings }));
       })
@@ -734,7 +790,13 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
       payoutTotal: 0,
       createdAt: new Date().toISOString().slice(0, 10),
     };
-    setCampaigns((prev) => [newCampaign, ...prev]);
+    setCampaigns((prev) => {
+      const next = [newCampaign, ...prev];
+      try {
+        window.localStorage.setItem(CAMPAIGNS_STORAGE_KEY, JSON.stringify(next));
+      } catch {}
+      return next;
+    });
     syncBackendAction('add_campaign', newCampaign as unknown as Record<string, unknown>);
     logActivity(
       'Created new campaign',
@@ -745,9 +807,13 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
   };
 
   const updateCampaign: CrosXStoreContextValue['updateCampaign'] = (id, patch) => {
-    setCampaigns((prev) =>
-      prev.map((c) => (c.id === id ? { ...c, ...patch } : c))
-    );
+    setCampaigns((prev) => {
+      const next = prev.map((c) => (c.id === id ? { ...c, ...patch } : c));
+      try {
+        window.localStorage.setItem(CAMPAIGNS_STORAGE_KEY, JSON.stringify(next));
+      } catch {}
+      return next;
+    });
     syncBackendAction('update_campaign', { id, patch });
     logActivity('Updated campaign configuration', `Campaign ${id}`, 'campaign');
   };
@@ -769,7 +835,13 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
       payoutTotal: 0,
       createdAt: new Date().toISOString().slice(0, 10),
     };
-    setCampaigns((prev) => [duplicated, ...prev]);
+    setCampaigns((prev) => {
+      const next = [duplicated, ...prev];
+      try {
+        window.localStorage.setItem(CAMPAIGNS_STORAGE_KEY, JSON.stringify(next));
+      } catch {}
+      return next;
+    });
     syncBackendAction('add_campaign', duplicated as unknown as Record<string, unknown>);
     logActivity(
       'Duplicated campaign',
@@ -781,7 +853,13 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
 
   const deleteCampaign: CrosXStoreContextValue['deleteCampaign'] = (id) => {
     const existing = campaigns.find((c) => c.id === id);
-    setCampaigns((prev) => prev.filter((c) => c.id !== id));
+    setCampaigns((prev) => {
+      const next = prev.filter((c) => c.id !== id);
+      try {
+        window.localStorage.setItem(CAMPAIGNS_STORAGE_KEY, JSON.stringify(next));
+      } catch {}
+      return next;
+    });
     syncBackendAction('delete_campaign', { id });
     if (existing) {
       logActivity('Deleted campaign', `${existing.id} · ${existing.name}`, 'campaign');

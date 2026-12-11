@@ -106,17 +106,85 @@ function isHttpsRequest(req: NextRequest): boolean {
  * https://challenges.cloudflare.com/turnstile/v0/siteverify using TURNSTILE_SECRET_KEY.
  */
 async function verifyCloudflareTurnstileToken(
-  _token: string,
-  _remoteIp: string
+  token: string,
+  remoteIp: string
 ): Promise<{
   verified: boolean;
   configured: boolean;
   error?: string;
 }> {
-  return {
-    verified: true,
-    configured: false,
-  };
+  const secretKey = resolveTurnstileSecretKey();
+  if (!secretKey) {
+    return {
+      verified: true,
+      configured: false,
+    };
+  }
+
+  const cleanToken = (token || '').trim();
+  if (!cleanToken) {
+    return {
+      verified: false,
+      configured: true,
+      error: 'Please complete the Cloudflare Turnstile security check before signing in.',
+    };
+  }
+
+  try {
+    const formData = new URLSearchParams();
+    formData.set('secret', secretKey);
+    formData.set('response', cleanToken);
+    if (remoteIp && remoteIp !== 'unknown') {
+      formData.set('remoteip', remoteIp);
+    }
+
+    const verifyRes = await fetch(
+      'https://challenges.cloudflare.com/turnstile/v0/siteverify',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: formData.toString(),
+        cache: 'no-store',
+      }
+    );
+
+    if (!verifyRes.ok) {
+      return {
+        verified: false,
+        configured: true,
+        error: `Cloudflare Turnstile verification gateway returned HTTP ${verifyRes.status}.`,
+      };
+    }
+
+    const verifyJson = (await verifyRes.json()) as {
+      success?: boolean;
+      'error-codes'?: string[];
+    };
+
+    if (verifyJson.success === true) {
+      return {
+        verified: true,
+        configured: true,
+      };
+    }
+
+    const codes = Array.isArray(verifyJson['error-codes'])
+      ? verifyJson['error-codes'].join(', ')
+      : 'invalid-input-response';
+    return {
+      verified: false,
+      configured: true,
+      error: `Cloudflare Turnstile verification failed (${codes}). Please retry the challenge.`,
+    };
+  } catch {
+    return {
+      verified: false,
+      configured: true,
+      error: 'Unable to reach Cloudflare Turnstile verification service. Please retry.',
+    };
+  }
 }
 
 async function persistAuthAttemptAndAuditToSupabase(
@@ -311,7 +379,7 @@ async function fetchAdminAvatarFromSupabase(
 export async function GET(req: NextRequest) {
   try {
     const session = await verifyRequestSession(req);
-    const turnstileSiteKey = '';
+    const turnstileSiteKey = resolveTurnstileSiteKey();
 
     if (!session) {
       return NextResponse.json({
@@ -321,7 +389,7 @@ export async function GET(req: NextRequest) {
     }
 
     const supabaseTelemetry = getSupabaseRuntimeTelemetry();
-    const turnstileSecretConfigured = false;
+    const turnstileSecretConfigured = resolveTurnstileSecretKey().length >= 10;
     const emailQueryParam = req.nextUrl.searchParams.get('email')?.trim();
     const requestedEmail = (
       session.roleCode === 'super_admin' && emailQueryParam
