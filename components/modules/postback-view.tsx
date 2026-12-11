@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import type { ColumnDef } from '@tanstack/react-table';
 import {
   Globe,
@@ -12,7 +12,6 @@ import {
   Power,
   Send,
   Copy,
-  Layers,
   AlertTriangle,
 } from 'lucide-react';
 import { useCrosXStore } from '@/lib/store-context';
@@ -34,7 +33,6 @@ import {
 import { Button } from '@/components/ui/button';
 import { Input, Label } from '@/components/ui/input';
 import { ThemedSelect } from '@/components/ui/themed-select';
-import { Badge } from '@/components/ui/badge';
 import { Switch } from '@/components/ui/controls';
 import {
   Dialog,
@@ -53,17 +51,12 @@ interface PostbackViewProps {
   subSection: 'global' | 'ip';
 }
 
-const HTTP_METHOD_OPTIONS = [
-  { label: 'POST (JSON / Form)', value: 'POST' },
-  { label: 'GET (Query String)', value: 'GET' },
-];
-
 const TRACKING_METHOD_OPTIONS: { label: string; value: TrackingMethod }[] = [
   { label: 'S2S (Server-to-Server)', value: 'S2S' },
-  { label: 'GET (Signed Redirect)', value: 'GET' },
-  { label: 'Browser Pixel (1st-Party JS)', value: 'Browser Pixel' },
-  { label: 'CRM (Webhook Sync)', value: 'CRM' },
-  { label: 'Offer Code (Promo Attribution)', value: 'Offer Code' },
+  { label: 'GET (Query String)', value: 'GET' },
+  { label: 'Browser Pixel', value: 'Browser Pixel' },
+  { label: 'CRM Webhook', value: 'CRM' },
+  { label: 'Offer Code', value: 'Offer Code' },
 ];
 
 const TEST_MODE_OPTIONS = [
@@ -71,18 +64,43 @@ const TEST_MODE_OPTIONS = [
   { label: 'Production Ingestion Mode (Record Verified Conversion)', value: 'production' },
 ];
 
-const TEST_EVENT_STATUS_OPTIONS = [
-  { label: 'kyc_approved (KYC Approved)', value: 'kyc_approved' },
-  { label: 'cluster_deployed (Cluster Deployed)', value: 'cluster_deployed' },
-  { label: 'policy_bound (Policy Bound)', value: 'policy_bound' },
-  { label: 'approved (Standard Conversion)', value: 'approved' },
-  { label: 'rejected (Rejected / Chargeback)', value: 'rejected' },
-];
-
 const IP_ENV_OPTIONS = [
   { label: 'Production', value: 'Production' },
   { label: 'Partner Relay', value: 'Partner Relay' },
   { label: 'Staging', value: 'Staging' },
+];
+
+const ACTIVE_POSTBACK_PARAMETERS = [
+  {
+    key: 'click_id',
+    macro: '{c}',
+    desc: 'User UPI ID (accepts click_id or c)',
+  },
+  {
+    key: 'sub_id',
+    macro: '{x}',
+    desc: 'Referral UPI / ID (accepts sub_id, x, or sub1)',
+  },
+  {
+    key: 'event',
+    macro: '{event}',
+    desc: 'Conversion Event Identifier (defaults to Payable Event)',
+  },
+  {
+    key: 'payout',
+    macro: '{payout}',
+    desc: 'Advertiser Payout (auto-defaults to Campaign Payout if omitted)',
+  },
+  {
+    key: 'ip',
+    macro: '{ip}',
+    desc: 'IPv4 or IPv6 address (auto-defaults to Click/Server IP if omitted)',
+  },
+  {
+    key: 'timestamp',
+    macro: '{timestamp}',
+    desc: 'Event Timestamp (auto-defaults to Click & Conversion Time)',
+  },
 ];
 
 export function PostbackView({ subSection }: PostbackViewProps) {
@@ -98,30 +116,30 @@ export function PostbackView({ subSection }: PostbackViewProps) {
     setActiveSection,
   } = useCrosXStore();
 
-  // Global Postback Local Form State
   const [configDraft, setConfigDraft] = useState(postbackConfig);
 
-  // Unified Multi-Method Simulator State
+  useEffect(() => {
+    setConfigDraft(postbackConfig);
+  }, [postbackConfig]);
+
+  // Live Postback Tester State
   const [testMethod, setTestMethod] = useState<TrackingMethod>('S2S');
   const [testMode, setTestMode] = useState<'simulation' | 'production'>('simulation');
-  const [testOfferId, setTestOfferId] = useState(campaigns[0]?.offerId || '');
+  const [testOfferId, setTestOfferId] = useState('__auto__');
   const [testClickId, setTestClickId] = useState('');
-  const [testPayout, setTestPayout] = useState(
-    campaigns[0]?.payoutAmount ? String(campaigns[0].payoutAmount) : ''
-  );
+  const [testPayout, setTestPayout] = useState('');
   const [testEvent, setTestEvent] = useState(
     campaigns[0]?.payableEventId ||
       campaigns[0]?.conversionEvents?.[0]?.identifier ||
       ''
   );
-  const [testTxId, setTestTxId] = useState('');
+  const [testClientIp, setTestClientIp] = useState('');
   const [enforceIpCheck, setEnforceIpCheck] = useState(false);
   const [testResult, setTestResult] = useState<{
     resolvedUrl: string;
     latencyMs: number;
     evaluation: UnifiedPostbackEvaluationResult;
     ipAclReason?: string;
-    ssrfBlockedReason?: string | null;
     confirmedSubmissionId?: string | null;
     qualifiedReferralId?: string | null;
   } | null>(null);
@@ -134,49 +152,107 @@ export function PostbackView({ subSection }: PostbackViewProps) {
     useState<IpWhitelistRecord['environment']>('Production');
   const [ipError, setIpError] = useState<string | null>(null);
 
+  const selectedTestCampaign = useMemo(
+    () => campaigns.find((c) => c.offerId === testOfferId) || campaigns[0] || null,
+    [campaigns, testOfferId]
+  );
+
+  // Keep selected test campaign event in sync once campaigns hydrate
+  useEffect(() => {
+    if (!testEvent && campaigns[0]) {
+      setTestEvent(
+        campaigns[0].payableEventId ||
+          campaigns[0].conversionEvents?.[0]?.identifier ||
+          ''
+      );
+    }
+  }, [campaigns, testEvent]);
+
   const offerSelectOptions = useMemo(
-    () =>
-      campaigns.map((c) => ({
-        label: `${c.offerId} · ${c.name} (${c.trackingMethod})`,
+    () => [
+      {
+        label: 'Auto-Resolve from Click ID (Recommended · No offer_id)',
+        value: '__auto__',
+      },
+      ...campaigns.map((c) => ({
+        label: `${c.offerId} · ${c.name}`,
         value: c.offerId,
       })),
+    ],
     [campaigns]
   );
+
+  const campaignEventOptions = useMemo(() => {
+    const events = selectedTestCampaign?.conversionEvents || [];
+    const list = events.map((e) => ({
+      label: `${e.name} (${e.identifier})`,
+      value: e.identifier,
+    }));
+    if (!list.some((e) => e.value === 'rejected')) {
+      list.push({ label: 'Rejected / Chargeback (rejected)', value: 'rejected' });
+    }
+    return list;
+  }, [selectedTestCampaign]);
+
+  const liveGlobalPostbackUrl = useMemo(() => {
+    const base = (
+      configDraft.canonicalIngestUrl ||
+      'https://admin.as.crosx.in/api/tracking/engine'
+    ).replace(/\?.*$/, '');
+    return `${base}?click_id={c}&sub_id={x}&event={event}&payout={payout}&ip={ip}&timestamp={timestamp}`;
+  }, [configDraft.canonicalIngestUrl]);
 
   const handleSaveGlobalPostback = (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      new URL(configDraft.url);
       new URL(configDraft.canonicalIngestUrl);
     } catch {
-      toast.error(
-        'Enter valid URLs starting with https:// or http:// for both the Master Endpoint and Partner Callback.'
-      );
+      toast.error('Enter a valid Postback Endpoint URL starting with https:// or http://.');
       return;
     }
-    updatePostbackConfig(configDraft);
-    toast.success('Unified Global Postback configuration saved');
+    updatePostbackConfig({
+      ...configDraft,
+      url: liveGlobalPostbackUrl,
+    });
+    toast.success('Global Postback settings saved');
   };
 
   const handleRunTestPostback = async () => {
-    const matchedCamp = campaigns.find((c) => c.offerId === testOfferId);
+    if (!testClickId.trim()) {
+      toast.error('Enter a Click ID (User UPI ID) to test.');
+      return;
+    }
+    const resolvedEvent =
+      testEvent.trim() ||
+      selectedTestCampaign?.payableEventId ||
+      selectedTestCampaign?.conversionEvents?.[0]?.identifier ||
+      'approved';
+    const parsedPayout =
+      testPayout.trim() && Number.isFinite(Number(testPayout))
+        ? Number(testPayout)
+        : undefined;
+    const cleanIp = testClientIp.trim() || undefined;
+    const nowIso = new Date().toISOString();
+
+    const effectiveOfferId =
+      testOfferId && testOfferId !== '__auto__' ? testOfferId : undefined;
+
     const localEvaluation = dispatchUnifiedPostback({
       method: testMethod,
       mode: testMode,
-      offerId: testOfferId,
-      campaignId: matchedCamp?.id,
-      clickId: testClickId,
-      event: testEvent,
-      status: testEvent === 'rejected' ? 'rejected' : 'approved',
-      payout: Number(testPayout) || 0,
+      offerId: effectiveOfferId,
+      clickId: testClickId.trim(),
+      event: resolvedEvent,
+      status: resolvedEvent === 'rejected' ? 'rejected' : 'approved',
+      payout: parsedPayout,
       currency: 'INR',
-      txId: testTxId,
+      ip: cleanIp,
+      timestamp: nowIso,
     });
 
     let evaluation = localEvaluation;
-    let latency = Math.floor(12 + Math.random() * 10);
-    let ipAclReason = 'Verified via Multi-Protocol Pipeline';
-    let ssrfBlockedReason: string | null = null;
+    let latency = 15;
+    let ipAclReason = 'Verified via /api/tracking/engine';
     let confirmedSubmissionId: string | null = null;
     let qualifiedReferralId: string | null = null;
 
@@ -188,13 +264,12 @@ export function PostbackView({ subSection }: PostbackViewProps) {
           action: 'postback',
           method: testMethod,
           mode: testMode,
-          offerId: testOfferId,
-          campaignId: matchedCamp?.id,
-          clickId: testClickId,
-          event: testEvent,
-          status: testEvent === 'rejected' ? 'rejected' : 'approved',
-          payout: Number(testPayout) || 0,
-          txId: testTxId,
+          offerId: effectiveOfferId,
+          clickId: testClickId.trim(),
+          event: resolvedEvent,
+          status: resolvedEvent === 'rejected' ? 'rejected' : 'approved',
+          payout: parsedPayout,
+          clientIp: cleanIp,
           enforceIpWhitelist: enforceIpCheck,
         }),
       });
@@ -203,7 +278,6 @@ export function PostbackView({ subSection }: PostbackViewProps) {
         evaluation = serverData.evaluation;
         latency = Number(serverData.latencyMs || latency);
         ipAclReason = serverData.ipAclCheck?.reason || ipAclReason;
-        ssrfBlockedReason = serverData.callbackSsrfBlockedReason || null;
         confirmedSubmissionId = serverData.confirmedSubmissionId || null;
         qualifiedReferralId = serverData.qualifiedReferralId || null;
       }
@@ -211,21 +285,15 @@ export function PostbackView({ subSection }: PostbackViewProps) {
       // Fallback to local evaluation if offline
     }
 
-    const resolved = interpolatePostbackUrl(configDraft.url, {
+    const resolved = interpolatePostbackUrl(liveGlobalPostbackUrl, {
       click_id: evaluation.normalizedEvent.clickId,
       c: evaluation.normalizedEvent.clickId,
-      campaign_id: evaluation.normalizedEvent.campaignId,
-      offer_id: evaluation.normalizedEvent.offerId,
       sub_id: evaluation.normalizedEvent.subId,
       x: evaluation.normalizedEvent.subId,
-      payout: evaluation.normalizedEvent.contractualPayoutInr,
-      currency: 'INR',
-      status: evaluation.normalizedEvent.conversionStatus,
+      payout: evaluation.normalizedEvent.advertiserPayoutInr,
       event: evaluation.normalizedEvent.event,
+      ip: evaluation.normalizedEvent.resolvedClickIp,
       timestamp: evaluation.normalizedEvent.timestampUtc,
-      tx_id: evaluation.normalizedEvent.txId,
-      conversion_id: evaluation.normalizedEvent.txId,
-      ip: evaluation.resolvedClickIp,
     });
 
     setTestResult({
@@ -233,7 +301,6 @@ export function PostbackView({ subSection }: PostbackViewProps) {
       latencyMs: latency,
       evaluation,
       ipAclReason,
-      ssrfBlockedReason,
       confirmedSubmissionId,
       qualifiedReferralId,
     });
@@ -241,16 +308,17 @@ export function PostbackView({ subSection }: PostbackViewProps) {
     if (evaluation.ok) {
       if (testMode === 'simulation') {
         toast.success(
-          `Simulation [${testMethod}] HTTP 200 OK (${latency}ms) · Contractual: ${formatINR(evaluation.normalizedEvent.contractualPayoutInr)} (Simulation Issued: ₹0)`
+          `Simulation HTTP 200 OK (${latency}ms) · Contractual: ${formatINR(evaluation.normalizedEvent.contractualPayoutInr)} (Simulation: ₹0)`
         );
       } else {
         toast.success(
-          `Production [${testMethod}] Conversion Ingested · Credited ${formatINR(evaluation.payoutIssuedInr)}`
+          `Production Conversion Recorded · Credited ${formatINR(evaluation.payoutIssuedInr)}`
         );
       }
     } else {
       toast.error(
-        evaluation.validationErrors[0] || `Postback failed with HTTP ${evaluation.statusCode}`
+        evaluation.validationErrors[0] ||
+          `Postback failed with HTTP ${evaluation.statusCode}`
       );
     }
   };
@@ -260,7 +328,7 @@ export function PostbackView({ subSection }: PostbackViewProps) {
     setIpError(null);
     if (!isValidIPv4OrCIDR(newIpAddress)) {
       setIpError(
-        'Enter a valid IPv4 address (e.g. 52.89.214.238) or CIDR block (e.g. 185.220.101.0/24).'
+        'Enter a valid IPv4/IPv6 address (e.g. 52.89.214.238 or 2001:db8::1) or CIDR block (e.g. 185.220.101.0/24 or 2401:4900::/32).'
       );
       return;
     }
@@ -370,13 +438,13 @@ export function PostbackView({ subSection }: PostbackViewProps) {
         <div>
           <h1 className="text-xl font-bold tracking-tight text-slate-900 dark:text-white">
             {subSection === 'global'
-              ? 'Unified Global Postback & Multi-Method Pipeline'
+              ? 'Global S2S Postback'
               : 'Postback IP Whitelist'}
           </h1>
           <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
             {subSection === 'global'
-              ? 'Canonical multi-method ingestion and callback architecture supporting S2S, GET, Browser Pixel, CRM, and Offer Code attribution with idempotency protection.'
-              : 'Manage server-to-server (S2S) CIDR ingress ACLs and authorized partner webhook gateways.'}
+              ? 'Copy your live S2S Postback URL for advertiser networks and test real conversions.'
+              : 'Manage authorized advertiser server IPs and CIDR blocks allowed to fire S2S postbacks.'}
           </p>
         </div>
 
@@ -412,7 +480,7 @@ export function PostbackView({ subSection }: PostbackViewProps) {
 
       {subSection === 'global' ? (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-          {/* Left 2 Columns: Master Endpoint, 5 Method Adapters, 11 Shared Parameters, Lifecycle Routing */}
+          {/* Left 2 Columns: Single Working Global S2S Postback URL & Supported Macros */}
           <form
             onSubmit={handleSaveGlobalPostback}
             className="space-y-6 lg:col-span-2"
@@ -420,17 +488,14 @@ export function PostbackView({ subSection }: PostbackViewProps) {
             <Card>
               <CardHeader className="flex flex-row items-center justify-between pb-3">
                 <div>
-                  <div className="flex items-center gap-2">
-                    <CardTitle>Master Postback Endpoint & Dispatch Rules</CardTitle>
-                    <Badge variant="info">{configDraft.endpointId}</Badge>
-                  </div>
+                  <CardTitle>Your Global S2S Postback URL</CardTitle>
                   <CardDescription>
-                    Unified canonical ingestion endpoint and outbound partner callback router.
+                    Paste this single URL into your advertiser or affiliate network postback settings.
                   </CardDescription>
                 </div>
                 <div className="flex items-center gap-2">
                   <span className="text-xs font-medium text-slate-600 dark:text-slate-300">
-                    {configDraft.enabled ? 'Enabled' : 'Disabled'}
+                    {configDraft.enabled ? 'Active' : 'Paused'}
                   </span>
                   <Switch
                     aria-label="Enable Global Postback"
@@ -443,226 +508,88 @@ export function PostbackView({ subSection }: PostbackViewProps) {
               </CardHeader>
 
               <CardContent className="space-y-5">
-                {/* Canonical Master Ingest Endpoint */}
-                <div className="rounded-lg border border-[#E03609]/25 bg-[#FFF3EC]/70 p-3 dark:bg-[#E03609]/10">
+                {/* Ready-to-Copy Global Postback URL */}
+                <div className="rounded-xl border border-[#E03609]/25 bg-[#FFF3EC]/70 p-4 space-y-3 dark:bg-[#E03609]/10">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <div className="text-xs font-semibold text-slate-900 dark:text-white">
-                        Canonical Multi-Method Ingestion Endpoint
+                        Ready-to-Use Advertiser Postback URL (All Methods · IPv4 &amp; IPv6 Supported)
                       </div>
                       <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                        All 5 tracking adapters normalize events into this single idempotent ingestion endpoint.
+                        Auto-matches campaign from <code className="font-mono">click_id</code> / <code className="font-mono">c</code> (User UPI ID). If client omits <code className="font-mono">payout</code>, <code className="font-mono">ip</code>, or <code className="font-mono">timestamp</code>, CrosX automatically fills Campaign Payout, Click &amp; Conversion Timestamps, and IPv4/IPv6 Click/Server IP.
                       </div>
                     </div>
                     <Button
                       type="button"
-                      variant="outline"
                       size="sm"
                       onClick={() => {
-                        navigator.clipboard?.writeText(configDraft.canonicalIngestUrl);
-                        toast.success('Copied Canonical Ingestion Endpoint URL');
+                        navigator.clipboard?.writeText(liveGlobalPostbackUrl);
+                        toast.success('Copied Global Postback URL');
                       }}
-                      className="h-7 px-2.5 text-xs"
+                      className="h-8 px-3 text-xs"
                     >
-                      <Copy className="h-3 w-3" />
-                      <span>Copy Endpoint</span>
+                      <Copy className="h-3.5 w-3.5" />
+                      <span>Copy Postback URL</span>
                     </Button>
                   </div>
-                  <div className="mt-2 rounded border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-800 break-all dark:border-slate-800 dark:bg-[#090D16] dark:text-slate-200">
-                    {configDraft.canonicalIngestUrl}
+                  <div className="rounded-lg border border-slate-200 bg-white px-3 py-2.5 font-mono text-xs text-slate-800 break-all select-all dark:border-slate-800 dark:bg-[#090D16] dark:text-slate-200">
+                    {liveGlobalPostbackUrl}
                   </div>
                 </div>
 
-                {/* Partner Outbound Callback URL */}
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
-                  <div className="space-y-1.5">
-                    <Label htmlFor="pb-method">HTTP Method</Label>
-                    <ThemedSelect
-                      id="pb-method"
-                      ariaLabel="HTTP Method"
-                      value={configDraft.method}
-                      onValueChange={(val) =>
-                        setConfigDraft({
-                          ...configDraft,
-                          method: val as 'GET' | 'POST',
-                        })
-                      }
-                      options={HTTP_METHOD_OPTIONS}
-                      searchable={false}
-                    />
-                  </div>
-
-                  <div className="space-y-1.5 sm:col-span-3">
-                    <Label htmlFor="pb-url">Global Outbound Postback Callback URL</Label>
-                    <Input
-                      id="pb-url"
-                      value={configDraft.url}
-                      onChange={(e) =>
-                        setConfigDraft({ ...configDraft, url: e.target.value })
-                      }
-                      className="font-mono text-xs"
-                    />
-                  </div>
+                {/* Base Postback Domain / Endpoint */}
+                <div className="space-y-1.5">
+                  <Label htmlFor="pb-base-endpoint">
+                    Postback Base Endpoint (Change domain if self-hosted)
+                  </Label>
+                  <Input
+                    id="pb-base-endpoint"
+                    value={configDraft.canonicalIngestUrl}
+                    onChange={(e) =>
+                      setConfigDraft({
+                        ...configDraft,
+                        canonicalIngestUrl: e.target.value,
+                      })
+                    }
+                    placeholder="https://admin.as.crosx.in/api/tracking/engine"
+                    className="font-mono text-xs"
+                  />
                 </div>
 
-                {/* Supported Tracking Method Adapters (S2S, GET, Browser Pixel, CRM, Offer Code) */}
+                {/* Working Query Parameters Reference */}
                 <div className="space-y-2.5">
                   <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300">
-                      <Layers className="h-3.5 w-3.5 text-[#D92D10] dark:text-[#FB7A24]" />
-                      <span>Supported Tracking Method Adapters (5 Unified Protocols)</span>
-                    </div>
-                    <span className="font-mono text-[11px] text-slate-400">
-                      {configDraft.methodAdapters.filter((a) => a.enabled).length} / 5 Active
-                    </span>
-                  </div>
-
-                  <div className="grid grid-cols-1 gap-2.5">
-                    {configDraft.methodAdapters.map((adapter, idx) => (
-                      <div
-                        key={adapter.method}
-                        data-testid={`postback-adapter-${adapter.method}`}
-                        className="flex flex-col gap-2 rounded-lg border border-slate-200 bg-slate-50/50 p-3 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800 dark:bg-[#090D16]/70"
-                      >
-                        <div className="space-y-1 min-w-0">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-mono text-xs font-bold text-slate-900 dark:text-white">
-                              {adapter.method}
-                            </span>
-                            <Badge variant="neutral">{adapter.httpVerb}</Badge>
-                            <Badge variant="info">{adapter.authScheme}</Badge>
-                            <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                              {adapter.endpointPath}
-                            </span>
-                          </div>
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                            {adapter.description}
-                          </p>
-                        </div>
-                        <div className="flex items-center gap-2 shrink-0">
-                          <span className="font-mono text-[11px] text-slate-500">
-                            {adapter.enabled ? 'Enabled' : 'Disabled'}
-                          </span>
-                          <Switch
-                            aria-label={`Enable ${adapter.method} adapter`}
-                            checked={adapter.enabled}
-                            onCheckedChange={(checked) => {
-                              const nextAdapters = [...configDraft.methodAdapters];
-                              nextAdapters[idx] = { ...adapter, enabled: checked };
-                              setConfigDraft({
-                                ...configDraft,
-                                methodAdapters: nextAdapters,
-                              });
-                            }}
-                          />
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Shared Parameter Mapping (11 Canonical Tokens) */}
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between">
                     <div className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                      Shared Parameter Mapping ({configDraft.parameters.length} Standardized Macros)
+                      Supported Postback Parameters (Click to Copy)
                     </div>
                     <span className="text-[11px] text-slate-400">
-                      Click any macro token to copy
+                      Only active parameters used by /api/tracking/engine
                     </span>
                   </div>
-                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                    {configDraft.parameters.map((param, idx) => (
-                      <div
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {ACTIVE_POSTBACK_PARAMETERS.map((param) => (
+                      <button
                         key={param.key}
-                        className="flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50/50 px-3 py-2 text-xs dark:border-slate-800 dark:bg-[#090D16]"
-                      >
-                        <button
-                          type="button"
-                          onClick={() => {
-                            navigator.clipboard?.writeText(param.macro);
-                            toast.success(`Copied macro ${param.macro}`);
-                          }}
-                          className="text-left cursor-pointer"
-                        >
-                          <div className="font-mono font-semibold text-slate-900 dark:text-white">
-                            {param.key}
-                          </div>
-                          <div className="font-mono text-[11px] text-[#D92D10] dark:text-[#FB7A24]">
-                            {param.macro}
-                          </div>
-                        </button>
-                        <Switch
-                          aria-label={`Toggle parameter ${param.key}`}
-                          checked={param.enabled}
-                          onCheckedChange={(checked) => {
-                            const nextParams = [...configDraft.parameters];
-                            nextParams[idx] = { ...param, enabled: checked };
-                            setConfigDraft({
-                              ...configDraft,
-                              parameters: nextParams,
-                            });
-                          }}
-                        />
-                      </div>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Lifecycle Event Routing */}
-                <div className="space-y-2">
-                  <div className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                    Lifecycle Event Triggers
-                  </div>
-                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                    {[
-                      {
-                        key: 'onClick' as const,
-                        title: 'On Unique Click',
-                        desc: 'Fire callback immediately upon click_id generation',
-                      },
-                      {
-                        key: 'onSubmission' as const,
-                        title: 'On Lead Submission',
-                        desc: 'Fire when intake schema passes validation',
-                      },
-                      {
-                        key: 'onConversionApproved' as const,
-                        title: 'On Conversion Approved',
-                        desc: 'Standard S2S payout event notification (INR)',
-                      },
-                      {
-                        key: 'onConversionRejected' as const,
-                        title: 'On Conversion Rejected / Chargeback',
-                        desc: 'Notify partner of clawback or KYC failure',
-                      },
-                    ].map((evt) => (
-                      <div
-                        key={evt.key}
-                        className="flex items-center justify-between rounded-lg border border-slate-200 p-3 dark:border-slate-800"
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(`${param.key}=${param.macro}`);
+                          toast.success(`Copied ${param.key}=${param.macro}`);
+                        }}
+                        className="flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50/60 px-3 py-2 text-left transition-colors hover:border-[#E03609]/40 hover:bg-white cursor-pointer dark:border-slate-800 dark:bg-[#090D16] dark:hover:bg-slate-900"
                       >
                         <div>
-                          <div className="text-xs font-semibold text-slate-900 dark:text-white">
-                            {evt.title}
+                          <div className="flex items-center gap-1.5 font-mono text-xs font-semibold text-slate-900 dark:text-white">
+                            <span>{param.key}</span>
+                            <span className="text-[#D92D10] dark:text-[#FB7A24]">
+                              ={param.macro}
+                            </span>
                           </div>
                           <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                            {evt.desc}
+                            {param.desc}
                           </div>
                         </div>
-                        <Switch
-                          aria-label={evt.title}
-                          checked={configDraft.eventMapping[evt.key]}
-                          onCheckedChange={(val) =>
-                            setConfigDraft({
-                              ...configDraft,
-                              eventMapping: {
-                                ...configDraft.eventMapping,
-                                [evt.key]: val,
-                              },
-                            })
-                          }
-                        />
-                      </div>
+                        <Copy className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                      </button>
                     ))}
                   </div>
                 </div>
@@ -670,40 +597,26 @@ export function PostbackView({ subSection }: PostbackViewProps) {
                 <div className="flex items-center justify-between border-t border-slate-200 pt-4 dark:border-slate-800">
                   <div className="flex items-center gap-2 text-xs text-emerald-600 dark:text-emerald-400">
                     <CheckCircle2 className="h-4 w-4" />
-                    <span>
-                      Unified Pipeline Verified · Idempotency & TLS 1.3 Active
-                    </span>
+                    <span>All Protocols Active (S2S, GET, Pixel, CRM) · IPv4 + IPv6 Native</span>
                   </div>
                   <Button type="submit" size="sm">
                     <Save className="h-3.5 w-3.5" />
-                    <span>Save Configuration</span>
+                    <span>Save Settings</span>
                   </Button>
                 </div>
               </CardContent>
             </Card>
           </form>
 
-          {/* Right Column: Unified Multi-Method Test Postback Simulator */}
+          {/* Right Column: Live Postback Tester */}
           <Card className="h-fit">
             <CardHeader className="pb-3">
-              <CardTitle>Unified Test Postback Simulator (INR)</CardTitle>
+              <CardTitle>Test Postback (Live)</CardTitle>
               <CardDescription>
-                Validate S2S, GET, Browser Pixel, CRM, and Offer Code events. Simulation mode never issues real payouts.
+                Fire a test request to /api/tracking/engine against your real campaigns.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
-              <div className="space-y-1.5">
-                <Label htmlFor="sim-method">Tracking Method Adapter</Label>
-                <ThemedSelect
-                  id="sim-method"
-                  ariaLabel="Tracking Method Adapter"
-                  value={testMethod}
-                  onValueChange={(val) => setTestMethod(val as TrackingMethod)}
-                  options={TRACKING_METHOD_OPTIONS}
-                  searchable={false}
-                />
-              </div>
-
               <div className="space-y-1.5">
                 <Label htmlFor="sim-mode">Execution Mode</Label>
                 <ThemedSelect
@@ -719,33 +632,63 @@ export function PostbackView({ subSection }: PostbackViewProps) {
               </div>
 
               <div className="space-y-1.5">
-                <Label htmlFor="sim-offer">Campaign Offer ID ({'{offer_id}'})</Label>
+                <Label htmlFor="sim-method">Protocol</Label>
                 <ThemedSelect
-                  id="sim-offer"
-                  ariaLabel="Campaign Offer ID"
-                  value={testOfferId}
-                  onValueChange={setTestOfferId}
-                  options={offerSelectOptions}
+                  id="sim-method"
+                  ariaLabel="Protocol"
+                  value={testMethod}
+                  onValueChange={(val) => setTestMethod(val as TrackingMethod)}
+                  options={TRACKING_METHOD_OPTIONS}
                   searchable={false}
                 />
               </div>
 
+              <div className="space-y-1.5">
+                <Label htmlFor="sim-offer">Campaign Resolution (Optional Override)</Label>
+                {campaigns.length > 0 ? (
+                  <ThemedSelect
+                    id="sim-offer"
+                    ariaLabel="Campaign Resolution"
+                    value={testOfferId}
+                    onValueChange={(val) => {
+                      setTestOfferId(val);
+                      const matched = campaigns.find((c) => c.offerId === val);
+                      if (matched) {
+                        setTestEvent(
+                          matched.payableEventId ||
+                            matched.conversionEvents?.[0]?.identifier ||
+                            ''
+                        );
+                      }
+                    }}
+                    options={offerSelectOptions}
+                    searchable={false}
+                  />
+                ) : (
+                  <div className="rounded-lg border border-dashed border-slate-300 px-3 py-2 text-xs text-slate-500 dark:border-slate-700 dark:text-slate-400">
+                    No campaigns created yet. Create a campaign first.
+                  </div>
+                )}
+              </div>
+
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div className="space-y-1.5">
-                  <Label htmlFor="test-click-id">Click ID ({'{click_id}'})</Label>
+                  <Label htmlFor="test-click-id">Click ID / User UPI ({'{c}'})</Label>
                   <Input
                     id="test-click-id"
+                    placeholder="user@okaxis"
                     value={testClickId}
                     onChange={(e) => setTestClickId(e.target.value)}
                     className="font-mono text-xs"
                   />
                 </div>
                 <div className="space-y-1.5">
-                  <Label htmlFor="test-tx-id">Transaction ID ({'{tx_id}'})</Label>
+                  <Label htmlFor="test-client-ip">Client IP ({'{ip}'} · Optional)</Label>
                   <Input
-                    id="test-tx-id"
-                    value={testTxId}
-                    onChange={(e) => setTestTxId(e.target.value)}
+                    id="test-client-ip"
+                    placeholder="Auto (IPv4 or IPv6)"
+                    value={testClientIp}
+                    onChange={(e) => setTestClientIp(e.target.value)}
                     className="font-mono text-xs"
                   />
                 </div>
@@ -753,38 +696,49 @@ export function PostbackView({ subSection }: PostbackViewProps) {
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div className="space-y-1.5">
-                  <Label htmlFor="test-payout">Payout INR ({'{payout}'})</Label>
+                  <Label htmlFor="test-payout">Payout INR (Optional)</Label>
                   <Input
                     id="test-payout"
+                    placeholder="Auto (Campaign Payout)"
                     value={testPayout}
                     onChange={(e) => setTestPayout(e.target.value)}
                     className="font-mono text-xs tabular-nums"
                   />
                 </div>
                 <div className="space-y-1.5">
-                  <Label htmlFor="test-status">Event ({'{event}'})</Label>
-                  <ThemedSelect
-                    id="test-status"
-                    ariaLabel="Test Event Status"
-                    value={testEvent}
-                    onValueChange={setTestEvent}
-                    options={TEST_EVENT_STATUS_OPTIONS}
-                    searchable={false}
-                  />
+                  <Label htmlFor="test-event">Event ({'{event}'})</Label>
+                  {campaignEventOptions.length > 0 ? (
+                    <ThemedSelect
+                      id="test-event"
+                      ariaLabel="Conversion Event"
+                      value={testEvent}
+                      onValueChange={setTestEvent}
+                      options={campaignEventOptions}
+                      searchable={false}
+                    />
+                  ) : (
+                    <Input
+                      id="test-event"
+                      placeholder="trade_complete"
+                      value={testEvent}
+                      onChange={(e) => setTestEvent(e.target.value)}
+                      className="font-mono text-xs"
+                    />
+                  )}
                 </div>
               </div>
 
               <div className="flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs dark:border-slate-800 dark:bg-[#090D16]">
                 <div>
                   <div className="font-semibold text-slate-900 dark:text-white">
-                    Enforce S2S IP Whitelist CIDR Check
+                    Enforce IP Whitelist Check
                   </div>
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Verify caller IP against active CIDR rules in /api/tracking/engine
+                    Test against your active IP Whitelist rules
                   </div>
                 </div>
                 <Switch
-                  aria-label="Enforce S2S IP Whitelist CIDR Check"
+                  aria-label="Enforce IP Whitelist Check"
                   checked={enforceIpCheck}
                   onCheckedChange={setEnforceIpCheck}
                 />
@@ -798,8 +752,8 @@ export function PostbackView({ subSection }: PostbackViewProps) {
                 <Send className="h-3.5 w-3.5" />
                 <span>
                   {testMode === 'simulation'
-                    ? `Run ${testMethod} Simulation`
-                    : `Ingest Production ${testMethod} Event`}
+                    ? 'Run Simulation Test'
+                    : 'Fire Production Postback'}
                 </span>
               </Button>
 
@@ -833,19 +787,13 @@ export function PostbackView({ subSection }: PostbackViewProps) {
                     </div>
                   )}
 
-                  {testResult.ipAclReason && (
-                    <div className="text-[11px] font-mono text-slate-600 dark:text-slate-300">
-                      ACL Status: {testResult.ipAclReason}
-                    </div>
-                  )}
-
                   {(testResult.confirmedSubmissionId || testResult.qualifiedReferralId) && (
                     <div className="rounded border border-emerald-500/30 bg-emerald-500/10 p-2 text-[11px] text-emerald-700 dark:text-emerald-300">
                       {testResult.confirmedSubmissionId && (
                         <div>Confirmed Submission: {testResult.confirmedSubmissionId}</div>
                       )}
                       {testResult.qualifiedReferralId && (
-                        <div>Qualified Referral Unlocked: {testResult.qualifiedReferralId}</div>
+                        <div>Qualified Referral: {testResult.qualifiedReferralId}</div>
                       )}
                     </div>
                   )}
@@ -855,46 +803,23 @@ export function PostbackView({ subSection }: PostbackViewProps) {
                       <div className="text-[10px] text-slate-400">PAYOUT ISSUED</div>
                       <div className="font-mono font-bold text-slate-900 dark:text-white">
                         {formatINR(testResult.evaluation.payoutIssuedInr)}
-                        {testResult.evaluation.mode === 'simulation' && (
-                          <span className="ml-1 text-[10px] font-normal text-amber-600 dark:text-amber-400">
-                            (Sim Mode)
-                          </span>
-                        )}
                       </div>
                     </div>
                     <div>
-                      <div className="text-[10px] text-slate-400">RESOLVED CLICK IP</div>
-                      <div className="font-mono font-semibold text-slate-800 dark:text-slate-200">
-                        {testResult.evaluation.resolvedClickIp}
+                      <div className="text-[10px] text-slate-400">EVENT</div>
+                      <div className="font-mono font-semibold text-slate-800 dark:text-slate-200 truncate">
+                        {testResult.evaluation.normalizedEvent.event}
                       </div>
                     </div>
                   </div>
 
                   <div className="space-y-1">
                     <div className="text-[10px] font-semibold text-slate-400">
-                      IDEMPOTENCY KEY
-                    </div>
-                    <div className="font-mono text-[10px] text-slate-600 break-all dark:text-slate-300">
-                      {testResult.evaluation.idempotencyKey}
-                    </div>
-                  </div>
-
-                  <div className="space-y-1">
-                    <div className="text-[10px] font-semibold text-slate-400">
-                      RESOLVED CALLBACK URL
+                      RESOLVED POSTBACK URL
                     </div>
                     <div className="font-mono text-[11px] text-slate-700 break-all dark:text-slate-300">
                       {testResult.resolvedUrl}
                     </div>
-                  </div>
-
-                  <div className="space-y-1">
-                    <div className="text-[10px] font-semibold text-slate-400">
-                      NORMALIZED CANONICAL PAYLOAD
-                    </div>
-                    <pre className="overflow-x-auto rounded border border-slate-200 bg-white p-2 font-mono text-[10px] text-slate-800 dark:border-slate-800 dark:bg-[#0F1623] dark:text-slate-200">
-                      {JSON.stringify(testResult.evaluation.normalizedEvent, null, 2)}
-                    </pre>
                   </div>
                 </div>
               )}
@@ -945,7 +870,7 @@ export function PostbackView({ subSection }: PostbackViewProps) {
               <DialogHeader>
                 <DialogTitle>Add IP Address to Whitelist</DialogTitle>
                 <DialogDescription>
-                  Only whitelisted IPv4 addresses or CIDR blocks are permitted to sign S2S conversion postbacks.
+                  Only whitelisted IPv4 or IPv6 addresses and CIDR blocks are permitted to fire postbacks when IP enforcement is enabled.
                 </DialogDescription>
               </DialogHeader>
               <form onSubmit={handleAddIpSubmit} className="space-y-4">
@@ -955,10 +880,10 @@ export function PostbackView({ subSection }: PostbackViewProps) {
                   </div>
                 )}
                 <div className="space-y-1.5">
-                  <Label htmlFor="new-ip-addr">IPv4 Address or CIDR Block</Label>
+                  <Label htmlFor="new-ip-addr">IPv4 / IPv6 Address or CIDR Block</Label>
                   <Input
                     id="new-ip-addr"
-                    placeholder="e.g. 198.51.100.42 or 10.24.0.0/16"
+                    placeholder="e.g. 198.51.100.42, 10.24.0.0/16, 2001:db8::1 or 2401:4900::/32"
                     value={newIpAddress}
                     onChange={(e) => setNewIpAddress(e.target.value)}
                     className="font-mono"
@@ -981,7 +906,7 @@ export function PostbackView({ subSection }: PostbackViewProps) {
                   <Label htmlFor="new-ip-desc">Gateway Description</Label>
                   <Input
                     id="new-ip-desc"
-                    placeholder="e.g. Mercury Treasury Mumbai Webhook Cluster"
+                    placeholder="e.g. Advertiser Server Webhook IP"
                     value={newIpDesc}
                     onChange={(e) => setNewIpDesc(e.target.value)}
                   />

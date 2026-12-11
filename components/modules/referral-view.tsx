@@ -30,6 +30,7 @@ import {
 } from '@/lib/crosx-logic';
 import { DataTable } from '@/components/shared/data-table';
 import { StatusIndicator } from '@/components/shared/status-indicator';
+import { CampaignLogoCircle } from '@/components/shared/campaign-logo-circle';
 import {
   Card,
   CardHeader,
@@ -356,16 +357,30 @@ export function ReferralView() {
       {
         accessorKey: 'campaignName',
         header: 'Campaign / Offer ID',
-        cell: ({ row }) => (
-          <div className="max-w-[210px]">
-            <div className="truncate font-medium text-slate-900 dark:text-white">
-              {row.original.campaignName}
+        cell: ({ row }) => {
+          const matchedCampaign = campaigns.find(
+            (c) =>
+              c.id === row.original.campaignId ||
+              c.offerId === row.original.offerId
+          );
+          return (
+            <div className="flex max-w-[240px] items-center gap-2.5">
+              <CampaignLogoCircle
+                logoDataUrl={matchedCampaign?.logoAsset?.dataUrl}
+                name={row.original.campaignName}
+                size="xs"
+              />
+              <div className="min-w-0">
+                <div className="truncate font-medium text-slate-900 dark:text-white">
+                  {row.original.campaignName}
+                </div>
+                <div className="font-mono text-[11px] text-[#D92D10] dark:text-[#FB7A24]">
+                  {row.original.campaignId} · {row.original.offerId}
+                </div>
+              </div>
             </div>
-            <div className="font-mono text-[11px] text-[#D92D10] dark:text-[#FB7A24]">
-              {row.original.campaignId} · {row.original.offerId}
-            </div>
-          </div>
-        ),
+          );
+        },
       },
       {
         accessorKey: 'linkedEventIdentifier',
@@ -459,7 +474,7 @@ export function ReferralView() {
         },
       },
     ],
-    [settings.exchangeRates, updateReferralStatus]
+    [campaigns, settings.exchangeRates, updateReferralStatus]
   );
 
   return (

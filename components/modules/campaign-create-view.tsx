@@ -40,7 +40,6 @@ import {
   formatCompactNumber,
   calculateProfitMargins,
   MACRO_TOKEN_LIBRARY,
-  buildExampleTrackingUrl,
   encodeCampaignShortCode,
   generateUniqueOfferId,
   isOfferIdUnique,
@@ -78,6 +77,7 @@ interface WizardFormValues {
   brand: string;
   category: string;
   description: string;
+  warningNotice: string;
   status: 'active' | 'paused' | 'draft';
   startDate: string;
   endDate: string;
@@ -139,34 +139,6 @@ const STATUS_OPTIONS = [
   { label: 'Active (Immediate Routing)', value: 'active' },
   { label: 'Paused (Hold Traffic)', value: 'paused' },
   { label: 'Draft (Internal Review)', value: 'draft' },
-];
-
-const TRACKING_METHOD_OPTIONS: { label: string; value: TrackingMethod; description: string }[] = [
-  {
-    label: 'S2S (Server-to-Server Postback)',
-    value: 'S2S',
-    description: 'Deterministic server-side callback with click ID {c} and primary sub ID {x}',
-  },
-  {
-    label: 'GET (HTTP GET Redirect / Callback)',
-    value: 'GET',
-    description: 'Standard HTTP GET redirect parameter forwarding with macro interpolation',
-  },
-  {
-    label: 'Browser Pixel (Client Image / JS Pixel)',
-    value: 'Browser Pixel',
-    description: 'First-party cookie & browser conversion pixel fired on thank-you DOM load',
-  },
-  {
-    label: 'CRM (Webhook / Batch Ingestion)',
-    value: 'CRM',
-    description: 'Downstream CRM webhook callback when lead stage transitions to qualified',
-  },
-  {
-    label: 'Offer Code (Promo Code Attribution)',
-    value: 'Offer Code',
-    description: 'Cookieless code redemption tracking mapped to publisher sub-identifier',
-  },
 ];
 
 const ATTRIBUTION_MODEL_OPTIONS = [
@@ -260,6 +232,15 @@ export function CampaignCreateView() {
   const [logoAsset, setLogoAsset] = useState<CampaignLogoAsset | null>(
     editingCampaign?.logoAsset ?? null
   );
+  const [processSteps, setProcessSteps] = useState<string[]>(
+    editingCampaign?.processSteps && editingCampaign.processSteps.length > 0
+      ? editingCampaign.processSteps
+      : [
+          'Enter your active UPI ID and submit the required lead details.',
+          'Complete the advertiser offer milestone in the same session without switching devices.',
+          'Wait for automatic attribution confirmation to receive instant INR cashback in your UPI account.',
+        ]
+  );
   const [conversionEvents, setConversionEvents] = useState<CampaignConversionEvent[]>(
     editingCampaign?.conversionEvents ?? []
   );
@@ -306,6 +287,7 @@ export function CampaignCreateView() {
       brand: editingCampaign?.brand ?? '',
       category: editingCampaign?.category ?? 'Fintech',
       description: editingCampaign?.description ?? '',
+      warningNotice: editingCampaign?.warningNotice ?? '',
       status:
         editingCampaign?.status === 'completed'
           ? 'active'
@@ -343,6 +325,7 @@ export function CampaignCreateView() {
         brand: editingCampaign.brand,
         category: editingCampaign.category,
         description: editingCampaign.description,
+        warningNotice: editingCampaign.warningNotice ?? '',
         status:
           editingCampaign.status === 'completed' ? 'active' : editingCampaign.status,
         startDate: editingCampaign.startDate,
@@ -370,6 +353,15 @@ export function CampaignCreateView() {
         conversionCondition: editingCampaign.conversionCondition,
       });
       setLogoAsset(editingCampaign.logoAsset ?? null);
+      setProcessSteps(
+        editingCampaign.processSteps && editingCampaign.processSteps.length > 0
+          ? editingCampaign.processSteps
+          : [
+              'Enter your active UPI ID and submit the required lead details.',
+              'Complete the advertiser offer milestone in the same session without switching devices.',
+              'Wait for automatic attribution confirmation to receive instant INR cashback in your UPI account.',
+            ]
+      );
       setConversionEvents(editingCampaign.conversionEvents ?? []);
       setEventAlerts(editingCampaign.eventAlerts ?? []);
       setAdvancedOptions(
@@ -439,21 +431,8 @@ export function CampaignCreateView() {
     }
   };
 
-  // Keep offer_id query parameter in trackingUrl synchronized with Step 01 Offer ID
-  useEffect(() => {
-    const cleanOffer = (watched.offerId || '').trim();
-    if (!cleanOffer) return;
-    const currentUrl = form.getValues('trackingUrl') || '';
-    if (currentUrl.includes('offer_id=')) {
-      const updatedUrl = currentUrl.replace(
-        /offer_id=[^&]+/,
-        `offer_id=${encodeURIComponent(cleanOffer)}`
-      );
-      if (updatedUrl !== currentUrl) {
-        form.setValue('trackingUrl', updatedUrl);
-      }
-    }
-  }, [watched.offerId, form]);
+  // NOTE: Never overwrite or inject CrosX internal offerId into the Advertiser Destination URL.
+  // Advertisers carry their own network offer_id / oId inside their tracking link; CrosX Offer ID is strictly internal for reports & user tracking.
 
   const offerIdUnique = isOfferIdUnique(
     watched.offerId || '',
@@ -488,13 +467,11 @@ export function CampaignCreateView() {
     ? null
     : userConversion.amountInInr * (Number(watched.totalCap) || 0);
 
-  const exampleMethodUrl = useMemo(
-    () => buildExampleTrackingUrl(watched.trackingMethod, watched.offerId),
-    [watched.trackingMethod, watched.offerId]
-  );
-
   const coreMacros = useMemo(
-    () => MACRO_TOKEN_LIBRARY.filter((m) => m.category === 'core'),
+    () =>
+      MACRO_TOKEN_LIBRARY.filter(
+        (m) => m.category === 'core' && m.token !== 'offer_id'
+      ),
     []
   );
   const subIdMacros = useMemo(
@@ -827,7 +804,7 @@ export function CampaignCreateView() {
         !isValidIPv4OrCIDR(advancedOptions.syntheticTestIp || '')
       ) {
         return failStepValidation(
-          'Sandbox Synthetic Test IP must be a valid IPv4 address or CIDR block.'
+          'Sandbox Synthetic Test IP must be a valid IPv4/IPv6 address or CIDR block.'
         );
       }
     }
@@ -867,6 +844,8 @@ export function CampaignCreateView() {
       description:
         watched.description.trim() ||
         `${watched.name.trim() || 'CrosX'} official campaign by ${watched.brand.trim() || 'Advertiser'}.`,
+      processSteps: processSteps.map((step) => step.trim()).filter(Boolean),
+      warningNotice: watched.warningNotice?.trim() || undefined,
       status: overrideStatus ?? watched.status,
       startDate: watched.startDate,
       endDate: watched.endDate,
@@ -984,16 +963,16 @@ export function CampaignCreateView() {
       </div>
 
       {/* 6-Step Enterprise Stepper Bar */}
-      <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-2xs dark:border-slate-800/90 dark:bg-[#0F1623]">
-        <div className="mb-3 flex items-center justify-between text-xs">
-          <span className="font-semibold text-slate-700 dark:text-slate-300">
-            Campaign Wizard V2 Progress
+      <div className="rounded-xl border border-slate-200/80 bg-white p-3 sm:p-4 shadow-2xs dark:border-slate-800/90 dark:bg-[#0F1623]">
+        <div className="mb-2.5 flex items-center justify-between text-xs sm:text-sm">
+          <span className="font-semibold text-slate-800 dark:text-slate-200">
+            Campaign Wizard Progress
           </span>
-          <span className="font-mono text-xs font-semibold text-[#D92D10] dark:text-[#FB7A24] tabular-nums">
+          <span className="font-mono text-xs sm:text-sm font-bold text-[#D92D10] dark:text-[#FB7A24] tabular-nums">
             Step 0{currentStep} / 06 ({progressPercentage}%)
           </span>
         </div>
-        <div className="mb-4 h-1.5 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
+        <div className="mb-3 h-1.5 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
           <div
             className="h-full rounded-full bg-[#E03609] transition-all duration-300"
             style={{ width: `${progressPercentage}%` }}
@@ -1024,21 +1003,21 @@ export function CampaignCreateView() {
               >
                 <div
                   className={cn(
-                    'flex h-7 w-7 shrink-0 items-center justify-center rounded-lg font-mono text-[11px] font-bold transition-colors',
+                    'flex h-8 w-8 shrink-0 items-center justify-center rounded-lg font-mono text-xs font-bold transition-colors',
                     isCurrent
                       ? 'bg-[#E03609] text-white shadow-xs'
                       : isCompleted
                       ? 'bg-emerald-600 text-white'
-                      : 'bg-slate-200/80 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
+                      : 'bg-slate-200/80 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
                   )}
                 >
-                  {isCompleted ? <Check className="h-3.5 w-3.5" /> : step.number}
+                  {isCompleted ? <Check className="h-4 w-4" /> : step.number}
                 </div>
                 <div className="min-w-0 flex-1">
-                  <div className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                  <div className="text-sm font-semibold text-slate-900 dark:text-white truncate">
                     {step.title}
                   </div>
-                  <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                  <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
                     {step.subtitle}
                   </div>
                 </div>
@@ -1146,7 +1125,7 @@ export function CampaignCreateView() {
                         </Button>
                       </div>
                       <p className="text-[11px] text-slate-400">
-                        Propagated to &#123;offer_id&#125; macros, S2S URLs, templates, and event logs.
+                        Internal CrosX Offer ID used only inside Submissions, Clicks, Conversions &amp; User Tracker reports (never sent to Advertiser URLs).
                       </p>
                     </div>
 
@@ -1311,12 +1290,92 @@ export function CampaignCreateView() {
                   </div>
 
                   <div className="space-y-1.5">
-                    <Label htmlFor="cmp-desc">Description & Traffic Guidelines *</Label>
+                    <Label htmlFor="cmp-desc">Description &amp; Traffic Guidelines *</Label>
                     <Textarea
                       id="cmp-desc"
                       placeholder="Specify allowed traffic channels, geo restrictions, and qualification criteria..."
                       {...form.register('description')}
                     />
+                  </div>
+
+                  {/* Step-by-Step Campaign Process Builder (Displayed on Submission, Referral & Tracker Pages) */}
+                  <div className="rounded-2xl border border-black/[0.06] bg-[#FAF8F5] p-4 sm:p-5 space-y-3.5 dark:border-white/[0.1] dark:bg-[#140F0D]">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="text-sm font-bold text-[#111111] dark:text-white">
+                          Step-by-Step Campaign Process
+                        </div>
+                        <p className="text-xs text-neutral-600 dark:text-neutral-300 mt-0.5">
+                          Shown in exact order on the Submission Page, Referral Page, and Campaign Tracker so users follow every milestone accurately.
+                        </p>
+                      </div>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setProcessSteps((prev) => [...prev, ''])}
+                        className="shrink-0"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        <span>Add Step</span>
+                      </Button>
+                    </div>
+
+                    <div className="space-y-2.5">
+                      {processSteps.map((stepVal, idx) => (
+                        <div
+                          key={`wizard-step-${idx}`}
+                          className="flex items-center gap-2.5"
+                        >
+                          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#FF3B00] font-mono text-xs font-bold text-white tabular-nums">
+                            {String(idx + 1).padStart(2, '0')}
+                          </span>
+                          <Input
+                            aria-label={`Process step ${idx + 1}`}
+                            placeholder={`Describe step ${idx + 1} for users & partners...`}
+                            value={stepVal}
+                            onChange={(e) => {
+                              const next = [...processSteps];
+                              next[idx] = e.target.value;
+                              setProcessSteps(next);
+                            }}
+                          />
+                          {processSteps.length > 1 && (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              aria-label={`Remove step ${idx + 1}`}
+                              onClick={() =>
+                                setProcessSteps((prev) =>
+                                  prev.filter((_, i) => i !== idx)
+                                )
+                              }
+                              className="shrink-0 text-rose-600 hover:text-rose-700 dark:text-rose-400"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </Button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+
+                    {/* Custom Warning Notice right beneath Process Steps */}
+                    <div className="pt-3 border-t border-black/[0.06] dark:border-white/[0.1] space-y-1.5">
+                      <Label
+                        htmlFor="cmp-warning-notice"
+                        className="flex items-center gap-1.5 text-amber-800 dark:text-amber-300"
+                      >
+                        <AlertTriangle className="h-3.5 w-3.5 text-[#D92D10] dark:text-[#FB7A24]" />
+                        <span>Custom Warning Notice (Shown Right After Process Steps)</span>
+                      </Label>
+                      <Textarea
+                        id="cmp-warning-notice"
+                        placeholder="e.g. Use a fresh mobile number & unique UPI ID. Do not use VPN, incognito mode, or duplicate accounts — non-compliant leads will be rejected."
+                        className="min-h-[82px]"
+                        {...form.register('warningNotice')}
+                      />
+                    </div>
                   </div>
 
                   <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-4 dark:border-slate-800 dark:bg-[#090D16]/60">
@@ -1364,36 +1423,12 @@ export function CampaignCreateView() {
             {currentStep === 2 && (
               <>
                 <CardHeader className="border-b border-slate-100 dark:border-slate-800/80 pb-4">
-                  <CardTitle>02. Tracking Method, Macro Token Library & Conversion Events</CardTitle>
+                  <CardTitle>02. Advertiser Tracking URL, Macros &amp; Conversion Events</CardTitle>
                   <CardDescription>
-                    Select the tracking protocol, interpolate primary Sub ID &#123;x&#125; vs auxiliary &#123;x1&#125;–&#123;x10&#125; macros, and define multi-stage conversion events and alerts.
+                    Universal S2S + Multi-Protocol tracking is enabled by default (automatically accepts S2S, GET, Pixel, CRM &amp; Offer Code callbacks). Add your Advertiser Destination URL and conversion events below.
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-6 pt-5">
-                  {/* Tracking Method Selector */}
-                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                    <div className="space-y-1.5">
-                      <Label htmlFor="cmp-tracking-method">Tracking Method *</Label>
-                      <ThemedSelect
-                        id="cmp-tracking-method"
-                        ariaLabel="Tracking Method"
-                        value={watched.trackingMethod}
-                        onValueChange={(val) => {
-                          const method = val as TrackingMethod;
-                          form.setValue('trackingMethod', method);
-                        }}
-                        options={TRACKING_METHOD_OPTIONS}
-                        searchable={false}
-                      />
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <Label>Server S2S Postback Endpoint Reference</Label>
-                      <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-[11px] text-slate-600 dark:border-slate-800 dark:bg-[#090D16] dark:text-slate-300 truncate">
-                        <span className="truncate">{exampleMethodUrl}</span>
-                      </div>
-                    </div>
-                  </div>
 
                   {/* Advertiser Destination URL */}
                   <div className="space-y-2">
@@ -1856,23 +1891,6 @@ export function CampaignCreateView() {
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2 md:col-span-4 md:justify-end">
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          onClick={() => {
-                            if (!selectedTemplate) return;
-                            setTemplatePreviewValues(
-                              buildDefaultTemplatePreviewValues(selectedTemplate.fields, true)
-                            );
-                            setTemplateValidationResult(null);
-                            toast.success('Populated sample lead values in Live Preview');
-                          }}
-                          className="h-9 text-xs flex-1 md:flex-initial"
-                        >
-                          <Sparkles className="h-3.5 w-3.5 text-[#D92D10] dark:text-[#FB7A24]" />
-                          <span>Sample Fill</span>
-                        </Button>
                         <Button
                           type="button"
                           variant="ghost"

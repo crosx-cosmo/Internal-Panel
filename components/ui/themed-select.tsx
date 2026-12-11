@@ -133,9 +133,9 @@ export function ThemedSelect({
           disabled={disabled}
           onKeyDown={handleKeyDown}
           className={cn(
-            'group inline-flex w-full items-center justify-between gap-2.5 rounded-full border border-black/[0.055] bg-[#FAF8F5] text-left font-medium text-[#111111] shadow-2xs transition-all duration-200 hover:border-[#D92D10]/30 hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E03609]/30 focus-visible:border-[#E03609] disabled:cursor-not-allowed disabled:opacity-50 dark:border-white/[0.07] dark:bg-[#171210] dark:text-neutral-100 dark:hover:border-[#E03609]/45 dark:hover:bg-neutral-900/90 cursor-pointer whitespace-nowrap',
+            'group inline-flex w-full items-center justify-between gap-2.5 rounded-full border border-black/[0.08] bg-[#FAF8F5] text-left font-medium text-[#111111] shadow-2xs transition-colors duration-150 hover:border-[#D92D10]/35 hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E03609]/30 focus-visible:border-[#E03609] disabled:cursor-not-allowed disabled:opacity-50 dark:border-white/[0.14] dark:bg-[#1B1512] dark:text-[#F8FAFC] dark:hover:border-[#FB7A24]/50 dark:hover:bg-[#241C18] cursor-pointer whitespace-nowrap',
             open &&
-              'border-[#E03609]/50 bg-white ring-2 ring-[#E03609]/15 dark:border-[#E03609]/60',
+              'border-[#E03609]/60 bg-white ring-2 ring-[#E03609]/15 dark:border-[#FB7A24]/70 dark:bg-[#241C18] dark:ring-[#FB7A24]/25',
             size === 'sm' ? 'h-10 px-4 text-[13px]' : 'h-11 px-4.5 text-sm',
             triggerClassName,
             className

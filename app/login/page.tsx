@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useRef } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
   motion,
@@ -19,7 +20,6 @@ import {
   ArrowRight,
   RefreshCw,
   CheckCircle2,
-  Database,
   Globe,
 } from 'lucide-react';
 import { CrosXLogo } from '@/components/shared/crosx-logo';
@@ -27,6 +27,7 @@ import {
   appendStoredAuthLoginAttempt,
   deriveDeviceIdentifier,
   getClientSessionHeaders,
+  parsePasswordRecoveryUrlParams,
   saveClientSessionToken,
 } from '@/lib/auth-rbac';
 import {
@@ -39,7 +40,7 @@ declare global {
   interface Window {
     turnstile?: {
       render: (
-        container: HTMLElement,
+        container: HTMLElement | string,
         options: {
           sitekey: string;
           theme?: 'light' | 'dark' | 'auto';
@@ -107,7 +108,9 @@ export default function CrosXLoginPage() {
     resolveTurnstileSiteKey()
   );
   const [turnstileToken, setTurnstileToken] = useState<string>('');
-  const [turnstileReady, setTurnstileReady] = useState<boolean>(false);
+  const [turnstileStatus, setTurnstileStatus] = useState<
+    'idle' | 'loading' | 'ready' | 'verified' | 'error'
+  >('idle');
   const turnstileContainerRef = useRef<HTMLDivElement>(null);
   const turnstileWidgetIdRef = useRef<string | null>(null);
 
@@ -148,7 +151,19 @@ export default function CrosXLoginPage() {
     return () => ctx.revert();
   }, []);
 
-  // Check if already authenticated & sync Turnstile site key from runtime config
+  // Forward Supabase recovery callbacks sent to /login directly to /reset-password
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const search = window.location.search || '';
+    const hash = window.location.hash || '';
+    const parsed = parsePasswordRecoveryUrlParams(search, hash);
+    if (parsed.hasRecoveryCredentials || parsed.mode === 'error') {
+      window.location.replace(`/reset-password${search}${hash}`);
+      return;
+    }
+  }, []);
+
+  // Check if already authenticated & hydrate runtime Turnstile Site Key
   useEffect(() => {
     let active = true;
     fetch('/api/auth', {
@@ -158,7 +173,10 @@ export default function CrosXLoginPage() {
       .then((res) => res.json())
       .then((data) => {
         if (!active) return;
-        if (typeof data?.turnstileSiteKey === 'string' && data.turnstileSiteKey.trim()) {
+        if (
+          typeof data?.turnstileSiteKey === 'string' &&
+          data.turnstileSiteKey.trim().length >= 10
+        ) {
           setTurnstileSiteKey(data.turnstileSiteKey.trim());
         }
         if (data?.authenticated) {
@@ -173,22 +191,25 @@ export default function CrosXLoginPage() {
     };
   }, [router]);
 
-  // Dynamically load & render Cloudflare Turnstile when site key is configured
+  // Mount Cloudflare Turnstile widget when site key is configured
   useEffect(() => {
     if (!turnstileSiteKey || typeof window === 'undefined') return;
 
     let cancelled = false;
+    setTurnstileStatus('loading');
+
     const renderWidget = () => {
-      if (cancelled || !turnstileContainerRef.current || !window.turnstile) return;
+      if (cancelled || !turnstileContainerRef.current || !window.turnstile) {
+        return;
+      }
       if (turnstileWidgetIdRef.current) {
         try {
           window.turnstile.remove(turnstileWidgetIdRef.current);
         } catch {
-          // ignore cleanup errors
+          // ignore cleanup error
         }
         turnstileWidgetIdRef.current = null;
       }
-      turnstileContainerRef.current.innerHTML = '';
       try {
         const widgetId = window.turnstile.render(turnstileContainerRef.current, {
           sitekey: turnstileSiteKey,
@@ -197,24 +218,26 @@ export default function CrosXLoginPage() {
           callback: (token: string) => {
             if (!cancelled) {
               setTurnstileToken(token);
-              setErrorMessage(null);
+              setTurnstileStatus('verified');
             }
           },
           'expired-callback': () => {
             if (!cancelled) {
               setTurnstileToken('');
+              setTurnstileStatus('ready');
             }
           },
           'error-callback': () => {
             if (!cancelled) {
               setTurnstileToken('');
+              setTurnstileStatus('error');
             }
           },
         });
         turnstileWidgetIdRef.current = widgetId;
-        setTurnstileReady(true);
+        setTurnstileStatus('ready');
       } catch {
-        setTurnstileReady(false);
+        setTurnstileStatus('error');
       }
     };
 
@@ -222,18 +245,21 @@ export default function CrosXLoginPage() {
       renderWidget();
     } else {
       const existingScript = document.querySelector<HTMLScriptElement>(
-        'script[data-crosx-turnstile="true"]'
+        'script[data-crosx-turnstile="1"]'
       );
       if (existingScript) {
-        existingScript.addEventListener('load', renderWidget);
+        existingScript.addEventListener('load', renderWidget, { once: true });
       } else {
         const script = document.createElement('script');
         script.src =
           'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
         script.async = true;
         script.defer = true;
-        script.dataset.crosxTurnstile = 'true';
-        script.addEventListener('load', renderWidget);
+        script.dataset.crosxTurnstile = '1';
+        script.onload = renderWidget;
+        script.onerror = () => {
+          if (!cancelled) setTurnstileStatus('error');
+        };
         document.head.appendChild(script);
       }
     }
@@ -263,7 +289,7 @@ export default function CrosXLoginPage() {
 
     if (turnstileSiteKey && !turnstileToken) {
       setErrorMessage(
-        'Please complete the Cloudflare Turnstile security verification before signing in.'
+        'Please complete the security verification before signing in.'
       );
       return;
     }
@@ -298,9 +324,18 @@ export default function CrosXLoginPage() {
         if (data.lockedOut) {
           setLockedOut(true);
         }
+        if (turnstileWidgetIdRef.current && window.turnstile) {
+          try {
+            window.turnstile.reset(turnstileWidgetIdRef.current);
+          } catch {
+            // ignore
+          }
+          setTurnstileToken('');
+          setTurnstileStatus('ready');
+        }
         const errReason =
           data.error ||
-          'Supabase authentication failed. Please check your email and password.';
+          'Authentication failed. Please check your email and password.';
 
         appendStoredAuthLoginAttempt({
           email: cleanEmail,
@@ -309,20 +344,12 @@ export default function CrosXLoginPage() {
           authMethod: 'password_vault',
           deviceIdentifier,
           deviceType,
-          ipAddress: 'Cloudflare Edge',
+          ipAddress: 'CrosX Edge',
           location: 'admin.as.crosx.in',
           failureReason: errReason,
         });
 
         setErrorMessage(errReason);
-        if (turnstileWidgetIdRef.current && window.turnstile) {
-          try {
-            window.turnstile.reset(turnstileWidgetIdRef.current);
-          } catch {
-            // ignore
-          }
-          setTurnstileToken('');
-        }
         setSubmitting(false);
         return;
       }
@@ -349,7 +376,7 @@ export default function CrosXLoginPage() {
         authMethod: 'password_vault',
         deviceIdentifier,
         deviceType,
-        ipAddress: 'Cloudflare Edge',
+        ipAddress: 'CrosX Edge',
         location: 'admin.as.crosx.in',
         failureReason: null,
       });
@@ -358,7 +385,7 @@ export default function CrosXLoginPage() {
         saveClientSessionToken(data.sessionToken);
       }
 
-      toast.success('Authenticated via Supabase Auth');
+      toast.success('Authenticated successfully');
       router.replace('/');
     } catch {
       setErrorMessage(
@@ -373,7 +400,7 @@ export default function CrosXLoginPage() {
     const cleanEmail = email.trim().toLowerCase();
     if (!cleanEmail || !cleanEmail.includes('@')) {
       setErrorMessage(
-        'Enter your administrator email address above to dispatch a Supabase Auth password recovery link.'
+        'Enter your administrator email address above to dispatch a password recovery link.'
       );
       return;
     }
@@ -423,22 +450,10 @@ export default function CrosXLoginPage() {
           <CrosXLogo onDarkHero />
 
           <div className="flex items-center gap-2">
-            <span className="hidden md:inline-flex items-center gap-1.5 rounded-full bg-black/20 backdrop-blur-md px-3.5 py-1.5 font-mono text-[11px] font-medium text-white/90">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-black/20 backdrop-blur-md px-3.5 py-1.5 font-mono text-[11px] font-medium text-white/90">
               <Globe className="h-3 w-3 text-[#FDBA74]" />
               admin.as.crosx.in
             </span>
-            <a
-              href="/track/campaign"
-              className="rounded-full bg-white/14 hover:bg-white/22 backdrop-blur-md px-4 py-2 text-xs font-medium text-white transition-all"
-            >
-              Campaign Tracker
-            </a>
-            <a
-              href="/track/referral"
-              className="hidden sm:inline-flex rounded-full bg-white/14 hover:bg-white/22 backdrop-blur-md px-4 py-2 text-xs font-medium text-white transition-all"
-            >
-              Referral Tracker
-            </a>
           </div>
         </header>
 
@@ -473,13 +488,13 @@ export default function CrosXLoginPage() {
             <div>
               <div className="inline-flex items-center gap-1.5 text-xs font-medium text-[#D92D10] mb-1.5">
                 <ShieldCheck className="h-4 w-4" />
-                <span>Supabase Auth · Cloudflare Turnstile Protected</span>
+                <span>CrosX Security · Enterprise Session Protected</span>
               </div>
               <h2 className="text-2xl font-semibold tracking-tight text-[#111111]">
                 Sign in to CrosX Panel
               </h2>
               <p className="mt-1 text-xs leading-relaxed text-neutral-500">
-                Authenticate with your Supabase administrator email &amp; password on{' '}
+                Authenticate with your administrator email &amp; password on{' '}
                 <span className="font-mono font-medium text-[#111111]">
                   admin.as.crosx.in
                 </span>
@@ -526,7 +541,7 @@ export default function CrosXLoginPage() {
                       : 'text-[#27272A]'
                   }`}
                 >
-                  Supabase Admin Email
+                  Administrator Email
                 </label>
                 {focusedField === 'email' && (
                   <motion.span
@@ -598,7 +613,7 @@ export default function CrosXLoginPage() {
                       : 'text-[#27272A]'
                   }`}
                 >
-                  Supabase Admin Password
+                  Administrator Password
                 </label>
                 {focusedField === 'password' && (
                   <motion.span
@@ -634,7 +649,7 @@ export default function CrosXLoginPage() {
                   type={showPassword ? 'text' : 'password'}
                   autoComplete="current-password"
                   required
-                  placeholder="Enter your Supabase password"
+                  placeholder="Enter your administrator password"
                   value={password}
                   onFocus={() => setFocusedField('password')}
                   onBlur={() =>
@@ -674,7 +689,7 @@ export default function CrosXLoginPage() {
 
               <div className="flex items-center justify-between pt-0.5">
                 <span className="text-[11px] text-[#9CA3AF]">
-                  Supabase Auth · TLS 1.3
+                  CrosX Auth · TLS 1.3
                 </span>
                 <button
                   type="button"
@@ -689,7 +704,7 @@ export default function CrosXLoginPage() {
                 </button>
               </div>
 
-              {/* Expandable Supabase Auth Password Recovery Workflow Drawer */}
+              {/* Expandable Password Recovery Workflow Drawer */}
               <AnimatePresence>
                 {recoveryOpen && (
                   <motion.div
@@ -703,10 +718,10 @@ export default function CrosXLoginPage() {
                     <div className="mt-2 rounded-[20px] border border-[#E6E0D6] bg-[#FAF8F5] p-3.5 space-y-2.5">
                       <div>
                         <div className="text-xs font-semibold text-[#111111]">
-                          Supabase Auth Credential Recovery
+                          CrosX Credential Recovery
                         </div>
                         <p className="mt-0.5 text-[11px] leading-relaxed text-[#71717A]">
-                          Dispatch a password reset link via Supabase Auth to{' '}
+                          Dispatch a password reset link to{' '}
                           <span className="font-mono font-medium text-[#111111]">
                             {email.trim() || 'your administrator email'}
                           </span>
@@ -730,7 +745,7 @@ export default function CrosXLoginPage() {
                           </p>
                         </div>
                       ) : (
-                        <div className="flex items-center justify-between gap-2 pt-0.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
                           <button
                             type="button"
                             disabled={recoverySending}
@@ -749,6 +764,18 @@ export default function CrosXLoginPage() {
                               </>
                             )}
                           </button>
+                          <Link
+                            href={
+                              email.trim()
+                                ? `/reset-password?email=${encodeURIComponent(email.trim())}`
+                                : '/reset-password'
+                            }
+                            data-testid="open-reset-password-page-link"
+                            className="inline-flex h-8 items-center gap-1 rounded-full border border-[#E6E0D6] bg-white px-3 text-[11px] font-medium text-[#27272A] hover:border-[#D92D10] hover:text-[#D92D10] transition-colors"
+                          >
+                            <span>Reset Page</span>
+                            <ArrowRight className="h-3 w-3" />
+                          </Link>
                         </div>
                       )}
                     </div>
@@ -776,41 +803,42 @@ export default function CrosXLoginPage() {
                 <span>Remember session (7 days)</span>
               </label>
               <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#10B981]">
-                <Database className="h-3 w-3" />
-                Supabase Auth Ready
+                <ShieldCheck className="h-3 w-3" />
+                CrosX Auth Ready
               </span>
             </motion.div>
 
-            {/* Cloudflare Turnstile Bot-Protection Challenge */}
+            {/* Security Anti-Bot Verification */}
             {turnstileSiteKey && (
               <motion.div
                 variants={loginFieldItemVariants}
-                className="space-y-1.5 pt-1"
+                className="rounded-2xl border border-[#E6E0D6] bg-[#FAF8F5] p-3 space-y-2"
               >
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-medium text-[#27272A]">
-                    Cloudflare Turnstile Security Check
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="inline-flex items-center gap-1.5 font-medium text-[#27272A]">
+                    <ShieldCheck className="h-3.5 w-3.5 text-[#D92D10]" />
+                    <span>Security Verification</span>
                   </span>
                   <span
                     className={`font-mono text-[10px] font-medium ${
-                      turnstileToken
-                        ? 'text-[#059669]'
-                        : turnstileReady
-                          ? 'text-neutral-400'
-                          : 'text-amber-600'
+                      turnstileStatus === 'verified'
+                        ? 'text-emerald-600'
+                        : turnstileStatus === 'error'
+                          ? 'text-rose-600'
+                          : 'text-neutral-500'
                     }`}
                   >
-                    {turnstileToken
+                    {turnstileStatus === 'verified'
                       ? 'Verified'
-                      : turnstileReady
-                        ? 'Verification required'
-                        : 'Loading challenge...'}
+                      : turnstileStatus === 'error'
+                        ? 'Retry Required'
+                        : 'Verifying...'}
                   </span>
                 </div>
                 <div
                   ref={turnstileContainerRef}
                   data-testid="turnstile-widget-container"
-                  className="min-h-[65px] w-full flex items-center justify-center rounded-2xl border border-[#E6E0D6] bg-[#FAF8F5] px-2 py-1.5"
+                  className="min-h-[65px] flex items-center justify-center"
                 />
               </motion.div>
             )}
@@ -827,7 +855,7 @@ export default function CrosXLoginPage() {
                 {submitting ? (
                   <>
                     <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-                    <span>Authenticating with Supabase...</span>
+                    <span>Signing in...</span>
                   </>
                 ) : (
                   <>
@@ -847,20 +875,8 @@ export default function CrosXLoginPage() {
         className="w-full border-t border-black/[0.05] bg-white/80 backdrop-blur-xs px-4 sm:px-8 py-3.5 flex flex-col sm:flex-row items-center justify-between gap-2 text-[11px] text-neutral-500 will-change-transform"
       >
         <div>CrosX Internal Panel · admin.as.crosx.in</div>
-        <div className="flex items-center gap-4">
-          <a
-            href="/track/campaign"
-            className="text-neutral-600 hover:text-[#D92D10] transition-colors"
-          >
-            Public Campaign Tracker
-          </a>
-          <span>·</span>
-          <a
-            href="/track/referral"
-            className="text-neutral-600 hover:text-[#D92D10] transition-colors"
-          >
-            Public Referral Tracker
-          </a>
+        <div className="text-neutral-500">
+          Authorized Personnel Only
         </div>
       </footer>
     </div>

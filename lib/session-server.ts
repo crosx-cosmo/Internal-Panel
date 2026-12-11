@@ -407,6 +407,45 @@ export async function buildVerifiedSession(
 }
 
 /**
+ * Updates an active administrator session in Redis while preserving its remaining TTL.
+ */
+export async function updateActiveSessionInRedis(
+  sessionId: string,
+  updatedSession: VerifiedAdminSession
+): Promise<void> {
+  const cleanId = (sessionId || '').trim();
+  if (!cleanId) return;
+
+  const remainingMs = Math.max(
+    60_000,
+    new Date(updatedSession.expiresAt).getTime() - Date.now()
+  );
+  const ttlSeconds = Math.ceil(remainingMs / 1000);
+
+  try {
+    const redis = getUpstashRedis();
+    await redis.set(`${REDIS_SESSION_PREFIX}${cleanId}`, updatedSession, {
+      ex: ttlSeconds,
+    });
+    const existingMeta = await redis.get<ActiveSessionRecord>(
+      `${REDIS_SESSION_META_PREFIX}${cleanId}`
+    );
+    if (existingMeta && !existingMeta.revokedAt) {
+      const nextMeta: ActiveSessionRecord = {
+        ...existingMeta,
+        fullName: updatedSession.fullName,
+        roleCode: updatedSession.roleCode,
+      };
+      await redis.set(`${REDIS_SESSION_META_PREFIX}${cleanId}`, nextMeta, {
+        ex: ttlSeconds,
+      });
+    }
+  } catch {
+    // Non-fatal if cache update fails; signed cookie still carries updated session
+  }
+}
+
+/**
  * Revokes a single session in Upstash Redis by sessionId.
  */
 export async function revokeSessionInRedis(

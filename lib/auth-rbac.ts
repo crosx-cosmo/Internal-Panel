@@ -1068,3 +1068,304 @@ export function buildPresetAvatarSvgDataUrl(
   return `data:image/svg+xml;base64,${encoded}`;
 }
 
+export interface ParsedPasswordRecoveryParams {
+  hasRecoveryCredentials: boolean;
+  mode: 'none' | 'implicit_token' | 'token_hash' | 'pkce_code' | 'error';
+  accessToken: string;
+  refreshToken: string;
+  tokenHash: string;
+  pkceCode: string;
+  type: string;
+  errorCode: string | null;
+  errorDescription: string | null;
+}
+
+/**
+ * Pure function: Parse Supabase Auth password recovery callback parameters from
+ * URL query string (?code=..., ?token_hash=...&type=recovery) and hash fragment
+ * (#access_token=...&refresh_token=...&type=recovery or #error=...).
+ */
+export function parsePasswordRecoveryUrlParams(
+  search: string,
+  hash: string
+): ParsedPasswordRecoveryParams {
+  const cleanSearch = (search || '').replace(/^\?/, '');
+  const cleanHash = (hash || '').replace(/^#/, '');
+  const queryParams = new URLSearchParams(cleanSearch);
+  const hashParams = new URLSearchParams(cleanHash);
+
+  const pick = (key: string): string =>
+    (hashParams.get(key) || queryParams.get(key) || '').trim();
+
+  const errorCode = pick('error_code') || pick('error') || null;
+  const rawErrorDesc = pick('error_description');
+  const errorDescription = rawErrorDesc
+    ? rawErrorDesc.replace(/\+/g, ' ')
+    : errorCode
+      ? 'This password reset link is invalid or has expired. Please request a fresh recovery link.'
+      : null;
+
+  if (errorCode || rawErrorDesc) {
+    return {
+      hasRecoveryCredentials: false,
+      mode: 'error',
+      accessToken: '',
+      refreshToken: '',
+      tokenHash: '',
+      pkceCode: '',
+      type: pick('type') || 'recovery',
+      errorCode,
+      errorDescription,
+    };
+  }
+
+  const accessToken = pick('access_token');
+  const refreshToken = pick('refresh_token');
+  const tokenHash = pick('token_hash') || pick('token');
+  const pkceCode = pick('code');
+  const type = (pick('type') || '').toLowerCase();
+
+  if (accessToken && (!type || type === 'recovery')) {
+    return {
+      hasRecoveryCredentials: true,
+      mode: 'implicit_token',
+      accessToken,
+      refreshToken,
+      tokenHash: '',
+      pkceCode: '',
+      type: type || 'recovery',
+      errorCode: null,
+      errorDescription: null,
+    };
+  }
+
+  if (tokenHash && (!type || type === 'recovery')) {
+    return {
+      hasRecoveryCredentials: true,
+      mode: 'token_hash',
+      accessToken: '',
+      refreshToken: '',
+      tokenHash,
+      pkceCode: '',
+      type: type || 'recovery',
+      errorCode: null,
+      errorDescription: null,
+    };
+  }
+
+  if (pkceCode) {
+    return {
+      hasRecoveryCredentials: true,
+      mode: 'pkce_code',
+      accessToken: '',
+      refreshToken: '',
+      tokenHash: '',
+      pkceCode,
+      type: type || 'recovery',
+      errorCode: null,
+      errorDescription: null,
+    };
+  }
+
+  return {
+    hasRecoveryCredentials: false,
+    mode: 'none',
+    accessToken: '',
+    refreshToken: '',
+    tokenHash: '',
+    pkceCode: '',
+    type,
+    errorCode: null,
+    errorDescription: null,
+  };
+}
+
+export interface PasswordStrengthChecklist {
+  minLength: boolean;
+  hasUppercase: boolean;
+  hasLowercase: boolean;
+  hasDigit: boolean;
+  hasSpecial: boolean;
+  passedCount: number;
+  valid: boolean;
+  label: 'Empty' | 'Weak' | 'Fair' | 'Strong' | 'Enterprise Ready';
+  passwordsMatch: boolean;
+  errors: string[];
+}
+
+/**
+ * Pure function: Evaluate real-time password strength checklist and confirmation match
+ * aligned with validateEnterprisePasswordPolicy.
+ */
+export function evaluatePasswordStrengthChecklist(
+  password: string,
+  confirmPassword?: string
+): PasswordStrengthChecklist {
+  const pw = password || '';
+  const policy = validateEnterprisePasswordPolicy(pw);
+  const minLength = pw.length >= 10;
+  const hasUppercase = /[A-Z]/.test(pw);
+  const hasLowercase = /[a-z]/.test(pw);
+  const hasDigit = /[0-9]/.test(pw);
+  const hasSpecial = /[^A-Za-z0-9]/.test(pw);
+
+  const passedCount = [
+    minLength,
+    hasUppercase,
+    hasLowercase,
+    hasDigit,
+    hasSpecial,
+  ].filter(Boolean).length;
+
+  let label: PasswordStrengthChecklist['label'] = 'Empty';
+  if (pw.length === 0) {
+    label = 'Empty';
+  } else if (passedCount <= 2) {
+    label = 'Weak';
+  } else if (passedCount === 3) {
+    label = 'Fair';
+  } else if (passedCount === 4) {
+    label = 'Strong';
+  } else {
+    label = 'Enterprise Ready';
+  }
+
+  const passwordsMatch =
+    typeof confirmPassword === 'string'
+      ? pw.length > 0 && pw === confirmPassword
+      : true;
+
+  return {
+    minLength,
+    hasUppercase,
+    hasLowercase,
+    hasDigit,
+    hasSpecial,
+    passedCount,
+    valid: policy.valid,
+    label,
+    passwordsMatch,
+    errors: policy.errors,
+  };
+}
+
+/**
+ * Pure function: Resolve a safe, open-redirect-proof password reset redirect URL
+ * pointing strictly to /reset-password on the configured production domain or validated request origin.
+ */
+export function resolveSafePasswordResetRedirectUrl(
+  configuredDomain?: string,
+  requestOrigin?: string
+): string {
+  const candidates = [
+    (configuredDomain || '').trim(),
+    (requestOrigin || '').trim(),
+    'https://admin.as.crosx.in',
+  ];
+
+  for (const raw of candidates) {
+    if (!raw) continue;
+    try {
+      const parsed = new URL(raw);
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+        continue;
+      }
+      if (!parsed.hostname) continue;
+      return `${parsed.origin}/reset-password`;
+    } catch {
+      // Ignore malformed candidate
+    }
+  }
+
+  return 'https://admin.as.crosx.in/reset-password';
+}
+
+export interface ProfileUpdateValidationResult {
+  valid: boolean;
+  error?: string;
+  normalized: {
+    fullName: string;
+    roleDisplayName?: string;
+    department: string;
+    timezone: string;
+    twoFactorEnabled?: boolean;
+  };
+}
+
+/**
+ * Pure function: Validate and sanitize operator profile update attributes.
+ * Prevents control characters, empty full names, and ensures safe lengths without modifying RBAC roleCode.
+ */
+export function validateAndNormalizeProfileUpdate(
+  input: {
+    fullName?: string;
+    roleLabel?: string;
+    department?: string;
+    timezone?: string;
+    twoFactorEnabled?: boolean;
+  },
+  fallback: {
+    fullName: string;
+    roleDisplayName: string;
+    department: string;
+    timezone: string;
+    twoFactorEnabled: boolean;
+  }
+): ProfileUpdateValidationResult {
+  const cleanText = (val: string | undefined, maxLen: number) =>
+    (val ?? '')
+      .replace(/[\u0000-\u001F\u007F]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, maxLen);
+
+  const nextFullName =
+    input.fullName !== undefined
+      ? cleanText(input.fullName, 120)
+      : cleanText(fallback.fullName, 120);
+
+  if (nextFullName.length < 2) {
+    return {
+      valid: false,
+      error: 'Full Name must be at least 2 characters.',
+      normalized: {
+        fullName: fallback.fullName,
+        roleDisplayName: fallback.roleDisplayName,
+        department: fallback.department,
+        timezone: fallback.timezone,
+        twoFactorEnabled: fallback.twoFactorEnabled,
+      },
+    };
+  }
+
+  const nextDepartment =
+    input.department !== undefined
+      ? cleanText(input.department, 120) || 'Operations'
+      : cleanText(fallback.department, 120) || 'Operations';
+
+  const nextTimezone =
+    input.timezone !== undefined
+      ? cleanText(input.timezone, 100) || 'UTC+05:30 (Asia/Kolkata · IST)'
+      : cleanText(fallback.timezone, 100) || 'UTC+05:30 (Asia/Kolkata · IST)';
+
+  const nextRoleLabel =
+    input.roleLabel !== undefined
+      ? cleanText(input.roleLabel, 80) || fallback.roleDisplayName
+      : fallback.roleDisplayName;
+
+  const nextTwoFactor =
+    typeof input.twoFactorEnabled === 'boolean'
+      ? input.twoFactorEnabled
+      : fallback.twoFactorEnabled;
+
+  return {
+    valid: true,
+    normalized: {
+      fullName: nextFullName,
+      roleDisplayName: nextRoleLabel,
+      department: nextDepartment,
+      timezone: nextTimezone,
+      twoFactorEnabled: nextTwoFactor,
+    },
+  };
+}

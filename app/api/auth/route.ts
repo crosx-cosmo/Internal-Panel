@@ -5,7 +5,9 @@ import {
   ADMIN_ROLE_DEFINITIONS,
   buildWebAuthnCreationChallenge,
   evaluateBruteForceAttempt,
+  resolveSafePasswordResetRedirectUrl,
   roleHasPermission,
+  validateAndNormalizeProfileUpdate,
   validateEnterprisePasswordPolicy,
   validateProfileAvatarUpload,
   type AdminRoleCode,
@@ -28,6 +30,7 @@ import {
   revokeSessionInRedis,
   saveBruteForceStateToRedis,
   signSessionPayload,
+  updateActiveSessionInRedis,
   verifyRequestSession,
 } from '@/lib/session-server';
 import { resolveTurnstileSiteKey } from '@/lib/supabase';
@@ -56,18 +59,31 @@ const AuthPostRequestSchema = z.object({
     'revoke_session',
     'revoke_all_sessions',
     'forgot_password',
+    'reset_password',
+    'change_password',
     'provision_admin',
     'record_biometric_event',
     'register_security_key',
     'update_profile_avatar',
+    'update_profile',
   ]),
   email: z.string().trim().max(254).optional(),
   password: z.string().max(256).optional(),
+  currentPassword: z.string().max(256).optional(),
+  newPassword: z.string().max(256).optional(),
+  confirmPassword: z.string().max(256).optional(),
+  accessToken: z.string().max(8192).optional(),
+  refreshToken: z.string().max(4096).optional(),
+  tokenHash: z.string().max(2048).optional(),
+  pkceCode: z.string().max(2048).optional(),
   rememberMe: z.boolean().optional(),
   turnstileToken: z.string().max(4096).optional(),
   sessionId: z.string().trim().max(128).optional(),
   scopeEmail: z.string().trim().max(254).optional(),
   fullName: z.string().trim().max(160).optional(),
+  roleLabel: z.string().trim().max(120).optional(),
+  timezone: z.string().trim().max(120).optional(),
+  twoFactorEnabled: z.boolean().optional(),
   roleCode: z
     .enum(['super_admin', 'admin', 'operations', 'finance', 'read_only'])
     .optional(),
@@ -121,69 +137,60 @@ async function verifyCloudflareTurnstileToken(
     };
   }
 
-  const cleanToken = (token || '').trim();
-  if (!cleanToken) {
+  if (!token || !token.trim()) {
     return {
       verified: false,
       configured: true,
-      error: 'Please complete the Cloudflare Turnstile security check before signing in.',
+      error: 'Please complete the security verification before signing in.',
     };
   }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 8000);
 
   try {
     const formData = new URLSearchParams();
     formData.set('secret', secretKey);
-    formData.set('response', cleanToken);
-    if (remoteIp && remoteIp !== 'unknown') {
+    formData.set('response', token.trim());
+    if (remoteIp && remoteIp !== '0.0.0.0') {
       formData.set('remoteip', remoteIp);
     }
 
-    const verifyRes = await fetch(
+    const res = await fetch(
       'https://challenges.cloudflare.com/turnstile/v0/siteverify',
       {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/x-www-form-urlencoded',
-        },
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: formData.toString(),
-        cache: 'no-store',
+        signal: controller.signal,
       }
     );
 
-    if (!verifyRes.ok) {
-      return {
-        verified: false,
-        configured: true,
-        error: `Cloudflare Turnstile verification gateway returned HTTP ${verifyRes.status}.`,
-      };
-    }
-
-    const verifyJson = (await verifyRes.json()) as {
+    const data = (await res.json()) as {
       success?: boolean;
       'error-codes'?: string[];
     };
 
-    if (verifyJson.success === true) {
+    if (res.ok && data?.success === true) {
       return {
         verified: true,
         configured: true,
       };
     }
 
-    const codes = Array.isArray(verifyJson['error-codes'])
-      ? verifyJson['error-codes'].join(', ')
-      : 'invalid-input-response';
     return {
       verified: false,
       configured: true,
-      error: `Cloudflare Turnstile verification failed (${codes}). Please retry the challenge.`,
+      error: 'Security verification check failed. Please retry the challenge.',
     };
   } catch {
     return {
       verified: false,
       configured: true,
-      error: 'Unable to reach Cloudflare Turnstile verification service. Please retry.',
+      error: 'Unable to reach security verification service. Please retry.',
     };
+  } finally {
+    clearTimeout(timeout);
   }
 }
 
@@ -260,7 +267,7 @@ async function fetchBiometricAuditLogsFromSupabase(
       signCount: Number(row.sign_count ?? 1),
       deviceIdentifier: String(row.device_identifier || 'Enterprise Browser'),
       ipAddress: String(row.ip_address || '0.0.0.0'),
-      location: String(row.location || 'Cloudflare Edge'),
+      location: String(row.location || 'CrosX Edge'),
       rpId: 'admin.as.crosx.in',
       failureReason:
         typeof row.failure_reason === 'string' ? row.failure_reason : null,
@@ -337,7 +344,7 @@ async function fetchAuthLoginAttemptsFromSupabase(
       deviceType:
         (row.device_type as AuthLoginAttemptRecord['deviceType']) || 'Desktop',
       ipAddress: String(row.ip_address || '0.0.0.0'),
-      location: String(row.location || 'Cloudflare Edge'),
+      location: String(row.location || 'CrosX Edge'),
       failureReason:
         typeof row.failure_reason === 'string' ? row.failure_reason : null,
       timestamp: String(row.attempted_at || new Date().toISOString()),
@@ -389,7 +396,7 @@ export async function GET(req: NextRequest) {
     }
 
     const supabaseTelemetry = getSupabaseRuntimeTelemetry();
-    const turnstileSecretConfigured = resolveTurnstileSecretKey().length >= 10;
+    const turnstileSecretConfigured = Boolean(resolveTurnstileSecretKey());
     const emailQueryParam = req.nextUrl.searchParams.get('email')?.trim();
     const requestedEmail = (
       session.roleCode === 'super_admin' && emailQueryParam
@@ -510,6 +517,48 @@ export async function GET(req: NextRequest) {
       });
     }
 
+    let hydratedSession = { ...session };
+    if (supabaseServer) {
+      try {
+        const [{ data: latestProf }, { data: latestAdm }] = await Promise.all([
+          supabaseServer
+            .from('admin_profiles')
+            .select('full_name, department, timezone, two_factor_enabled')
+            .eq('email', session.email.toLowerCase())
+            .maybeSingle(),
+          supabaseServer
+            .from('admins')
+            .select('full_name, department, timezone, two_factor_enabled')
+            .eq('email', session.email.toLowerCase())
+            .maybeSingle(),
+        ]);
+        const freshRow = (latestProf || latestAdm) as Record<string, unknown> | null;
+        if (freshRow) {
+          hydratedSession = {
+            ...hydratedSession,
+            fullName:
+              typeof freshRow.full_name === 'string' && freshRow.full_name.trim()
+                ? freshRow.full_name.trim()
+                : hydratedSession.fullName,
+            department:
+              typeof freshRow.department === 'string' && freshRow.department.trim()
+                ? freshRow.department.trim()
+                : hydratedSession.department,
+            timezone:
+              typeof freshRow.timezone === 'string' && freshRow.timezone.trim()
+                ? freshRow.timezone.trim()
+                : hydratedSession.timezone,
+            twoFactorEnabled:
+              typeof freshRow.two_factor_enabled === 'boolean'
+                ? freshRow.two_factor_enabled
+                : hydratedSession.twoFactorEnabled,
+          };
+        }
+      } catch {
+        // Keep session values if profile lookup fails
+      }
+    }
+
     const [activeSessions, auditLogs] = await Promise.all([
       listActiveSessionsFromRedis(25),
       listRecentServerAuditLogs(40),
@@ -517,7 +566,7 @@ export async function GET(req: NextRequest) {
 
     return NextResponse.json({
       authenticated: true,
-      session,
+      session: hydratedSession,
       avatarUrl,
       supabaseTelemetry,
       turnstileSiteKey,
@@ -655,8 +704,8 @@ export async function POST(req: NextRequest) {
           email,
           'unauthenticated',
           'security',
-          `Cloudflare Turnstile verification rejected: ${turnstileCheck.error}`,
-          'cloudflare_turnstile',
+          `Security verification rejected: ${turnstileCheck.error}`,
+          'security_verification',
           ipAddress
         );
         return NextResponse.json(
@@ -665,7 +714,7 @@ export async function POST(req: NextRequest) {
             turnstileFailed: true,
             error:
               turnstileCheck.error ||
-              'Cloudflare Turnstile challenge verification failed.',
+              'Security verification challenge failed. Please retry.',
           },
           { status: 403, headers: rlCheck.headers }
         );
@@ -737,7 +786,7 @@ export async function POST(req: NextRequest) {
           deviceIdentifier: userAgent.slice(0, 72),
           deviceType: 'Desktop',
           ipAddress,
-          location: 'Cloudflare Edge',
+          location: 'CrosX Edge',
           failureReason: authFailureDetail,
           timestamp: new Date().toISOString(),
         };
@@ -745,14 +794,14 @@ export async function POST(req: NextRequest) {
         await persistAuthAttemptAndAuditToSupabase(
           failedAttempt,
           'unauthenticated',
-          `Failed Supabase Auth sign-in (${bfEval.remainingAttempts} attempts remaining): ${authFailureDetail}`
+          `Failed CrosX sign-in (${bfEval.remainingAttempts} attempts remaining): ${authFailureDetail}`
         );
 
         await recordAudit(
           email,
           'unauthenticated',
           'auth',
-          `Failed Supabase Auth sign-in (${bfEval.remainingAttempts} attempts remaining): ${authFailureDetail}`,
+          `Failed CrosX sign-in (${bfEval.remainingAttempts} attempts remaining): ${authFailureDetail}`,
           'admins',
           ipAddress
         );
@@ -847,12 +896,19 @@ export async function POST(req: NextRequest) {
         department:
           (typeof profileRow?.department === 'string' &&
             profileRow.department) ||
+          (typeof supabaseUserMetadata?.department === 'string' &&
+            supabaseUserMetadata.department) ||
           'Global Attribution & Network Ops',
         timezone:
           (typeof profileRow?.timezone === 'string' && profileRow.timezone) ||
+          (typeof supabaseUserMetadata?.timezone === 'string' &&
+            supabaseUserMetadata.timezone) ||
           'UTC+05:30 (Asia/Kolkata · IST)',
         accountStatus: 'active',
-        twoFactorEnabled: Boolean(profileRow?.two_factor_enabled),
+        twoFactorEnabled:
+          typeof profileRow?.two_factor_enabled === 'boolean'
+            ? profileRow.two_factor_enabled
+            : Boolean(supabaseUserMetadata?.two_factor_enabled),
         totpDemoCode: '',
         sessionTimeoutMinutes:
           typeof profileRow?.session_timeout_minutes === 'number'
@@ -901,7 +957,7 @@ export async function POST(req: NextRequest) {
         deviceIdentifier: userAgent.slice(0, 72),
         deviceType: 'Desktop',
         ipAddress,
-        location: 'Cloudflare Turnstile Verified',
+        location: 'CrosX Verified',
         failureReason: null,
         timestamp: nowIso,
       };
@@ -909,14 +965,14 @@ export async function POST(req: NextRequest) {
       await persistAuthAttemptAndAuditToSupabase(
         successAttempt,
         session.roleCode,
-        `Administrator authenticated via Supabase Auth + Cloudflare Turnstile (${session.email})`
+        `Administrator authenticated cleanly (${session.email})`
       );
 
       await recordAudit(
         session.email,
         session.roleCode,
         'auth',
-        `Administrator signed in via Supabase Auth + Cloudflare Turnstile (${turnstileCheck.configured ? 'Turnstile Verified' : 'Direct Auth'})`,
+        `Administrator signed in cleanly (${turnstileCheck.configured ? 'Verified' : 'Direct Auth'})`,
         'admin_sessions',
         ipAddress
       );
@@ -984,8 +1040,9 @@ export async function POST(req: NextRequest) {
     // 3. FORGOT PASSWORD / SUPABASE AUTH RECOVERY WORKFLOW
     if (action === 'forgot_password') {
       const email = (body.email || '').trim().toLowerCase();
+      const turnstileToken = (body.turnstileToken || '').trim();
 
-      if (!email || !email.includes('@')) {
+      if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
         return NextResponse.json(
           {
             ok: false,
@@ -996,42 +1053,678 @@ export async function POST(req: NextRequest) {
         );
       }
 
+      // Rate-limit password reset dispatches to prevent email abuse
+      const rlCheck = await checkLoginBruteForceLimit(
+        ipAddress,
+        `pwd_reset:${email}`
+      );
+      if (!rlCheck.allowed) {
+        await recordAudit(
+          email,
+          'unauthenticated',
+          'security',
+          `Rate-limited password recovery dispatch (${rlCheck.retryAfterSeconds}s remaining)`,
+          'admin_audit_logs',
+          ipAddress
+        );
+        return NextResponse.json(
+          {
+            ok: false,
+            error: `Too many password reset requests. Please try again in ${Math.ceil(rlCheck.retryAfterSeconds / 60)} minute(s).`,
+          },
+          { status: 429, headers: rlCheck.headers }
+        );
+      }
+
+      // Verify Turnstile token if supplied by the client
+      if (turnstileToken) {
+        const turnstileCheck = await verifyCloudflareTurnstileToken(
+          turnstileToken,
+          ipAddress
+        );
+        if (!turnstileCheck.verified) {
+          return NextResponse.json(
+            {
+              ok: false,
+              turnstileFailed: true,
+              error:
+                turnstileCheck.error ||
+                'Security verification failed. Please retry.',
+            },
+            { status: 403, headers: rlCheck.headers }
+          );
+        }
+      }
+
       const recoveryReference = `CX-REC-${crypto
         .randomBytes(3)
         .toString('hex')
         .toUpperCase()}`;
 
       const supabaseAuth = getSupabaseAuthClient();
-      const defaultDomain = (
-        process.env.NEXT_PUBLIC_CROSX_DOMAIN || 'https://admin.as.crosx.in'
-      ).replace(/\/+$/, '');
+      const redirectTo = resolveSafePasswordResetRedirectUrl(
+        process.env.NEXT_PUBLIC_CROSX_DOMAIN,
+        req.nextUrl.origin
+      );
 
+      let dispatchedViaSupabase = false;
       if (supabaseAuth) {
         try {
-          await supabaseAuth.auth.resetPasswordForEmail(email, {
-            redirectTo: `${defaultDomain}/login`,
-          });
+          const { error: resetErr } =
+            await supabaseAuth.auth.resetPasswordForEmail(email, {
+              redirectTo,
+            });
+          if (!resetErr) {
+            dispatchedViaSupabase = true;
+          } else if (
+            resetErr.status === 429 ||
+            /rate limit/i.test(resetErr.message || '')
+          ) {
+            return NextResponse.json(
+              {
+                ok: false,
+                error:
+                  'Email dispatch rate limit reached. Please wait a minute before requesting another recovery link.',
+              },
+              { status: 429, headers: rlCheck.headers }
+            );
+          }
         } catch {
-          // Non-fatal if SMTP is not yet configured in Supabase
+          // Non-fatal if SMTP is not yet configured
         }
       }
 
       await recordAudit(
         email,
+        'unauthenticated',
+        'security',
+        `Initiated password recovery workflow (${recoveryReference}) -> ${redirectTo}`,
+        'admin_audit_logs',
+        ipAddress
+      );
+
+      return NextResponse.json(
+        {
+          ok: true,
+          recoveryReference,
+          dispatchedTo: email,
+          redirectTo,
+          dispatchedViaSupabase,
+          expiresInMinutes: 60,
+          message: `If an administrator account exists for ${email}, a password reset link (${recoveryReference}) has been dispatched. Open the email link to set a new password.`,
+        },
+        { headers: rlCheck.headers }
+      );
+    }
+
+    // 3B. COMPLETE PASSWORD RESET FROM SUPABASE RECOVERY CALLBACK (/reset-password)
+    if (action === 'reset_password') {
+      const accessToken = (body.accessToken || '').trim();
+      const refreshToken = (body.refreshToken || '').trim();
+      const tokenHash = (body.tokenHash || '').trim();
+      const pkceCode = (body.pkceCode || '').trim();
+      const newPassword = body.newPassword || '';
+      const confirmPassword = body.confirmPassword || '';
+
+      const rlCheck = await checkLoginBruteForceLimit(
+        ipAddress,
+        'pwd_reset_complete'
+      );
+      if (!rlCheck.allowed) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: `Too many password reset attempts. Please try again in ${Math.ceil(rlCheck.retryAfterSeconds / 60)} minute(s).`,
+          },
+          { status: 429, headers: rlCheck.headers }
+        );
+      }
+
+      if (!accessToken && !tokenHash && !pkceCode) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error:
+              'Missing password recovery verification token. Please open the reset link sent to your email.',
+          },
+          { status: 400, headers: rlCheck.headers }
+        );
+      }
+
+      if (newPassword !== confirmPassword) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: 'New password and confirmation password do not match.',
+          },
+          { status: 400, headers: rlCheck.headers }
+        );
+      }
+
+      const policy = validateEnterprisePasswordPolicy(newPassword);
+      if (!policy.valid) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: policy.errors.join(' '),
+          },
+          { status: 400, headers: rlCheck.headers }
+        );
+      }
+
+      const supabaseAuth = getSupabaseAuthClient();
+      const supabaseServer = getSupabaseServerClient();
+      if (!supabaseAuth && !supabaseServer) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error:
+              'Authentication service is temporarily unavailable. Please try again shortly.',
+          },
+          { status: 503, headers: rlCheck.headers }
+        );
+      }
+
+      let verifiedUserId = '';
+      let verifiedEmail = '';
+      let activeAccessToken = accessToken;
+      let activeRefreshToken = refreshToken;
+
+      const verificationClient = supabaseAuth || supabaseServer;
+
+      if (verificationClient) {
+        try {
+          if (activeAccessToken) {
+            const { data, error } =
+              await verificationClient.auth.getUser(activeAccessToken);
+            if (!error && data?.user?.id && data.user.email) {
+              verifiedUserId = data.user.id;
+              verifiedEmail = data.user.email.toLowerCase();
+            }
+          } else if (tokenHash) {
+            const { data, error } = await verificationClient.auth.verifyOtp({
+              token_hash: tokenHash,
+              type: 'recovery',
+            });
+            if (!error && data?.user?.id && data.user.email) {
+              verifiedUserId = data.user.id;
+              verifiedEmail = data.user.email.toLowerCase();
+              activeAccessToken = data.session?.access_token || '';
+              activeRefreshToken = data.session?.refresh_token || '';
+            }
+          } else if (pkceCode) {
+            const { data, error } =
+              await verificationClient.auth.exchangeCodeForSession(pkceCode);
+            if (!error && data?.user?.id && data.user.email) {
+              verifiedUserId = data.user.id;
+              verifiedEmail = data.user.email.toLowerCase();
+              activeAccessToken = data.session?.access_token || '';
+              activeRefreshToken = data.session?.refresh_token || '';
+            }
+          }
+        } catch {
+          // Handled below as expired/invalid recovery link
+        }
+      }
+
+      if (!verifiedUserId || !verifiedEmail) {
+        await recordAudit(
+          'unknown',
+          'unauthenticated',
+          'security',
+          'Rejected password reset completion: invalid or expired Supabase recovery token',
+          'admin_audit_logs',
+          ipAddress
+        );
+        return NextResponse.json(
+          {
+            ok: false,
+            expiredLink: true,
+            error:
+              'This password reset link is invalid or has expired. Please request a fresh recovery email.',
+          },
+          { status: 401, headers: rlCheck.headers }
+        );
+      }
+
+      let supabasePasswordUpdated = false;
+      let updateErrorDetail = '';
+
+      if (supabaseServer) {
+        try {
+          const { error: adminUpdateErr } =
+            await supabaseServer.auth.admin.updateUserById(verifiedUserId, {
+              password: newPassword,
+            });
+          if (!adminUpdateErr) {
+            supabasePasswordUpdated = true;
+          } else {
+            updateErrorDetail = adminUpdateErr.message;
+          }
+        } catch (err) {
+          updateErrorDetail =
+            err instanceof Error ? err.message : 'Admin password update failed';
+        }
+      }
+
+      if (
+        !supabasePasswordUpdated &&
+        supabaseAuth &&
+        activeAccessToken &&
+        activeRefreshToken
+      ) {
+        try {
+          const { error: setSessionErr } = await supabaseAuth.auth.setSession({
+            access_token: activeAccessToken,
+            refresh_token: activeRefreshToken,
+          });
+          if (!setSessionErr) {
+            const { error: userUpdateErr } =
+              await supabaseAuth.auth.updateUser({
+                password: newPassword,
+              });
+            if (!userUpdateErr) {
+              supabasePasswordUpdated = true;
+            } else {
+              updateErrorDetail = userUpdateErr.message;
+            }
+          }
+        } catch (err) {
+          updateErrorDetail =
+            err instanceof Error ? err.message : updateErrorDetail;
+        }
+      }
+
+      if (!supabasePasswordUpdated) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error:
+              updateErrorDetail ||
+              'Unable to update password right now. Please request a fresh recovery link.',
+          },
+          { status: 500, headers: rlCheck.headers }
+        );
+      }
+
+      // Synchronize scrypt password hash in public.admins so secondary auth remains aligned
+      const nowIso = new Date().toISOString();
+      if (supabaseServer) {
+        try {
+          const passwordHash = hashAdminPasswordScrypt(newPassword);
+          await supabaseServer
+            .from('admins')
+            .update({
+              password_hash: passwordHash,
+              updated_at: nowIso,
+            })
+            .eq('email', verifiedEmail);
+        } catch {
+          // Non-fatal if admins table does not contain a mirror row
+        }
+      }
+
+      // Revoke all previous active Redis sessions and clear brute-force lockouts
+      const revokedSessions = await revokeAllSessionsInRedis(verifiedEmail);
+      await clearBruteForceStateInRedis(ipAddress, verifiedEmail);
+
+      await recordAudit(
+        verifiedEmail,
         'admin',
         'security',
-        `Initiated Supabase Auth password recovery workflow (${recoveryReference})`,
-        'admin_audit_logs',
+        `Completed verified password reset via Supabase Auth recovery link (${revokedSessions} prior session(s) revoked)`,
+        'admins',
+        ipAddress
+      );
+
+      const isSecure = isHttpsRequest(req);
+      const res = NextResponse.json(
+        {
+          ok: true,
+          email: verifiedEmail,
+          revokedSessions,
+          message:
+            'Your password has been reset securely. All previous sessions were revoked — please sign in with your new password.',
+        },
+        { headers: rlCheck.headers }
+      );
+      res.cookies.set(CROSX_SESSION_COOKIE, '', {
+        httpOnly: true,
+        sameSite: isSecure ? 'none' : 'lax',
+        secure: isSecure,
+        path: '/',
+        maxAge: 0,
+        partitioned: isSecure,
+      });
+      return res;
+    }
+
+    // 3C. CHANGE PASSWORD FOR AUTHENTICATED ADMINISTRATOR (PROFILE -> PASSWORD & SECURITY)
+    if (action === 'change_password') {
+      const currentSession = await verifyRequestSession(req);
+      if (!currentSession) {
+        return NextResponse.json(
+          { ok: false, error: 'Unauthorized session. Please sign in again.' },
+          { status: 401 }
+        );
+      }
+
+      const currentPassword = body.currentPassword || '';
+      const newPassword = body.newPassword || '';
+      const confirmPassword = body.confirmPassword || '';
+      const email = currentSession.email.toLowerCase();
+
+      if (!currentPassword) {
+        return NextResponse.json(
+          { ok: false, error: 'Current password is required.' },
+          { status: 400 }
+        );
+      }
+
+      if (newPassword !== confirmPassword) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: 'New password and confirmation password do not match.',
+          },
+          { status: 400 }
+        );
+      }
+
+      if (currentPassword === newPassword) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: 'New password must be different from your current password.',
+          },
+          { status: 400 }
+        );
+      }
+
+      const policy = validateEnterprisePasswordPolicy(newPassword);
+      if (!policy.valid) {
+        return NextResponse.json(
+          { ok: false, error: policy.errors.join(' ') },
+          { status: 400 }
+        );
+      }
+
+      const supabaseAuth = getSupabaseAuthClient();
+      const supabaseServer = getSupabaseServerClient();
+      if (!supabaseAuth && !supabaseServer) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error:
+              'Authentication service is temporarily unavailable. Please try again shortly.',
+          },
+          { status: 503 }
+        );
+      }
+
+      let currentVerified = false;
+      let verifiedUserId = currentSession.adminId;
+
+      if (supabaseAuth) {
+        try {
+          const { data: signInData, error: signInErr } =
+            await supabaseAuth.auth.signInWithPassword({
+              email,
+              password: currentPassword,
+            });
+          if (!signInErr && signInData?.user?.id) {
+            currentVerified = true;
+            verifiedUserId = signInData.user.id;
+          }
+        } catch {
+          // Try secondary scrypt check below
+        }
+      }
+
+      if (!currentVerified && supabaseServer) {
+        try {
+          const { data: adminRow } = await supabaseServer
+            .from('admins')
+            .select('id, password_hash')
+            .eq('email', email)
+            .maybeSingle();
+          if (
+            adminRow &&
+            typeof adminRow.password_hash === 'string' &&
+            verifyAdminPasswordScrypt(currentPassword, adminRow.password_hash)
+          ) {
+            currentVerified = true;
+            if (typeof adminRow.id === 'string' && adminRow.id) {
+              verifiedUserId = adminRow.id;
+            }
+          }
+        } catch {
+          // Table may not exist
+        }
+      }
+
+      if (!currentVerified) {
+        await recordAudit(
+          email,
+          currentSession.roleCode,
+          'security',
+          'Rejected password rotation: current password verification failed',
+          'admins',
+          ipAddress
+        );
+        return NextResponse.json(
+          {
+            ok: false,
+            error: 'Current password is incorrect. Please verify and try again.',
+          },
+          { status: 401 }
+        );
+      }
+
+      let updated = false;
+      let updateErrMsg = '';
+
+      if (supabaseServer && verifiedUserId) {
+        try {
+          const { error } = await supabaseServer.auth.admin.updateUserById(
+            verifiedUserId,
+            { password: newPassword }
+          );
+          if (!error) {
+            updated = true;
+          } else {
+            updateErrMsg = error.message;
+          }
+        } catch (err) {
+          updateErrMsg =
+            err instanceof Error ? err.message : 'Supabase password update failed';
+        }
+      }
+
+      if (supabaseServer) {
+        try {
+          const passwordHash = hashAdminPasswordScrypt(newPassword);
+          const { error: tableErr } = await supabaseServer
+            .from('admins')
+            .update({
+              password_hash: passwordHash,
+              updated_at: new Date().toISOString(),
+            })
+            .eq('email', email);
+          if (!tableErr) {
+            updated = true;
+          }
+        } catch {
+          // Non-fatal if public.admins row doesn't exist
+        }
+      }
+
+      if (!updated) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error:
+              updateErrMsg ||
+              'Unable to update password right now. Please retry shortly.',
+          },
+          { status: 500 }
+        );
+      }
+
+      await recordAudit(
+        email,
+        currentSession.roleCode,
+        'security',
+        `Administrator rotated account password cleanly (${email})`,
+        'admins',
         ipAddress
       );
 
       return NextResponse.json({
         ok: true,
-        recoveryReference,
-        dispatchedTo: email,
-        expiresInMinutes: 15,
-        message: `Supabase Auth password recovery link (${recoveryReference}) dispatched to ${email}.`,
+        message: 'Password updated securely across your CrosX account.',
       });
+    }
+
+    // 3D. UPDATE OPERATOR PROFILE ATTRIBUTES (PERSISTED TO STORAGE + AUTH METADATA + ACTIVE SESSION)
+    if (action === 'update_profile') {
+      const currentSession = await verifyRequestSession(req);
+      if (!currentSession) {
+        return NextResponse.json(
+          { ok: false, error: 'Unauthorized session. Please sign in again.' },
+          { status: 401 }
+        );
+      }
+
+      const validation = validateAndNormalizeProfileUpdate(
+        {
+          fullName: body.fullName,
+          roleLabel: body.roleLabel,
+          department: body.department,
+          timezone: body.timezone,
+          twoFactorEnabled: body.twoFactorEnabled,
+        },
+        {
+          fullName: currentSession.fullName,
+          roleDisplayName: currentSession.roleDisplayName,
+          department: currentSession.department,
+          timezone: currentSession.timezone,
+          twoFactorEnabled: currentSession.twoFactorEnabled,
+        }
+      );
+
+      if (!validation.valid) {
+        return NextResponse.json(
+          { ok: false, error: validation.error || 'Invalid profile update values.' },
+          { status: 400 }
+        );
+      }
+
+      const normalized = validation.normalized;
+      const email = currentSession.email.toLowerCase();
+      const nowIso = new Date().toISOString();
+      const supabaseServer = getSupabaseServerClient();
+
+      if (supabaseServer) {
+        try {
+          await Promise.all([
+            supabaseServer.from('admin_profiles').upsert(
+              {
+                id: currentSession.adminId,
+                email,
+                full_name: normalized.fullName,
+                role_code: currentSession.roleCode,
+                department: normalized.department,
+                timezone: normalized.timezone,
+                account_status: 'active',
+                two_factor_enabled: Boolean(normalized.twoFactorEnabled),
+                updated_at: nowIso,
+              },
+              { onConflict: 'email' }
+            ),
+            supabaseServer
+              .from('admins')
+              .update({
+                full_name: normalized.fullName,
+                department: normalized.department,
+                timezone: normalized.timezone,
+                two_factor_enabled: Boolean(normalized.twoFactorEnabled),
+                updated_at: nowIso,
+              })
+              .eq('email', email),
+          ]);
+        } catch {
+          // Non-fatal if mirror row does not exist
+        }
+
+        if (currentSession.adminId && !currentSession.adminId.startsWith('adm-')) {
+          try {
+            await supabaseServer.auth.admin.updateUserById(
+              currentSession.adminId,
+              {
+                user_metadata: {
+                  full_name: normalized.fullName,
+                  role_code: currentSession.roleCode,
+                  role_display_name:
+                    normalized.roleDisplayName || currentSession.roleDisplayName,
+                  department: normalized.department,
+                  timezone: normalized.timezone,
+                  two_factor_enabled: Boolean(normalized.twoFactorEnabled),
+                },
+              }
+            );
+          } catch {
+            // Non-fatal if user metadata update is skipped
+          }
+        }
+      }
+
+      const updatedSession = {
+        ...currentSession,
+        fullName: normalized.fullName,
+        roleDisplayName:
+          normalized.roleDisplayName || currentSession.roleDisplayName,
+        department: normalized.department,
+        timezone: normalized.timezone,
+        twoFactorEnabled: Boolean(normalized.twoFactorEnabled),
+      };
+
+      await updateActiveSessionInRedis(currentSession.sessionId, updatedSession);
+      const newSignedToken = signSessionPayload(updatedSession);
+      const remainingSeconds = Math.max(
+        60,
+        Math.ceil(
+          (new Date(updatedSession.expiresAt).getTime() - Date.now()) / 1000
+        )
+      );
+
+      await recordAudit(
+        email,
+        currentSession.roleCode,
+        'security',
+        `Updated operator profile (${updatedSession.fullName} · ${updatedSession.department})`,
+        'admin_profiles',
+        ipAddress
+      );
+
+      const isSecure = isHttpsRequest(req);
+      const res = NextResponse.json({
+        ok: true,
+        session: updatedSession,
+        sessionToken: newSignedToken,
+        message: 'Operator profile saved permanently.',
+      });
+
+      res.cookies.set(CROSX_SESSION_COOKIE, newSignedToken, {
+        httpOnly: true,
+        sameSite: isSecure ? 'none' : 'lax',
+        secure: isSecure,
+        path: '/',
+        maxAge: remainingSeconds,
+        partitioned: isSecure,
+      });
+
+      return res;
     }
 
     // 4. PROVISION INTERNAL ADMINISTRATOR (SUPER_ADMIN ONLY -> SUPABASE AUTH + public.admins WITH SCRYPT HASH + public.admin_profiles)
@@ -1084,7 +1777,7 @@ export async function POST(req: NextRequest) {
           {
             ok: false,
             error:
-              'Supabase server credentials (NEXT_PUBLIC_SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY) are required to provision administrators.',
+              'Account provisioning service is temporarily unavailable. Please retry shortly.',
           },
           { status: 503 }
         );
@@ -1107,7 +1800,7 @@ export async function POST(req: NextRequest) {
         return NextResponse.json(
           {
             ok: false,
-            error: `Supabase Auth provisioning error: ${userErr.message}`,
+            error: `Account provisioning error: ${userErr.message}`,
           },
           { status: 400 }
         );
@@ -1154,7 +1847,7 @@ export async function POST(req: NextRequest) {
         currentSession.email,
         currentSession.roleCode,
         'administration',
-        `Provisioned internal administrator ${email} (${roleCode}) in Supabase Auth and public.admins`,
+        `Provisioned internal administrator ${email} (${roleCode})`,
         'admins',
         ipAddress
       );

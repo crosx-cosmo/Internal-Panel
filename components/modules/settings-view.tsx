@@ -12,7 +12,6 @@ import {
   Save,
   Check,
   IndianRupee,
-  Download,
 } from 'lucide-react';
 import { useCrosXStore } from '@/lib/store-context';
 import type { SupportedCurrency } from '@/lib/crosx-logic';
@@ -50,7 +49,7 @@ export function SettingsView() {
             System Settings
           </h1>
           <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-            Configure workspace defaults, INR currency standardization & FX rates, Supabase PostgreSQL & RBAC, appearance theme, and security policies.
+            Configure workspace defaults, INR currency standardization & FX rates, access controls & RBAC, appearance theme, and security policies.
           </p>
         </div>
         <Button size="sm" onClick={handleSave}>
@@ -384,25 +383,6 @@ export function SettingsView() {
                     setDraft({ ...draft, autoRetryFailedPostbacks: val })
                   }
                 />
-              </div>
-
-              <div className="flex items-center justify-between rounded-[20px] border border-[#EDE8E0] bg-[#FAF7F2] p-4 dark:border-neutral-800 dark:bg-neutral-900/50">
-                <div>
-                  <div className="text-xs font-semibold text-[#111111] dark:text-white">
-                    Supabase PostgreSQL Database Setup Script
-                  </div>
-                  <div className="text-[11px] text-[#71717A] dark:text-neutral-400">
-                    Download the single consolidated SQL file (crosx_supabase_setup.sql) for Supabase SQL Editor
-                  </div>
-                </div>
-                <a
-                  href="/crosx_supabase_setup.sql"
-                  download="crosx_supabase_setup.sql"
-                  className="inline-flex h-9 items-center gap-1.5 rounded-full bg-gradient-to-r from-[#B9160A] via-[#DF2D0C] to-[#F35B1C] px-4 text-xs font-semibold text-white shadow-[0_6px_16px_-4px_rgba(217,45,16,0.45)] hover:brightness-105 transition-all shrink-0"
-                >
-                  <Download className="h-3.5 w-3.5" />
-                  <span>Download SQL</span>
-                </a>
               </div>
             </CardContent>
           </Card>

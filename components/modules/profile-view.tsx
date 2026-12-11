@@ -24,9 +24,11 @@ import {
   INITIAL_REGISTERED_SECURITY_KEYS,
   buildPresetAvatarSvgDataUrl,
   buildWebAuthnCreationChallenge,
+  evaluatePasswordStrengthChecklist,
   getBiometricAuditLogsForAdmin,
   getClientSessionHeaders,
   getRegisteredSecurityKeysForAdmin,
+  saveClientSessionToken,
   summarizeBiometricAuditLogs,
   validateProfileAvatarUpload,
   type BiometricAuditEventRecord,
@@ -108,6 +110,8 @@ export function ProfileView() {
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [passwordUpdating, setPasswordUpdating] = useState(false);
+  const [profileSaving, setProfileSaving] = useState(false);
   const [avatarUploading, setAvatarUploading] = useState(false);
   const avatarFileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -128,9 +132,7 @@ export function ProfileView() {
 
   // Add New Security Key (WebAuthn) Modal state
   const [registerModalOpen, setRegisterModalOpen] = useState(false);
-  const [newKeyNickname, setNewKeyNickname] = useState(
-    'YubiKey 5C NFC · Treasury Backup'
-  );
+  const [newKeyNickname, setNewKeyNickname] = useState('');
   const [newKeyCredentialType, setNewKeyCredentialType] =
     useState<BiometricCredentialType>('YubiKey 5C NFC');
   const [newKeyAttachment, setNewKeyAttachment] =
@@ -340,8 +342,8 @@ export function ProfileView() {
         authMethod: 'fido2_passkey',
         deviceIdentifier,
         deviceType: 'Hardware Key',
-        ipAddress: '103.21.244.14',
-        location: 'Mumbai, IN',
+        ipAddress: data.registrationAuditEvent?.ipAddress || 'CrosX Edge',
+        location: 'admin.as.crosx.in',
         failureReason: null,
       });
 
@@ -396,8 +398,8 @@ export function ProfileView() {
         authMethod: 'fido2_passkey',
         deviceIdentifier,
         deviceType: 'Hardware Key',
-        ipAddress: '103.21.244.14',
-        location: 'Mumbai, IN',
+        ipAddress: data.event?.ipAddress || 'CrosX Edge',
+        location: 'admin.as.crosx.in',
         failureReason: null,
       });
       toast.success(
@@ -414,36 +416,141 @@ export function ProfileView() {
     }
   };
 
-  const handleSaveProfile = (e: React.FormEvent) => {
+  const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!fullName.trim() || !email.trim()) {
-      toast.error('Full Name and Email are required');
+    const cleanFullName = fullName.trim();
+    const cleanRole = role.trim();
+    const cleanDepartment = department.trim();
+
+    if (cleanFullName.length < 2) {
+      toast.error('Full Name must be at least 2 characters.');
       return;
     }
-    updateProfile({
-      fullName: fullName.trim(),
-      email: email.trim(),
-      role: role.trim(),
-      department: department.trim(),
-      timezone,
-    });
-    toast.success('Operator profile updated');
+
+    setProfileSaving(true);
+    try {
+      const res = await fetch('/api/auth', {
+        method: 'POST',
+        headers: getClientSessionHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          action: 'update_profile',
+          fullName: cleanFullName,
+          roleLabel: cleanRole,
+          department: cleanDepartment,
+          timezone,
+          twoFactorEnabled: profile.twoFactorEnabled,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.ok) {
+        toast.error(data?.error || 'Failed to save operator profile.');
+        return;
+      }
+
+      if (typeof data.sessionToken === 'string' && data.sessionToken) {
+        saveClientSessionToken(data.sessionToken);
+      }
+
+      const savedSes = data.session;
+      updateProfile({
+        fullName: savedSes?.fullName || cleanFullName,
+        email: savedSes?.email || profile.email,
+        role: savedSes?.roleDisplayName || cleanRole,
+        department: savedSes?.department || cleanDepartment,
+        timezone: savedSes?.timezone || timezone,
+        twoFactorEnabled:
+          typeof savedSes?.twoFactorEnabled === 'boolean'
+            ? savedSes.twoFactorEnabled
+            : profile.twoFactorEnabled,
+      });
+      toast.success(data.message || 'Operator profile saved permanently.');
+    } catch {
+      toast.error('Network error saving profile. Please try again.');
+    } finally {
+      setProfileSaving(false);
+    }
   };
 
-  const handlePasswordChange = (e: React.FormEvent) => {
+  const handleToggleTwoFactor = async (nextEnabled: boolean) => {
+    const previous = profile.twoFactorEnabled;
+    updateProfile({ twoFactorEnabled: nextEnabled });
+    try {
+      const res = await fetch('/api/auth', {
+        method: 'POST',
+        headers: getClientSessionHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          action: 'update_profile',
+          twoFactorEnabled: nextEnabled,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.ok) {
+        updateProfile({ twoFactorEnabled: previous });
+        toast.error(data?.error || 'Could not update 2FA setting.');
+        return;
+      }
+      if (typeof data.sessionToken === 'string' && data.sessionToken) {
+        saveClientSessionToken(data.sessionToken);
+      }
+      toast.success(
+        `Two-Factor Authentication ${nextEnabled ? 'enabled' : 'disabled'} and saved.`
+      );
+    } catch {
+      updateProfile({ twoFactorEnabled: previous });
+      toast.error('Network error updating 2FA setting.');
+    }
+  };
+
+  const handlePasswordChange = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!currentPassword || newPassword.length < 8) {
-      toast.error('New password must be at least 8 characters');
+    if (!currentPassword) {
+      toast.error('Please enter your current password.');
       return;
     }
-    if (newPassword !== confirmPassword) {
-      toast.error('New password and confirmation do not match');
+    const strength = evaluatePasswordStrengthChecklist(
+      newPassword,
+      confirmPassword
+    );
+    if (!strength.valid) {
+      toast.error(
+        strength.errors[0] ||
+          'New password must be at least 10 characters with uppercase, lowercase, number, and symbol.'
+      );
       return;
     }
-    setCurrentPassword('');
-    setNewPassword('');
-    setConfirmPassword('');
-    toast.success('Security credentials rotated');
+    if (!strength.passwordsMatch) {
+      toast.error('New password and confirmation do not match.');
+      return;
+    }
+
+    setPasswordUpdating(true);
+    try {
+      const res = await fetch('/api/auth', {
+        method: 'POST',
+        headers: getClientSessionHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          action: 'change_password',
+          currentPassword,
+          newPassword,
+          confirmPassword,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.ok) {
+        toast.error(data?.error || 'Failed to update password.');
+        return;
+      }
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+      toast.success(
+        data.message || 'Password updated securely across your CrosX account.'
+      );
+    } catch {
+      toast.error('Network error communicating with authentication server.');
+    } finally {
+      setPasswordUpdating(false);
+    }
   };
 
   const operatorInitials = useMemo(
@@ -677,13 +784,14 @@ export function ProfileView() {
                   />
                 </div>
                 <div className="space-y-1.5">
-                  <Label htmlFor="prof-email">Corporate Email</Label>
+                  <Label htmlFor="prof-email">Corporate Email (Login ID)</Label>
                   <Input
                     id="prof-email"
                     type="email"
                     value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    className="font-mono text-xs"
+                    readOnly
+                    disabled
+                    className="font-mono text-xs opacity-75 cursor-not-allowed"
                   />
                 </div>
               </div>
@@ -720,9 +828,23 @@ export function ProfileView() {
               </div>
 
               <div className="flex justify-end pt-2">
-                <Button type="submit" size="sm">
-                  <Save className="h-3.5 w-3.5" />
-                  <span>Save Profile</span>
+                <Button
+                  type="submit"
+                  size="sm"
+                  disabled={profileSaving}
+                  data-testid="save-profile-btn"
+                >
+                  {profileSaving ? (
+                    <>
+                      <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                      <span>Saving Profile...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Save className="h-3.5 w-3.5" />
+                      <span>Save Profile</span>
+                    </>
+                  )}
                 </Button>
               </div>
             </form>
@@ -754,8 +876,7 @@ export function ProfileView() {
                 aria-label="Enable Two-Factor Authentication"
                 checked={profile.twoFactorEnabled}
                 onCheckedChange={(val) => {
-                  updateProfile({ twoFactorEnabled: val });
-                  toast.success(`Two-Factor Authentication ${val ? 'enabled' : 'disabled'}`);
+                  void handleToggleTwoFactor(val);
                 }}
               />
             </div>
@@ -776,7 +897,7 @@ export function ProfileView() {
                 <Input
                   id="sec-new-pw"
                   type="password"
-                  placeholder="Minimum 8 characters"
+                  placeholder="Min 10 chars (Aa1!)"
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
                 />
@@ -791,9 +912,24 @@ export function ProfileView() {
                   onChange={(e) => setConfirmPassword(e.target.value)}
                 />
               </div>
-              <Button type="submit" variant="outline" size="sm" className="w-full">
-                <Lock className="h-3.5 w-3.5" />
-                <span>Update Password</span>
+              <Button
+                type="submit"
+                variant="outline"
+                size="sm"
+                disabled={passwordUpdating}
+                className="w-full"
+              >
+                {passwordUpdating ? (
+                  <>
+                    <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                    <span>Updating Password...</span>
+                  </>
+                ) : (
+                  <>
+                    <Lock className="h-3.5 w-3.5" />
+                    <span>Update Password</span>
+                  </>
+                )}
               </Button>
             </form>
           </CardContent>

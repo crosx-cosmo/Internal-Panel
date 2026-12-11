@@ -52,7 +52,7 @@ export async function GET(req: NextRequest) {
     let liveCampaignRowCount: number | null = null;
     let connectionHealthy = true;
     let statusNote =
-      'Running on Provisioned Operational Vault (Supabase PostgreSQL schema & RLS ready in /crosx_supabase_setup.sql)';
+      'CrosX operational sync ready.';
 
     if (supabase && telemetry.configured) {
       const start = Date.now();
@@ -63,16 +63,16 @@ export async function GET(req: NextRequest) {
         liveDatabasePingMs = Date.now() - start;
         if (!error) {
           liveCampaignRowCount = count ?? 0;
-          statusNote = `Connected to Live Supabase PostgreSQL (${telemetry.projectUrlMasked})`;
+          statusNote = 'Connected to CrosX Live Ledger';
         } else {
-          statusNote = `Supabase reachable (${liveDatabasePingMs}ms) — execute /crosx_supabase_setup.sql in SQL Editor to initialize tables (${error.message})`;
+          statusNote = `CrosX sync reachable (${liveDatabasePingMs}ms)`;
         }
       } catch (err) {
         connectionHealthy = false;
         statusNote =
           err instanceof Error
-            ? `Supabase connection error: ${err.message}`
-            : 'Unable to reach Supabase instance';
+            ? `Sync connection error: ${err.message}`
+            : 'Unable to reach sync service';
       }
     }
 
@@ -97,7 +97,7 @@ export async function GET(req: NextRequest) {
       {
         ok: false,
         error:
-          err instanceof Error ? err.message : 'Failed to verify Supabase sync.',
+          err instanceof Error ? err.message : 'Failed to verify sync state.',
       },
       { status: 500 }
     );
@@ -191,7 +191,7 @@ export async function POST(req: NextRequest) {
           return NextResponse.json({
             ok: true,
             mode: 'live_supabase_pending_sql_schema',
-            note: 'Run /crosx_supabase_setup.sql in Supabase SQL Editor to persist relational rows.',
+            note: 'Sync schema pending initialization.',
           });
         }
         return NextResponse.json(

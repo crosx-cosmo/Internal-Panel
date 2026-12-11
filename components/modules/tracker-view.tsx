@@ -49,6 +49,7 @@ export function TrackerView() {
     trackers,
     campaigns,
     trackerOpenEvents,
+    postbackConfig,
     addTracker,
   } = useCrosXStore();
 
@@ -65,9 +66,6 @@ export function TrackerView() {
   );
   const [partnerSource, setPartnerSource] = useState('pub_aff_partner');
   const [trackingMethod, setTrackingMethod] = useState<TrackingMethod>('S2S');
-  const [postbackCallbackUrl, setPostbackCallbackUrl] = useState(
-    'https://admin.as.crosx.in/api/tracking/engine?click_id={c}&sub_id={x}&payout={payout}&event={event}'
-  );
 
   const shareableLinks = useMemo(
     () => buildUniversalShareableTrackerLinks(runtimeOrigin),
@@ -125,7 +123,7 @@ export function TrackerView() {
       primarySubIdParam: 'x',
       secondarySubIds: ['x1', 'x2'],
       trackingUrl: previewTrackingUrl,
-      postbackCallbackUrl: postbackCallbackUrl.trim(),
+      postbackCallbackUrl: postbackConfig.url,
       status: 'active',
     });
 
@@ -485,18 +483,6 @@ export function TrackerView() {
               <div className="rounded-lg border border-slate-200 bg-slate-950 p-3 font-mono text-[11px] text-emerald-400 break-all dark:border-slate-800">
                 {previewTrackingUrl}
               </div>
-            </div>
-
-            <div className="space-y-1.5">
-              <Label htmlFor="trk-callback">
-                Partner Postback Callback URL
-              </Label>
-              <Input
-                id="trk-callback"
-                value={postbackCallbackUrl}
-                onChange={(e) => setPostbackCallbackUrl(e.target.value)}
-                className="font-mono text-xs"
-              />
             </div>
 
             <DialogFooter>

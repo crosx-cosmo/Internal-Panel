@@ -118,6 +118,7 @@ const PAYMENTS_STORAGE_KEY = 'crosx-payments-prod-v1';
 const BILLINGS_STORAGE_KEY = 'crosx-billings-prod-v1';
 const TRACKER_OPEN_EVENTS_STORAGE_KEY = 'crosx-tracker-open-events-prod-v1';
 const ACTIVE_SECTION_STORAGE_KEY = 'crosx-active-section-v1';
+const PROFILE_STORAGE_KEY = 'crosx-profile-prod-v1';
 const PROFILE_AVATAR_STORAGE_KEY = 'crosx-profile-avatar-v1';
 
 const LEGACY_MOCK_STORAGE_KEYS = [
@@ -135,7 +136,6 @@ const LEGACY_MOCK_STORAGE_KEYS = [
   'crosx-voice-messages-v1',
   'crosx-voice-messages-prod-v1',
   'crosx-auth-activity-logs-v1-store',
-  'crosx-profile-avatar-v1',
 ];
 
 const VALID_NAV_SECTIONS: Set<NavSectionId> = new Set([
@@ -462,11 +462,24 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
           setConversions(parsedConv);
         }
       }
+      const sanitizePostbackConfig = (
+        pb: GlobalPostbackConfig
+      ): GlobalPostbackConfig => {
+        const base = (
+          pb.canonicalIngestUrl ||
+          INITIAL_POSTBACK_CONFIG.canonicalIngestUrl
+        ).replace(/\?.*$/, '');
+        return {
+          ...pb,
+          url: `${base}?click_id={c}&sub_id={x}&event={event}&payout={payout}&ip={ip}&timestamp={timestamp}`,
+          parameters: INITIAL_POSTBACK_CONFIG.parameters,
+        };
+      };
       const savedPostback = window.localStorage.getItem(POSTBACK_STORAGE_KEY);
       if (savedPostback) {
         const parsedPb = JSON.parse(savedPostback);
         if (parsedPb && typeof parsedPb === 'object' && parsedPb.url) {
-          setPostbackConfig(parsedPb);
+          setPostbackConfig(sanitizePostbackConfig(parsedPb));
         }
       }
       const savedPayments = window.localStorage.getItem(PAYMENTS_STORAGE_KEY);
@@ -499,6 +512,33 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
         const parsedAuth = JSON.parse(savedAuthLogs);
         if (Array.isArray(parsedAuth) && parsedAuth.length > 0) {
           setAuthActivityLogs(parsedAuth);
+        }
+      }
+      const savedProfileRaw = window.localStorage.getItem(PROFILE_STORAGE_KEY);
+      if (savedProfileRaw) {
+        const parsedProf = JSON.parse(savedProfileRaw);
+        if (parsedProf && typeof parsedProf === 'object') {
+          setProfile((prev) => ({
+            ...prev,
+            ...(typeof parsedProf.fullName === 'string' && parsedProf.fullName
+              ? { fullName: parsedProf.fullName }
+              : {}),
+            ...(typeof parsedProf.email === 'string' && parsedProf.email
+              ? { email: parsedProf.email }
+              : {}),
+            ...(typeof parsedProf.role === 'string' && parsedProf.role
+              ? { role: parsedProf.role }
+              : {}),
+            ...(typeof parsedProf.department === 'string' && parsedProf.department
+              ? { department: parsedProf.department }
+              : {}),
+            ...(typeof parsedProf.timezone === 'string' && parsedProf.timezone
+              ? { timezone: parsedProf.timezone }
+              : {}),
+            ...(typeof parsedProf.twoFactorEnabled === 'boolean'
+              ? { twoFactorEnabled: parsedProf.twoFactorEnabled }
+              : {}),
+          }));
         }
       }
       const savedAvatar = window.localStorage.getItem(
@@ -568,14 +608,25 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
     };
 
     let cancelled = false;
-    fetch('/api/backend/state', {
-      cache: 'no-store',
-      headers: getClientSessionHeaders(),
-    })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (cancelled || !data?.ok || !data?.snapshot) return;
-        const snap = data.snapshot;
+    const currentPath =
+      typeof window !== 'undefined' ? window.location.pathname || '' : '';
+    const isPublicRoute =
+      currentPath === '/login' ||
+      currentPath === '/reset-password' ||
+      currentPath.startsWith('/track/') ||
+      currentPath.startsWith('/l/') ||
+      currentPath.startsWith('/r/') ||
+      currentPath.startsWith('/go/');
+
+    if (!isPublicRoute) {
+      fetch('/api/backend/state', {
+        cache: 'no-store',
+        headers: getClientSessionHeaders(),
+      })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (cancelled || !data?.ok || !data?.snapshot) return;
+          const snap = data.snapshot;
         if (Array.isArray(snap.campaigns)) {
           const serverIds = new Set(
             snap.campaigns.map((c: CampaignRecord) => c.id)
@@ -612,8 +663,17 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
           setClicks((prev) => mergeListsById(prev, snap.clicks));
         if (Array.isArray(snap.conversions))
           setConversions((prev) => mergeListsById(prev, snap.conversions));
-        if (snap.postbackConfig && typeof snap.postbackConfig === 'object')
-          setPostbackConfig(snap.postbackConfig);
+        if (snap.postbackConfig && typeof snap.postbackConfig === 'object') {
+          const base = (
+            snap.postbackConfig.canonicalIngestUrl ||
+            INITIAL_POSTBACK_CONFIG.canonicalIngestUrl
+          ).replace(/\?.*$/, '');
+          setPostbackConfig({
+            ...snap.postbackConfig,
+            url: `${base}?click_id={c}&sub_id={x}&event={event}&payout={payout}&ip={ip}&timestamp={timestamp}`,
+            parameters: INITIAL_POSTBACK_CONFIG.parameters,
+          });
+        }
         if (Array.isArray(snap.ipWhitelist) && snap.ipWhitelist.length > 0)
           setIpWhitelist((prev) => mergeListsById(prev, snap.ipWhitelist));
         if (Array.isArray(snap.templates))
@@ -629,36 +689,37 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
         if (snap.settings && typeof snap.settings === 'object')
           setSettings((prev) => ({ ...prev, ...snap.settings }));
       })
-      .catch(() => {
-        // Fallback to local state when offline
-      });
+        .catch(() => {
+          // Fallback to local state when offline
+        });
 
-    fetch('/api/auth', {
-      cache: 'no-store',
-      headers: getClientSessionHeaders(),
-    })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((authData) => {
-        if (cancelled || !authData) return;
-        if (
-          Array.isArray(authData.authActivityLogs) &&
-          authData.authActivityLogs.length > 0
-        ) {
-          setAuthActivityLogs((prev) => {
-            const seen = new Set(prev.map((a) => a.id));
-            const merged = [
-              ...authData.authActivityLogs.filter(
-                (a: AuthLoginAttemptRecord) => !seen.has(a.id)
-              ),
-              ...prev,
-            ].slice(0, 30);
-            return merged;
-          });
-        }
+      fetch('/api/auth', {
+        cache: 'no-store',
+        headers: getClientSessionHeaders(),
       })
-      .catch(() => {
-        // Ignore offline auth fetch
-      });
+        .then((res) => (res.ok ? res.json() : null))
+        .then((authData) => {
+          if (cancelled || !authData) return;
+          if (
+            Array.isArray(authData.authActivityLogs) &&
+            authData.authActivityLogs.length > 0
+          ) {
+            setAuthActivityLogs((prev) => {
+              const seen = new Set(prev.map((a) => a.id));
+              const merged = [
+                ...authData.authActivityLogs.filter(
+                  (a: AuthLoginAttemptRecord) => !seen.has(a.id)
+                ),
+                ...prev,
+              ].slice(0, 30);
+              return merged;
+            });
+          }
+        })
+        .catch(() => {
+          // Ignore offline auth fetch
+        });
+    }
 
     return () => {
       cancelled = true;
@@ -670,30 +731,46 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
+  // Debounced background localStorage persistence (prevents main-thread JSON.stringify jank on every interaction)
   useEffect(() => {
-    if (!hydrated) return;
-    try {
-      window.localStorage.setItem(CAMPAIGNS_STORAGE_KEY, JSON.stringify(campaigns));
-      window.localStorage.setItem(REFERRALS_STORAGE_KEY, JSON.stringify(referrals));
-      window.localStorage.setItem(TRACKERS_STORAGE_KEY, JSON.stringify(trackers));
-      window.localStorage.setItem(TEMPLATES_STORAGE_KEY, JSON.stringify(templates));
-      window.localStorage.setItem(SUBMISSIONS_STORAGE_KEY, JSON.stringify(submissions));
-      window.localStorage.setItem(CLICKS_STORAGE_KEY, JSON.stringify(clicks));
-      window.localStorage.setItem(CONVERSIONS_STORAGE_KEY, JSON.stringify(conversions));
-      window.localStorage.setItem(POSTBACK_STORAGE_KEY, JSON.stringify(postbackConfig));
-      window.localStorage.setItem(PAYMENTS_STORAGE_KEY, JSON.stringify(payments));
-      window.localStorage.setItem(BILLINGS_STORAGE_KEY, JSON.stringify(billings));
-      window.localStorage.setItem(
-        TRACKER_OPEN_EVENTS_STORAGE_KEY,
-        JSON.stringify(trackerOpenEvents)
-      );
-      window.localStorage.setItem(
-        AUTH_ACTIVITY_LOGS_STORAGE_KEY,
-        JSON.stringify(authActivityLogs)
-      );
-    } catch {
-      // ignore storage quota errors
-    }
+    if (!hydrated || typeof window === 'undefined') return;
+    const flush = () => {
+      try {
+        window.localStorage.setItem(CAMPAIGNS_STORAGE_KEY, JSON.stringify(campaigns));
+        window.localStorage.setItem(REFERRALS_STORAGE_KEY, JSON.stringify(referrals));
+        window.localStorage.setItem(TRACKERS_STORAGE_KEY, JSON.stringify(trackers));
+        window.localStorage.setItem(TEMPLATES_STORAGE_KEY, JSON.stringify(templates));
+        window.localStorage.setItem(SUBMISSIONS_STORAGE_KEY, JSON.stringify(submissions));
+        window.localStorage.setItem(CLICKS_STORAGE_KEY, JSON.stringify(clicks));
+        window.localStorage.setItem(CONVERSIONS_STORAGE_KEY, JSON.stringify(conversions));
+        window.localStorage.setItem(POSTBACK_STORAGE_KEY, JSON.stringify(postbackConfig));
+        window.localStorage.setItem(PAYMENTS_STORAGE_KEY, JSON.stringify(payments));
+        window.localStorage.setItem(BILLINGS_STORAGE_KEY, JSON.stringify(billings));
+        window.localStorage.setItem(
+          TRACKER_OPEN_EVENTS_STORAGE_KEY,
+          JSON.stringify(trackerOpenEvents)
+        );
+        window.localStorage.setItem(
+          AUTH_ACTIVITY_LOGS_STORAGE_KEY,
+          JSON.stringify(authActivityLogs)
+        );
+      } catch {
+        // ignore storage quota errors
+      }
+    };
+
+    const timer = window.setTimeout(() => {
+      const win = window as Window & {
+        requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      };
+      if (typeof win.requestIdleCallback === 'function') {
+        win.requestIdleCallback(flush, { timeout: 600 });
+      } else {
+        flush();
+      }
+    }, 180);
+
+    return () => window.clearTimeout(timer);
   }, [
     campaigns,
     referrals,
@@ -715,6 +792,17 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
     payload: Record<string, unknown>
   ) => {
     if (typeof window === 'undefined') return;
+    const pathname = window.location.pathname || '';
+    if (
+      pathname === '/login' ||
+      pathname === '/reset-password' ||
+      pathname.startsWith('/track/') ||
+      pathname.startsWith('/l/') ||
+      pathname.startsWith('/r/') ||
+      pathname.startsWith('/go/')
+    ) {
+      return;
+    }
     fetch('/api/backend/state', {
       method: 'POST',
       headers: getClientSessionHeaders({
@@ -1108,18 +1196,18 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
   const dispatchUnifiedPostback: CrosXStoreContextValue['dispatchUnifiedPostback'] = (
     req
   ) => {
-    const enabledMap = postbackConfig.methodAdapters.reduce(
-      (acc, item) => {
-        acc[item.method] = item.enabled;
-        return acc;
-      },
-      {} as Record<UnifiedPostbackRequest['method'], boolean>
-    );
+    const universalEnabledMethods: Record<UnifiedPostbackRequest['method'], boolean> = {
+      S2S: true,
+      GET: true,
+      'Browser Pixel': true,
+      CRM: true,
+      'Offer Code': true,
+    };
 
     const evaluation = evaluateUnifiedPostbackEvent(req, {
       canonicalEndpointUrl: postbackConfig.canonicalIngestUrl,
       globalEnabled: postbackConfig.enabled,
-      enabledMethods: enabledMap,
+      enabledMethods: universalEnabledMethods,
       campaigns,
       existingClicks: clicks,
       existingConversions: conversions,
@@ -1155,9 +1243,12 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
         subId: evaluation.normalizedEvent.subId,
         eventType: evaluation.normalizedEvent.event,
         payout: evaluation.normalizedEvent.contractualPayoutInr,
-        revenue: camp
-          ? roundPaise((camp.advertiserPayout || camp.payoutAmount) * (camp.exchangeRateToInr || 1))
-          : evaluation.normalizedEvent.contractualPayoutInr,
+        revenue:
+          evaluation.normalizedEvent.advertiserPayoutInr > 0
+            ? evaluation.normalizedEvent.advertiserPayoutInr
+            : camp
+              ? roundPaise((camp.advertiserPayout || camp.payoutAmount) * (camp.exchangeRateToInr || 1))
+              : evaluation.normalizedEvent.contractualPayoutInr,
         sourceCurrency: 'INR',
         exchangeRateToInr: 1,
         ipAddress: evaluation.resolvedClickIp,
@@ -1331,6 +1422,16 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
   const updateProfile: CrosXStoreContextValue['updateProfile'] = (patch) => {
     setProfile((prev) => {
       const next = { ...prev, ...patch };
+      try {
+        const { avatarUrl: _skipAvatar, ...persistableProfile } = next;
+        void _skipAvatar;
+        window.localStorage.setItem(
+          PROFILE_STORAGE_KEY,
+          JSON.stringify(persistableProfile)
+        );
+      } catch {
+        // ignore storage errors
+      }
       if ('avatarUrl' in patch) {
         try {
           if (patch.avatarUrl) {
@@ -1559,7 +1660,7 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
                   notes:
                     input.notes?.trim() ||
                     (nextMode === 'sandbox_mock'
-                      ? 'Executed via Sandbox Mock Provider (no live bank transfer).'
+                      ? 'Executed via Test Mode Verification (no live bank transfer).'
                       : 'Verified settlement audit recorded.'),
                 },
               ],
@@ -1568,7 +1669,7 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
         );
 
         logActivity(
-          `${input.action.replace('_', ' ')} → ${nextStatus} (${nextMode === 'sandbox_mock' ? 'Sandbox Mock' : 'Verified'})`,
+          `${input.action.replace('_', ' ')} → ${nextStatus} (${nextMode === 'sandbox_mock' ? 'Test Verification' : 'Verified'})`,
           `${target.id} · ${nextRef}`,
           'earning'
         );
@@ -1701,7 +1802,7 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
     const ua =
       input.userAgent ??
       (typeof navigator !== 'undefined' ? navigator.userAgent : 'Browser');
-    const ip = input.ipAddress || '103.21.244.14';
+    const ip = input.ipAddress || '0.0.0.0';
 
     const evaluated = evaluateUniversalTrackerOpenEvent({
       eventType: input.eventType,

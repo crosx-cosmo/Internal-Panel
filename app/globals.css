@@ -25,10 +25,10 @@
     --font-size-hero: clamp(2rem, 1.65rem + 1.8vw, 3.25rem);
 
     --space-unit: 0.25rem;
-    --space-card: clamp(1.25rem, 1rem + 1.1vw, 2rem);
-    --space-section: clamp(1.5rem, 1.2rem + 1.4vw, 2.5rem);
-    --space-pagination-x: clamp(1.5rem, 1.2rem + 1.25vw, 2.5rem);
-    --space-pagination-y: clamp(1.25rem, 1rem + 0.9vw, 1.85rem);
+    --space-card: clamp(0.875rem, 0.75rem + 0.6vw, 1.35rem);
+    --space-section: clamp(1.1rem, 0.9rem + 0.9vw, 1.75rem);
+    --space-pagination-x: clamp(0.75rem, 0.55rem + 0.5vw, 1.25rem);
+    --space-pagination-y: clamp(0.75rem, 0.6rem + 0.35vw, 1rem);
 
     /* 4. PX — Strictly for Hairline Borders & Precise Details */
     --border-hairline: 1px;
@@ -54,6 +54,20 @@
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    color-scheme: light;
+  }
+
+  .dark body {
+    color-scheme: dark;
+  }
+
+  /* Guarantee typed and autofilled text in Dark Mode never fades into a light surface */
+  .dark input:-webkit-autofill,
+  .dark textarea:-webkit-autofill,
+  .dark select:-webkit-autofill {
+    -webkit-text-fill-color: #f8fafc !important;
+    -webkit-box-shadow: 0 0 0px 1000px #1b1512 inset !important;
+    transition: background-color 5000s ease-in-out 0s;
   }
 }
 

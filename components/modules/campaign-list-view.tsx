@@ -158,7 +158,7 @@ export function CampaignListView() {
       source: 'pub_aff_northstar',
       os: 'macOS 15',
       device: 'Desktop',
-      ipAddress: '103.21.244.14',
+      ipAddress: '0.0.0.0',
     });
     setActiveClickContextId(clk.clickId);
     setActiveSubIdContext(clk.subId || 'direct_trk');
@@ -211,7 +211,7 @@ export function CampaignListView() {
       referralId: activeReferralContextId.trim() || null,
       os: 'macOS 15',
       device: 'Desktop',
-      ipAddress: '103.21.244.14',
+      ipAddress: '0.0.0.0',
     });
 
     toast.success(
@@ -761,18 +761,6 @@ export function CampaignListView() {
                   <span className="font-mono text-[11px] font-semibold text-slate-700 dark:text-slate-300">
                     Template Schema: {boundModalTemplate.id} ({boundModalTemplate.fields.length} fields)
                   </span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setSubmissionFormValues(
-                        buildDefaultTemplatePreviewValues(boundModalTemplate.fields, true)
-                      )
-                    }
-                    className="inline-flex items-center gap-1 text-[11px] font-medium text-[#D92D10] hover:underline dark:text-[#FB7A24] cursor-pointer"
-                  >
-                    <Sparkles className="h-3 w-3" />
-                    <span>Fill Sample Lead</span>
-                  </button>
                 </div>
 
                 {boundModalTemplate.fields.map((field) => {

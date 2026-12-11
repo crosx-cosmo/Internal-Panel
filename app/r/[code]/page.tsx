@@ -40,6 +40,8 @@ import type { CustomReferralShortLinkConfig } from '@/app/api/tracker/context/ro
 import { ThemedSelect } from '@/components/ui/themed-select';
 import { Button } from '@/components/ui/button';
 import { Input, Label } from '@/components/ui/input';
+import { CampaignLogoCircle } from '@/components/shared/campaign-logo-circle';
+import { CampaignProcessGuide } from '@/components/shared/campaign-process-guide';
 import { toast } from 'sonner';
 
 const LOCAL_REFERRAL_SHORT_LINKS_KEY = 'crosx_short_referral_links_v1';
@@ -466,6 +468,17 @@ export default function ShortReferralGeneratorPage() {
             variants={itemFadeUpVariants}
             className="mx-auto max-w-2xl text-center space-y-4"
           >
+            {selectedCampaign && (
+              <div className="flex justify-center">
+                <CampaignLogoCircle
+                  logoDataUrl={selectedCampaign.logoAsset?.dataUrl}
+                  brand={selectedCampaign.brand}
+                  name={selectedCampaign.name}
+                  size="xl"
+                />
+              </div>
+            )}
+
             <div className="inline-flex items-center gap-2 rounded-full border border-black/[0.07] bg-white/85 backdrop-blur-md px-4 py-1.5 text-[11px] font-semibold tracking-wide text-neutral-700 shadow-2xs">
               <span>
                 INFLUENCER &amp; PARTNER REFERRAL GENERATOR · /r/{shortCode}
@@ -595,7 +608,23 @@ export default function ShortReferralGeneratorPage() {
                   </div>
 
                   {selectedCampaign && (
-                    <div className="rounded-2xl border border-neutral-200/80 bg-white/85 p-4 space-y-1.5 text-xs">
+                    <div className="rounded-2xl border border-neutral-200/80 bg-white/85 p-4 space-y-3 text-xs">
+                      <div className="flex items-center gap-3 pb-2.5 border-b border-neutral-100">
+                        <CampaignLogoCircle
+                          logoDataUrl={selectedCampaign.logoAsset?.dataUrl}
+                          brand={selectedCampaign.brand}
+                          name={selectedCampaign.name}
+                          size="sm"
+                        />
+                        <div className="min-w-0">
+                          <div className="font-semibold text-[#111111] truncate">
+                            {selectedCampaign.name}
+                          </div>
+                          <div className="text-[11px] text-neutral-500 truncate">
+                            {selectedCampaign.brand} · {selectedCampaign.category}
+                          </div>
+                        </div>
+                      </div>
                       <div className="flex items-center justify-between">
                         <span className="text-neutral-500">
                           Qualifying Milestone
@@ -605,12 +634,20 @@ export default function ShortReferralGeneratorPage() {
                         </strong>
                       </div>
                       <div className="flex items-center justify-between">
-                        <span className="text-neutral-500">Advertiser</span>
-                        <strong className="font-semibold text-[#111111]">
-                          {selectedCampaign.brand} ({selectedCampaign.category})
+                        <span className="text-neutral-500">Offer ID</span>
+                        <strong className="font-mono font-semibold text-[#111111]">
+                          {selectedCampaign.offerId || selectedCampaign.id}
                         </strong>
                       </div>
                     </div>
+                  )}
+
+                  {selectedCampaign && (
+                    <CampaignProcessGuide
+                      campaign={selectedCampaign}
+                      heading="Step-by-Step Process & Rules"
+                      compact
+                    />
                   )}
                 </div>
 

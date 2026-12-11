@@ -70,8 +70,26 @@ export function convertToINR(
   };
 }
 
+const INR_FORMATTER_CACHE = new Map<string, Intl.NumberFormat>();
+const COMPACT_NUMBER_FORMATTER = new Intl.NumberFormat('en-IN');
+
+function getCachedInrFormatter(minFrac: number, maxFrac: number): Intl.NumberFormat {
+  const key = `${minFrac}:${maxFrac}`;
+  let fmt = INR_FORMATTER_CACHE.get(key);
+  if (!fmt) {
+    fmt = new Intl.NumberFormat('en-IN', {
+      style: 'currency',
+      currency: 'INR',
+      minimumFractionDigits: minFrac,
+      maximumFractionDigits: maxFrac,
+    });
+    INR_FORMATTER_CACHE.set(key, fmt);
+  }
+  return fmt;
+}
+
 /**
- * Centralized INR currency formatter using Indian number grouping (en-IN) and ₹ symbol.
+ * Centralized INR currency formatter using cached Indian number grouping (en-IN) and ₹ symbol.
  */
 export function formatINR(
   amountInInr: number,
@@ -81,13 +99,7 @@ export function formatINR(
   const hasPaise = Math.abs(safeVal % 1) > 0.001;
   const minFrac = options?.minimumFractionDigits ?? (hasPaise ? 2 : 0);
   const maxFrac = options?.maximumFractionDigits ?? 2;
-
-  return new Intl.NumberFormat('en-IN', {
-    style: 'currency',
-    currency: 'INR',
-    minimumFractionDigits: minFrac,
-    maximumFractionDigits: maxFrac,
-  }).format(safeVal);
+  return getCachedInrFormatter(minFrac, maxFrac).format(safeVal);
 }
 
 /**
@@ -124,7 +136,7 @@ export function formatCompactINR(amountInInr: number): string {
 }
 
 export function formatCompactNumber(num: number): string {
-  return new Intl.NumberFormat('en-IN').format(num);
+  return COMPACT_NUMBER_FORMATTER.format(num);
 }
 
 export interface ProfitMarginCalculation {
@@ -371,6 +383,10 @@ export interface CampaignRecord {
   brand: string;
   category: string;
   description: string;
+  /** Optional ordered step-by-step instructions displayed on Submission, Referral, and Tracker pages */
+  processSteps?: string[];
+  /** Optional custom warning/compliance notice rendered directly beneath the process steps */
+  warningNotice?: string;
   status: 'active' | 'paused' | 'draft' | 'completed';
   startDate: string;
   endDate: string;
@@ -625,11 +641,208 @@ export function interpolatePostbackUrl(
   return result;
 }
 
+const IPV4_EXACT_REGEX =
+  /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
+
+export function isValidIPv4(ip: string): boolean {
+  return IPV4_EXACT_REGEX.test(ip.trim());
+}
+
+/**
+ * Parses any valid IPv6 address (full, compressed with "::", or IPv4-mapped like "::ffff:185.220.101.42")
+ * into its canonical 128-bit unsigned BigInt value. Returns null if invalid.
+ */
+export function ipv6ToBigInt(rawIp: string): bigint | null {
+  let trimmed = rawIp.trim().toLowerCase();
+  if (!trimmed || !trimmed.includes(':')) return null;
+
+  // Strip optional brackets [2001:db8::1] and zone index %eth0
+  if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+    trimmed = trimmed.slice(1, -1);
+  }
+  const zoneIdx = trimmed.indexOf('%');
+  if (zoneIdx !== -1) {
+    trimmed = trimmed.slice(0, zoneIdx);
+  }
+
+  // Handle embedded IPv4 tail (e.g. ::ffff:192.0.2.128)
+  const lastColon = trimmed.lastIndexOf(':');
+  const tail = trimmed.slice(lastColon + 1);
+  if (tail.includes('.')) {
+    if (!isValidIPv4(tail)) return null;
+    const octets = tail.split('.').map(Number);
+    const high = ((octets[0] << 8) | octets[1]).toString(16);
+    const low = ((octets[2] << 8) | octets[3]).toString(16);
+    trimmed = `${trimmed.slice(0, lastColon + 1)}${high}:${low}`;
+  }
+
+  const doubleColonParts = trimmed.split('::');
+  if (doubleColonParts.length > 2) return null;
+
+  let groups: string[] = [];
+  if (doubleColonParts.length === 2) {
+    const left = doubleColonParts[0] ? doubleColonParts[0].split(':') : [];
+    const right = doubleColonParts[1] ? doubleColonParts[1].split(':') : [];
+    const missing = 8 - (left.length + right.length);
+    if (missing < 1) return null;
+    groups = [...left, ...Array(missing).fill('0'), ...right];
+  } else {
+    groups = trimmed.split(':');
+    if (groups.length !== 8) return null;
+  }
+
+  if (groups.length !== 8) return null;
+
+  let result = BigInt(0);
+  const shift16 = BigInt(16);
+  for (const g of groups) {
+    if (!/^[0-9a-f]{1,4}$/.test(g)) return null;
+    result = (result << shift16) | BigInt(parseInt(g, 16));
+  }
+  return result;
+}
+
+export function isValidIPv6(ip: string): boolean {
+  return ipv6ToBigInt(ip) !== null;
+}
+
+/**
+ * Cleans and normalizes any client IP header or query param (IPv4, IPv6, bracketed [IPv6]:port,
+ * IPv4:port, comma-separated X-Forwarded-For, or IPv4-mapped IPv6 ::ffff:a.b.c.d).
+ * Returns null if the value is empty, an unreplaced macro like "{ip}", or not a valid IPv4/IPv6.
+ */
+export function normalizeClientIp(raw: string | null | undefined): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const firstHop = raw.split(',')[0]?.trim().replace(/^["']|["']$/g, '') || '';
+  if (!firstHop || /^(\{[^{}]*\}|\[[^\[\]]*\]|unknown|null|undefined|none|—|-)$/i.test(firstHop)) {
+    return null;
+  }
+
+  let candidate = firstHop;
+
+  // Bracketed IPv6 with optional port: [2001:db8::1]:443 or [2001:db8::1]
+  const bracketedMatch = candidate.match(/^\[([^\]]+)\](?::\d+)?$/);
+  if (bracketedMatch) {
+    candidate = bracketedMatch[1];
+  } else if (/^\d{1,3}(?:\.\d{1,3}){3}:\d+$/.test(candidate)) {
+    // IPv4 with port: 192.168.1.5:54321
+    candidate = candidate.slice(0, candidate.lastIndexOf(':'));
+  }
+
+  // Strip IPv6 zone identifier if present
+  const zoneIdx = candidate.indexOf('%');
+  if (zoneIdx !== -1 && candidate.includes(':')) {
+    candidate = candidate.slice(0, zoneIdx);
+  }
+
+  if (isValidIPv4(candidate)) {
+    return candidate;
+  }
+
+  const v6Big = ipv6ToBigInt(candidate);
+  if (v6Big !== null) {
+    // Unwrap IPv4-mapped IPv6 (::ffff:a.b.c.d) to canonical dotted IPv4 for clean unified storage
+    const v4MappedPrefix = BigInt('0x00000000000000000000ffff00000000');
+    const v4MappedMask = BigInt('0xffffffffffffffffffffffff00000000');
+    if ((v6Big & v4MappedMask) === v4MappedPrefix) {
+      const v4Num = Number(v6Big & BigInt('0xffffffff'));
+      return [
+        (v4Num >>> 24) & 255,
+        (v4Num >>> 16) & 255,
+        (v4Num >>> 8) & 255,
+        v4Num & 255,
+      ].join('.');
+    }
+    return candidate.toLowerCase();
+  }
+
+  return null;
+}
+
+/**
+ * Validates BOTH IPv4 (exact or /0–/32 CIDR) AND IPv6 (exact or /0–/128 CIDR).
+ */
 export function isValidIPv4OrCIDR(ip: string): boolean {
-  const trimmed = ip.trim();
-  const cidrRegex =
-    /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}(\/([0-9]|[1-2][0-9]|3[0-2]))?$/;
-  return cidrRegex.test(trimmed);
+  const trimmed = (ip || '').trim();
+  if (!trimmed) return false;
+
+  if (trimmed.includes('/')) {
+    const parts = trimmed.split('/');
+    if (parts.length !== 2) return false;
+    const [addr, prefixStr] = parts;
+    if (!/^\d{1,3}$/.test(prefixStr)) return false;
+    const prefix = Number(prefixStr);
+    if (isValidIPv4(addr)) {
+      return Number.isInteger(prefix) && prefix >= 0 && prefix <= 32;
+    }
+    if (isValidIPv6(addr)) {
+      return Number.isInteger(prefix) && prefix >= 0 && prefix <= 128;
+    }
+    return false;
+  }
+
+  return isValidIPv4(trimmed) || isValidIPv6(trimmed);
+}
+
+/**
+ * Sanitizes query/postback macro parameters so unreplaced placeholders like "{payout}", "{ip}",
+ * "{timestamp}", "{sub_id}", "[click_id]" are treated as omitted instead of corrupting attribution.
+ */
+export function sanitizeMacroParam(raw: string | null | undefined): string {
+  if (!raw || typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (/^(\{[^{}]*\}|\[[^\[\]]*\]|null|undefined|none|n\/a)$/i.test(trimmed)) {
+    return '';
+  }
+  return trimmed;
+}
+
+/**
+ * Safely parses an optional payout parameter. Returns undefined if omitted, NaN, negative, or unreplaced macro.
+ */
+export function parseOptionalPayoutParam(
+  raw: string | number | null | undefined
+): number | undefined {
+  if (raw === null || raw === undefined) return undefined;
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) && raw >= 0 ? roundPaise(raw) : undefined;
+  }
+  const cleaned = sanitizeMacroParam(String(raw)).replace(/^[₹$€£,\s]+/, '').replace(/,/g, '');
+  if (!cleaned) return undefined;
+  const num = Number(cleaned);
+  return Number.isFinite(num) && num >= 0 ? roundPaise(num) : undefined;
+}
+
+/**
+ * Parses Unix epoch seconds, Unix epoch milliseconds, or ISO-8601 date strings into a UTC ISO string.
+ * Returns null if omitted, unreplaced macro like "{timestamp}", or invalid.
+ */
+export function parseFlexibleTimestamp(
+  raw: string | number | null | undefined
+): string | null {
+  if (raw === null || raw === undefined) return null;
+  let candidate: string | number = raw;
+  if (typeof candidate === 'string') {
+    const cleaned = sanitizeMacroParam(candidate);
+    if (!cleaned) return null;
+    if (/^\d{9,14}$/.test(cleaned)) {
+      candidate = Number(cleaned);
+    } else {
+      const parsedMs = Date.parse(cleaned);
+      if (!Number.isFinite(parsedMs)) return null;
+      const d = new Date(parsedMs);
+      const yr = d.getUTCFullYear();
+      return yr >= 2000 && yr <= 2100 ? d.toISOString() : null;
+    }
+  }
+  if (typeof candidate === 'number' && Number.isFinite(candidate)) {
+    const ms = candidate < 1e11 ? candidate * 1000 : candidate;
+    const d = new Date(ms);
+    const yr = d.getUTCFullYear();
+    return yr >= 2000 && yr <= 2100 ? d.toISOString() : null;
+  }
+  return null;
 }
 
 export function filterRecordsByQueryAndFacets<T extends object>(
@@ -1119,9 +1332,141 @@ export function resolveCampaignByShortCode(
   return null;
 }
 
+const SINGLE_PASS_REDIRECT_MACRO_REGEX =
+  /\{(c|click_id|upi|upi_id|x|sub_id|ref_id|referrer_id|offer_id|campaign_id|event|timestamp)\}/gi;
+
+/**
+ * Pure helper: Normalizes a campaign's step-by-step process instructions and custom warning notice
+ * for consistent display across Campaign Creation, Submission (/l/[code]), Referral (/r/[code]),
+ * and Universal Campaign Tracker (/track/campaign) surfaces.
+ */
+export function resolveCampaignProcessAndWarning(
+  campaign?: Pick<
+    CampaignRecord,
+    'name' | 'brand' | 'processSteps' | 'warningNotice' | 'payableEventId' | 'conversionEvents'
+  > | null
+): {
+  steps: string[];
+  warningNotice: string;
+  hasCustomSteps: boolean;
+  hasCustomWarning: boolean;
+} {
+  const cleanLine = (raw: string, maxLen: number) =>
+    (raw || '')
+      .replace(/[\u0000-\u001F\u007F]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, maxLen);
+
+  const customSteps = Array.isArray(campaign?.processSteps)
+    ? campaign.processSteps
+        .map((s) => cleanLine(String(s || ''), 280))
+        .filter((s) => s.length > 0)
+        .slice(0, 12)
+    : [];
+
+  const customWarning = cleanLine(campaign?.warningNotice || '', 600);
+  const brandLabel = cleanLine(campaign?.brand || campaign?.name || 'the advertiser', 80);
+  const eventLabel = campaign
+    ? resolveCampaignEventDisplayName(campaign as CampaignRecord, campaign.payableEventId)
+    : 'offer milestone';
+
+  const fallbackSteps = [
+    'Enter your valid UPI ID (VPA) and required details accurately in the offer form.',
+    `Complete the ${eventLabel} step on ${brandLabel} in the same session without switching devices or clearing cookies.`,
+    'Once verified by partner attribution, your INR cashback is settled directly to your registered UPI ID.',
+  ];
+
+  return {
+    steps: customSteps.length > 0 ? customSteps : fallbackSteps,
+    warningNotice: customWarning,
+    hasCustomSteps: customSteps.length > 0,
+    hasCustomWarning: customWarning.length > 0,
+  };
+}
+
+/**
+ * Pure O(1) indexed lookup table for high-throughput tracking & postback resolution.
+ * Replaces repeated O(N) linear array scans with constant-time Hash Map access.
+ */
+export interface TrackingLookupIndex<
+  TCampaign extends { id: string; offerId: string },
+  TClick extends { clickId: string; campaignId: string },
+  TSubmission extends { clickId?: string; campaignId: string },
+> {
+  campaignById: Map<string, TCampaign>;
+  campaignByOfferId: Map<string, TCampaign>;
+  campaignByShortCode: Map<string, TCampaign>;
+  clickByClickId: Map<string, TClick>;
+  submissionByClickId: Map<string, TSubmission>;
+  resolveCampaign: (key?: string | null) => TCampaign | null;
+}
+
+export function buildTrackingLookupIndex<
+  TCampaign extends { id: string; offerId: string },
+  TClick extends { clickId: string; campaignId: string },
+  TSubmission extends { clickId?: string; campaignId: string },
+>(
+  campaigns: TCampaign[],
+  clicks: TClick[] = [],
+  submissions: TSubmission[] = []
+): TrackingLookupIndex<TCampaign, TClick, TSubmission> {
+  const campaignById = new Map<string, TCampaign>();
+  const campaignByOfferId = new Map<string, TCampaign>();
+  const campaignByShortCode = new Map<string, TCampaign>();
+
+  for (let i = 0; i < campaigns.length; i++) {
+    const c = campaigns[i];
+    if (!c) continue;
+    if (c.id) {
+      campaignById.set(c.id.toLowerCase(), c);
+      campaignByShortCode.set(encodeCampaignShortCode(c).toLowerCase(), c);
+    }
+    if (c.offerId) {
+      campaignByOfferId.set(c.offerId.toLowerCase(), c);
+    }
+  }
+
+  const clickByClickId = new Map<string, TClick>();
+  for (let i = 0; i < clicks.length; i++) {
+    const clk = clicks[i];
+    if (clk?.clickId) {
+      const k = clk.clickId.trim().toLowerCase();
+      if (!clickByClickId.has(k)) clickByClickId.set(k, clk);
+    }
+  }
+
+  const submissionByClickId = new Map<string, TSubmission>();
+  for (let i = 0; i < submissions.length; i++) {
+    const sub = submissions[i];
+    if (sub?.clickId) {
+      const k = sub.clickId.trim().toLowerCase();
+      if (!submissionByClickId.has(k)) submissionByClickId.set(k, sub);
+    }
+  }
+
+  return {
+    campaignById,
+    campaignByOfferId,
+    campaignByShortCode,
+    clickByClickId,
+    submissionByClickId,
+    resolveCampaign(key?: string | null): TCampaign | null {
+      const clean = (key || '').trim().toLowerCase();
+      if (!clean) return null;
+      return (
+        campaignById.get(clean) ||
+        campaignByOfferId.get(clean) ||
+        campaignByShortCode.get(clean) ||
+        null
+      );
+    },
+  };
+}
+
 /**
  * Builds the final Advertiser Destination Redirect URL upon User Campaign Form Submission.
- * Enforces the CPA attribution rule:
+ * High-speed single-pass macro engine:
  * - Click ID ({c} / {click_id} / click_id) = User's normalized UPI ID
  * - Sub ID ({x} / {sub_id} / sub_id) = Referral ID (or 'direct' when unreferred)
  */
@@ -1146,16 +1491,48 @@ export function buildAdvertiserRedirectUrl(
       ? referralId.trim()
       : 'direct';
 
-  const hadClickMacro = /\{(c|click_id|upi|upi_id)\}/i.test(rawBase);
-  const hadSubMacro = /\{(x|sub_id|ref_id|referrer_id)\}/i.test(rawBase);
+  const encodedUpi = encodeURIComponent(cleanUpi);
+  const encodedRef = encodeURIComponent(cleanRefId);
+  const encodedOffer = encodeURIComponent(offerId);
+  const encodedCampaignId = encodeURIComponent(campaign.id);
+  const tsStr = String(Date.now());
 
-  let resolved = rawBase
-    .replace(/\{(c|click_id|upi|upi_id)\}/gi, encodeURIComponent(cleanUpi))
-    .replace(/\{(x|sub_id|ref_id|referrer_id)\}/gi, encodeURIComponent(cleanRefId))
-    .replace(/\{offer_id\}/gi, encodeURIComponent(offerId))
-    .replace(/\{campaign_id\}/gi, encodeURIComponent(campaign.id))
-    .replace(/\{event\}/gi, 'click')
-    .replace(/\{timestamp\}/gi, String(Date.now()));
+  let hadClickMacro = false;
+  let hadSubMacro = false;
+
+  const resolved = rawBase.replace(
+    SINGLE_PASS_REDIRECT_MACRO_REGEX,
+    (_match, rawToken: string) => {
+      switch (rawToken.toLowerCase()) {
+        case 'c':
+        case 'click_id':
+        case 'upi':
+        case 'upi_id':
+          hadClickMacro = true;
+          return encodedUpi;
+        case 'x':
+        case 'sub_id':
+        case 'ref_id':
+        case 'referrer_id':
+          hadSubMacro = true;
+          return encodedRef;
+        case 'offer_id':
+          return encodedOffer;
+        case 'campaign_id':
+          return encodedCampaignId;
+        case 'event':
+          return 'click';
+        case 'timestamp':
+          return tsStr;
+        default:
+          return _match;
+      }
+    }
+  );
+
+  if (hadClickMacro && hadSubMacro) {
+    return resolved;
+  }
 
   try {
     const parsed = new URL(resolved);
@@ -1178,10 +1555,10 @@ export function buildAdvertiserRedirectUrl(
     const sep = resolved.includes('?') ? '&' : '?';
     const extra: string[] = [];
     if (!hadClickMacro) {
-      extra.push(`click_id=${encodeURIComponent(cleanUpi)}`);
+      extra.push(`click_id=${encodedUpi}`);
     }
     if (!hadSubMacro) {
-      extra.push(`sub_id=${encodeURIComponent(cleanRefId)}`);
+      extra.push(`sub_id=${encodedRef}`);
     }
     return extra.length > 0 ? `${resolved}${sep}${extra.join('&')}` : resolved;
   }
@@ -1450,15 +1827,22 @@ export function maskEmailAddress(email: string, mask: boolean = true): string {
 }
 
 /**
- * Masks the last octet of an IPv4 address when privacy masking is enabled.
+ * Masks the last octet of an IPv4 address or trailing hextets of an IPv6 address when privacy masking is enabled.
  */
 export function maskIpAddress(ip: string | undefined | null, mask: boolean = false): string {
   if (!ip || ip.trim().length === 0 || ip === '—') return '—';
   const clean = ip.trim();
   if (!mask) return clean;
   const parts = clean.split('.');
-  if (parts.length === 4) {
+  if (parts.length === 4 && !clean.includes(':')) {
     return `${parts[0]}.${parts[1]}.${parts[2]}.xxx`;
+  }
+  if (clean.includes(':')) {
+    const v6Parts = clean.split(':').filter((p) => p.length > 0);
+    if (v6Parts.length >= 2) {
+      return `${v6Parts.slice(0, Math.min(3, v6Parts.length)).join(':')}:xxxx`;
+    }
+    return '::xxxx';
   }
   return clean;
 }
@@ -1484,7 +1868,7 @@ export interface UnifiedPostbackRequest {
   method: TrackingMethod;
   mode: 'simulation' | 'production';
   clickId: string;
-  offerId: string;
+  offerId?: string;
   campaignId?: string;
   subId?: string;
   event: string;
@@ -1493,6 +1877,8 @@ export interface UnifiedPostbackRequest {
   currency?: SupportedCurrency;
   txId?: string;
   ip?: string;
+  timestamp?: string | number;
+  clickTimestamp?: string;
   offerCode?: string;
   authTokenVerified?: boolean;
 }
@@ -1509,9 +1895,14 @@ export interface UnifiedPostbackNormalizedEvent {
   event: string;
   conversionStatus: 'approved' | 'pending' | 'chargeback';
   contractualPayoutInr: number;
+  advertiserPayoutInr: number;
+  payoutDefaultedFromCampaign: boolean;
   clientSuppliedPayoutIgnored: boolean;
   resolvedClickIp: string;
+  ipDefaulted: boolean;
   timestampUtc: string;
+  clickTimestampUtc: string;
+  timestampDefaulted: boolean;
   txId: string;
 }
 
@@ -1532,7 +1923,9 @@ export interface UnifiedPostbackEvaluationResult {
 /**
  * Shared Unified Postback & Multi-Method Event Processing Pipeline.
  * Normalizes S2S, GET, Browser Pixel, CRM, and Offer Code events into one canonical contract,
- * enforces idempotency and campaign caps, resolves trusted Click IP, and never issues payouts in simulation mode.
+ * resolves campaign automatically from Click ID when Offer ID is omitted, applies smart fallbacks
+ * for omitted Payout, Timestamp (click + conversion), and IPv4/IPv6 IP, enforces idempotency and
+ * campaign caps, and never issues payouts in simulation mode.
  */
 export function evaluateUnifiedPostbackEvent(
   req: UnifiedPostbackRequest,
@@ -1541,17 +1934,26 @@ export function evaluateUnifiedPostbackEvent(
     globalEnabled: boolean;
     enabledMethods?: Record<TrackingMethod, boolean>;
     campaigns: CampaignRecord[];
-    existingClicks: { clickId: string; campaignId: string; ipAddress: string; subId?: string }[];
+    existingClicks: {
+      clickId: string;
+      campaignId: string;
+      ipAddress: string;
+      subId?: string;
+      timestamp?: string;
+    }[];
     existingConversions: { conversionId: string; clickId: string; eventType: string; campaignId: string }[];
     rates?: Record<string, number | undefined>;
   }
 ): UnifiedPostbackEvaluationResult {
   const validationErrors: string[] = [];
   const rates = context.rates ?? DEFAULT_EXCHANGE_RATES_TO_INR;
-  const cleanOfferId = (req.offerId || '').trim();
-  const cleanClickId = (req.clickId || '').trim();
-  const cleanEvent = (req.event || '').trim();
-  const cleanTxId = (req.txId || '').trim() || `tx_${cleanClickId || 'anon'}_${cleanEvent || 'evt'}`;
+  const cleanOfferId = sanitizeMacroParam(req.offerId);
+  const cleanCampaignId = sanitizeMacroParam(req.campaignId);
+  const cleanClickId = sanitizeMacroParam(req.clickId);
+  const cleanSubId = sanitizeMacroParam(req.subId);
+  const cleanEvent = sanitizeMacroParam(req.event);
+  const cleanTxId =
+    sanitizeMacroParam(req.txId) || `tx_${cleanClickId || 'anon'}_${cleanEvent || 'evt'}`;
 
   // 1. Check Global Postback & Method Adapter enablement
   if (!context.globalEnabled) {
@@ -1561,33 +1963,48 @@ export function evaluateUnifiedPostbackEvent(
     validationErrors.push(`Tracking method adapter "${req.method}" is disabled in Global Postback configuration.`);
   }
 
-  // 2. Resolve Campaign by Offer ID or Campaign ID
-  const campaign = context.campaigns.find(
-    (c) =>
-      c.offerId.toLowerCase() === cleanOfferId.toLowerCase() ||
-      c.id.toLowerCase() === (req.campaignId || cleanOfferId).toLowerCase()
-  );
+  // 2. Resolve Click ID first so we can auto-resolve Campaign even when offer_id is omitted
+  const matchedClick = cleanClickId
+    ? context.existingClicks.find(
+        (clk) => clk.clickId.toLowerCase() === cleanClickId.toLowerCase()
+      )
+    : undefined;
 
-  if (!campaign) {
-    validationErrors.push(`Unknown or unauthorized Offer ID "${cleanOfferId || 'EMPTY'}".`);
+  // 3. Resolve Campaign by internal Offer ID / Campaign ID, or fall back to matched Click
+  // (so if an advertiser sends their own external offer_id like "36325", Click ID still resolves our internal campaign cleanly)
+  let campaign: CampaignRecord | undefined;
+  if (cleanOfferId || cleanCampaignId) {
+    campaign = context.campaigns.find(
+      (c) =>
+        (cleanOfferId && c.offerId.toLowerCase() === cleanOfferId.toLowerCase()) ||
+        (cleanCampaignId && c.id.toLowerCase() === cleanCampaignId.toLowerCase()) ||
+        (cleanOfferId && c.id.toLowerCase() === cleanOfferId.toLowerCase())
+    );
+  }
+  if (!campaign && matchedClick) {
+    campaign = context.campaigns.find(
+      (c) => c.id.toLowerCase() === matchedClick.campaignId.toLowerCase()
+    );
   }
 
-  // 3. Resolve Click ID & trusted Click Attribution Context
-  const matchedClick = context.existingClicks.find(
-    (clk) => clk.clickId.toLowerCase() === cleanClickId.toLowerCase()
-  );
+  if (!campaign) {
+    validationErrors.push(`Unknown or unauthorized Offer ID "${cleanOfferId || cleanCampaignId || 'EMPTY'}".`);
+  }
 
   if (req.method !== 'Offer Code' && !cleanClickId) {
     validationErrors.push(`Click ID ("click_id" / "c") is required for ${req.method} attribution.`);
   }
 
-  if (req.method === 'Offer Code' && !cleanOfferId) {
+  if (req.method === 'Offer Code' && !cleanOfferId && !campaign) {
     validationErrors.push('Offer Code adapter requires a valid Offer ID or promo code.');
   }
 
-  // Never trust arbitrary client IP when a verified Click record IP exists
-  const resolvedClickIp = matchedClick?.ipAddress || '—';
-  const resolvedSubId = req.subId?.trim() || matchedClick?.subId || 'direct_s2s';
+  // Prefer verified Click IP (IPv4 or IPv6), then sanitized request IP (IPv4 or IPv6), never fail on missing/IPv6 IP
+  const clickNormalizedIp = normalizeClientIp(matchedClick?.ipAddress);
+  const reqNormalizedIp = normalizeClientIp(req.ip);
+  const resolvedClickIp = clickNormalizedIp || reqNormalizedIp || '—';
+  const ipDefaulted = !reqNormalizedIp;
+  const resolvedSubId = cleanSubId || sanitizeMacroParam(matchedClick?.subId) || 'direct_s2s';
 
   // 4. Validate Conversion Event
   if (!cleanEvent) {
@@ -1644,16 +2061,35 @@ export function evaluateUnifiedPostbackEvent(
     );
   }
 
-  // 7. Contractual Payout Calculation in INR (do not trust arbitrary untrusted payout override in production)
+  // 7. Contractual Payout & Advertiser Payout with Automatic Campaign Fallback
+  const validClientPayout = parseOptionalPayoutParam(req.payout);
   const contractualPayoutInr = campaign
     ? getCampaignUnitPayoutInINR(campaign, rates)
-    : roundPaise(Number(req.payout) || 0);
+    : roundPaise(validClientPayout ?? 0);
+
+  const campaignAdvertiserPayoutInr = campaign
+    ? getCampaignAdvertiserPayoutInINR(campaign, rates)
+    : contractualPayoutInr;
+
+  const payoutDefaultedFromCampaign =
+    validClientPayout === undefined || validClientPayout <= 0;
+  const advertiserPayoutInr = payoutDefaultedFromCampaign
+    ? campaignAdvertiserPayoutInr
+    : validClientPayout;
 
   const clientSuppliedPayoutIgnored =
     req.mode === 'production' &&
     campaign !== undefined &&
-    req.payout !== undefined &&
-    Math.abs(Number(req.payout) - contractualPayoutInr) > 0.01;
+    validClientPayout !== undefined &&
+    Math.abs(validClientPayout - contractualPayoutInr) > 0.01;
+
+  // 8. Automatic Timestamp Resolution (Conversion Timestamp + Click Timestamp Fallback)
+  const parsedConversionTs = parseFlexibleTimestamp(req.timestamp);
+  const nowIso = new Date().toISOString();
+  const timestampUtc = parsedConversionTs || nowIso;
+  const timestampDefaulted = !parsedConversionTs;
+  const clickTimestampUtc =
+    parseFlexibleTimestamp(req.clickTimestamp || matchedClick?.timestamp) || timestampUtc;
 
   const conversionStatus: 'approved' | 'pending' | 'chargeback' =
     req.status === 'rejected'
@@ -1703,16 +2139,21 @@ export function evaluateUnifiedPostbackEvent(
       adapterMethod: req.method,
       mode: req.mode,
       idempotencyKey,
-      campaignId: campaign?.id || req.campaignId || 'UNRESOLVED',
+      campaignId: campaign?.id || cleanCampaignId || 'UNRESOLVED',
       offerId: campaign?.offerId || cleanOfferId || 'UNRESOLVED',
       clickId: cleanClickId || '—',
       subId: resolvedSubId,
       event: cleanEvent || 'unknown',
       conversionStatus,
       contractualPayoutInr,
+      advertiserPayoutInr,
+      payoutDefaultedFromCampaign,
       clientSuppliedPayoutIgnored,
       resolvedClickIp,
-      timestampUtc: new Date().toISOString(),
+      ipDefaulted,
+      timestampUtc,
+      clickTimestampUtc,
+      timestampDefaulted,
       txId: cleanTxId,
     },
   };

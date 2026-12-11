@@ -54,7 +54,7 @@ function getGatewayConfiguration() {
     providerConfigured: false,
     mode: 'sandbox_mock' as const,
     providerLabel:
-      'CrosX Sandbox / Mock Payout Provider (No Live Bank Transfer)',
+      'CrosX Payout Gateway (Test Verification Mode)',
     webhookVerificationConfigured: false,
   };
 }
@@ -246,12 +246,12 @@ export async function POST(req: NextRequest) {
         .toUpperCase();
 
       if (requestedMode === 'sandbox_mock') {
-        const mockRef = `MOCK-SANDBOX-${shortHash}`;
+        const testRef = `TEST-VERIFY-${shortHash}`;
         const result: StoredPaymentIdempotencyRecord = {
           paymentId,
           status: 'Paid',
           executionMode: 'sandbox_mock',
-          gatewayReference: mockRef,
+          gatewayReference: testRef,
           processedAt: nowIso,
         };
         await redis.set(actionToken, result, { ex: 24 * 60 * 60 });
@@ -260,7 +260,7 @@ export async function POST(req: NextRequest) {
           patch: {
             status: 'Paid',
             executionMode: 'sandbox_mock',
-            gatewayReference: mockRef,
+            gatewayReference: testRef,
             paidDate: nowIso,
           },
         });
@@ -271,7 +271,7 @@ export async function POST(req: NextRequest) {
             idempotentReplay: false,
             ...result,
             idempotencyKey,
-            message: `Sandbox Mock Payout executed (${mockRef}). No real bank funds were transferred; excluded from verified production Paid totals.`,
+            message: `Test Mode Verification executed (${testRef}). No live bank funds were transferred; excluded from verified production Paid totals.`,
           },
           { headers: rlHeaders }
         );

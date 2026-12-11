@@ -29,6 +29,7 @@ import {
 } from '@/lib/crosx-logic';
 import { DataTable, type ExportColumnConfig } from '@/components/shared/data-table';
 import { StatusIndicator } from '@/components/shared/status-indicator';
+import { CampaignLogoCircle } from '@/components/shared/campaign-logo-circle';
 import { Checkbox } from '@/components/ui/controls';
 import { Card } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -119,16 +120,29 @@ export function ReportsView({ reportType }: ReportsViewProps) {
       {
         accessorKey: 'campaignId',
         header: 'Campaign',
-        cell: ({ row }) => (
-          <div>
-            <div className="font-medium text-slate-900 dark:text-slate-100">
-              {row.original.campaignName}
+        cell: ({ row }) => {
+          const matchedCamp = campaigns.find(
+            (c) => c.id === row.original.campaignId
+          );
+          return (
+            <div className="flex items-center gap-2.5">
+              <CampaignLogoCircle
+                logoDataUrl={matchedCamp?.logoAsset?.dataUrl}
+                brand={matchedCamp?.brand || row.original.campaignName}
+                name={row.original.campaignName}
+                size="xs"
+              />
+              <div>
+                <div className="font-medium text-slate-900 dark:text-slate-100">
+                  {row.original.campaignName}
+                </div>
+                <div className="font-mono text-[11px] text-slate-400">
+                  {row.original.campaignId} · {row.original.offerId || row.original.campaignId}
+                </div>
+              </div>
             </div>
-            <div className="font-mono text-[11px] text-slate-400">
-              {row.original.campaignId} · {row.original.offerId || row.original.campaignId}
-            </div>
-          </div>
-        ),
+          );
+        },
       },
       // 3. User Data
       {
@@ -263,7 +277,7 @@ export function ReportsView({ reportType }: ReportsViewProps) {
         ),
       },
     ],
-    [maskPii]
+    [maskPii, campaigns]
   );
 
   // Submission CSV Export Columns (Exact 9-column order matching primary Submission table)

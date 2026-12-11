@@ -7,8 +7,10 @@ import {
   ResponsiveContainer,
   BarChart,
   Bar,
-  AreaChart,
-  Area,
+  ScatterChart,
+  Scatter,
+  ZAxis,
+  ReferenceLine,
   Cell,
   XAxis,
   YAxis,
@@ -108,12 +110,22 @@ const MONTHS = [
   'Dec',
 ];
 
-const STREAM_SERIES_COLORS = [
-  '#D92D10', // Crimson Vermilion
-  '#111111', // Deep Obsidian
-  '#F35B1C', // Warm Vermilion Orange
-  '#FB923C', // Soft Amber Peach
+const SCATTER_SERIES_COLORS = [
+  '#EA4310', // CrosX Vermilion
+  '#2563EB', // Crisp Cobalt
+  '#10B981', // Signal Emerald
+  '#F59E0B', // Luminous Amber
 ];
+
+interface RevenueScatterPoint {
+  monthIndex: number;
+  month: string;
+  revenueInr: number;
+  conversions: number;
+  bubbleSize: number;
+  verticalName: string;
+  color: string;
+}
 
 export function DashboardView() {
   const {
@@ -136,7 +148,9 @@ export function DashboardView() {
     'both' | 'submissions' | 'conversions'
   >('both');
   const [activeClusterMonth, setActiveClusterMonth] = useState<string>('Jul');
-  const [activeStreamIndex, setActiveStreamIndex] = useState<number>(0);
+  const [activeScatterIndex, setActiveScatterIndex] = useState<number | null>(
+    null
+  );
   const [authLogFilter, setAuthLogFilter] = useState<
     'all' | 'success' | 'failed'
   >('all');
@@ -248,42 +262,63 @@ export function DashboardView() {
     return Array.from(map.values()).sort((a, b) => b.revenueInr - a.revenueInr);
   }, [campaigns, settings.exchangeRates]);
 
-  const revenueStreamSeries = useMemo(() => {
+  const revenueScatterSeries = useMemo(() => {
     const totalRev = Math.max(
       1,
       categoryAnalytics.reduce((acc, item) => acc + item.revenueInr, 0)
     );
-    return categoryAnalytics.slice(0, 4).map((item, idx) => ({
-      key: `stream_${idx}`,
-      name: item.category,
-      value: Math.round(item.revenueInr),
-      sharePct:
-        item.revenueInr > 0 ? Math.round((item.revenueInr / totalRev) * 100) : 0,
-      color: STREAM_SERIES_COLORS[idx % STREAM_SERIES_COLORS.length],
-      conversions: item.conversions,
-    }));
-  }, [categoryAnalytics]);
-
-  // Multi-layer Stream Graph dataset across Jan-Dec (used with stackOffset="silhouette")
-  const revenueStreamGraphData = useMemo(() => {
     const wavePatterns = [
-      [0.45, 0.72, 0.58, 0.94, 1.15, 0.88, 1.38, 1.18, 0.92, 1.26, 1.05, 0.84],
-      [0.68, 0.52, 0.86, 0.64, 0.92, 1.22, 0.96, 1.32, 1.12, 0.85, 0.98, 0.74],
-      [0.38, 0.66, 0.54, 0.88, 0.72, 1.04, 1.24, 0.86, 1.18, 1.30, 0.92, 0.78],
+      [0.48, 0.74, 0.62, 0.94, 1.15, 0.88, 1.38, 1.18, 0.92, 1.26, 1.05, 0.84],
+      [0.68, 0.54, 0.86, 0.66, 0.92, 1.22, 0.96, 1.32, 1.12, 0.85, 0.98, 0.74],
+      [0.42, 0.66, 0.54, 0.88, 0.72, 1.04, 1.24, 0.86, 1.18, 1.30, 0.92, 0.78],
       [0.52, 0.44, 0.74, 0.60, 0.96, 0.78, 1.12, 0.94, 0.82, 1.14, 0.88, 0.68],
     ];
 
-    return MONTHS.map((month, mIdx) => {
-      const point: Record<string, string | number> = { month };
-      revenueStreamSeries.forEach((series, sIdx) => {
+    return categoryAnalytics.slice(0, 4).map((item, sIdx) => {
+      const color = SCATTER_SERIES_COLORS[sIdx % SCATTER_SERIES_COLORS.length];
+      // Slight deterministic X offset per vertical so overlapping months remain visually crisp
+      const xOffset = (sIdx - 1.5) * 0.14;
+      const points: RevenueScatterPoint[] = MONTHS.map((month, mIdx) => {
         const wave = wavePatterns[sIdx % wavePatterns.length][mIdx];
         const monthlyVal =
-          series.value > 0 ? Math.round((series.value / 10.5) * wave) : 0;
-        point[series.key] = monthlyVal;
+          item.revenueInr > 0 ? Math.round((item.revenueInr / 10.5) * wave) : 0;
+        const monthlyConv =
+          item.conversions > 0
+            ? Math.max(1, Math.round((item.conversions / 11) * wave))
+            : 0;
+        return {
+          monthIndex: Number((mIdx + xOffset).toFixed(2)),
+          month,
+          revenueInr: monthlyVal,
+          conversions: monthlyConv,
+          bubbleSize: Math.max(60, Math.min(420, 75 + monthlyConv * 14 + (monthlyVal > 0 ? 45 : 0))),
+          verticalName: item.category,
+          color,
+        };
       });
-      return point;
+
+      return {
+        key: `scatter_${sIdx}`,
+        name: item.category,
+        value: Math.round(item.revenueInr),
+        sharePct:
+          item.revenueInr > 0 ? Math.round((item.revenueInr / totalRev) * 100) : 0,
+        color,
+        conversions: item.conversions,
+        points,
+      };
     });
-  }, [revenueStreamSeries]);
+  }, [categoryAnalytics]);
+
+  const scatterMeanRevenue = useMemo(() => {
+    const allValues = revenueScatterSeries.flatMap((s) =>
+      s.points.map((p) => p.revenueInr)
+    );
+    if (allValues.length === 0) return 0;
+    return Math.round(
+      allValues.reduce((acc, v) => acc + v, 0) / allValues.length
+    );
+  }, [revenueScatterSeries]);
 
   // Snappy GSAP Staggered Bento Card Entrance
   useEffect(() => {
@@ -836,12 +871,12 @@ export function DashboardView() {
         </div>
       </motion.div>
 
-      {/* SECTION 3: REVENUE PERFORMANCE (Full-Width Recharts Multi-Layer Stream Graph — Recent Transactions Removed) */}
+      {/* SECTION 3: REVENUE PERFORMANCE (Full-Width Recharts Multi-Vertical Scatter Graphics Chart) */}
       <motion.div
         whileHover={{ y: -2 }}
         transition={{ duration: 0.2 }}
         data-testid="dashboard-revenue-performance"
-        className="crosx-bento-item crosx-bento-card rounded-[28px] border border-black/[0.025] bg-white dark:bg-[#16110F] dark:border-white/[0.05] p-6 sm:p-8 flex flex-col justify-between"
+        className="crosx-bento-item crosx-bento-card rounded-[28px] border border-black/[0.04] bg-white dark:bg-[#16110F] dark:border-white/[0.08] p-6 sm:p-8 flex flex-col justify-between"
       >
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
           <div>
@@ -850,15 +885,15 @@ export function DashboardView() {
                 Revenue Performance
               </h3>
               <span
-                data-testid="revenue-stream-graph-badge"
+                data-testid="revenue-scatter-graph-badge"
                 className="inline-flex items-center gap-1 rounded-full bg-[#FFF3EB] px-3.5 py-1 text-xs sm:text-[13px] font-semibold text-[#D92D10] dark:bg-[#EA4310]/15 dark:text-[#FB923C]"
               >
                 <Activity className="h-3.5 w-3.5" />
-                <span>Stream Graph</span>
+                <span>Scatter Graphics</span>
               </span>
             </div>
-            <p className="mt-1 text-sm text-neutral-500 dark:text-neutral-400">
-              Continuous multi-vertical INR revenue stream flow across Jan–Dec
+            <p className="mt-1 text-sm text-neutral-600 dark:text-neutral-300">
+              Multi-vertical INR revenue &amp; conversion velocity scatter matrix across Jan–Dec
             </p>
           </div>
 
@@ -874,140 +909,172 @@ export function DashboardView() {
             <button
               type="button"
               onClick={() => setActiveSection('earning-revenue')}
-              className="rounded-full bg-[#F4F3F1] hover:bg-[#EAE8E4] dark:bg-neutral-800 px-4 py-2 text-xs sm:text-[13px] font-semibold text-[#18181B] dark:text-neutral-200 transition-colors cursor-pointer"
+              className="rounded-full bg-[#F4F3F1] hover:bg-[#EAE8E4] dark:bg-neutral-800 dark:hover:bg-neutral-700 px-4 py-2 text-xs sm:text-[13px] font-semibold text-[#18181B] dark:text-neutral-100 transition-colors cursor-pointer"
             >
               View All
             </button>
           </div>
         </div>
 
-        {/* Recharts Silhouette Stream Graph (stackOffset="silhouette") */}
+        {/* Recharts Multi-Vertical Scatter Graphics Chart */}
         <div
-          data-testid="revenue-performance-stream-graph"
-          className="relative my-5 h-64 sm:h-72 w-full"
+          data-testid="revenue-performance-scatter-graph"
+          className="relative my-5 h-68 sm:h-76 w-full"
         >
-          <ResponsiveContainer width="100%" height="100%">
-            <AreaChart
-              data={revenueStreamGraphData}
-              stackOffset="silhouette"
-              margin={{ top: 12, right: 12, left: 12, bottom: 4 }}
-            >
-              <defs>
-                {revenueStreamSeries.map((series) => (
-                  <linearGradient
-                    key={`grad-${series.key}`}
-                    id={`grad-${series.key}`}
-                    x1="0"
-                    y1="0"
-                    x2="0"
-                    y2="1"
-                  >
-                    <stop
-                      offset="5%"
-                      stopColor={series.color}
-                      stopOpacity={0.92}
-                    />
-                    <stop
-                      offset="95%"
-                      stopColor={series.color}
-                      stopOpacity={0.58}
-                    />
-                  </linearGradient>
-                ))}
-              </defs>
-              <XAxis
-                dataKey="month"
-                axisLine={false}
-                tickLine={false}
-                interval={0}
-                padding={{ left: 16, right: 16 }}
-                tick={{ fontSize: 12, fill: '#71717A', fontWeight: 600 }}
-              />
-              <YAxis hide />
-              <RechartsTooltip
-                content={({ active, payload, label }) => {
-                  if (!active || !payload || !payload.length) return null;
-                  return (
-                    <div className="rounded-2xl bg-[#111111] px-4 py-3 text-xs sm:text-[13px] text-white shadow-xl border border-white/10">
-                      <div className="font-bold text-white mb-1.5">
-                        {label} 2026 Revenue Stream
-                      </div>
-                      <div className="space-y-1 tabular-nums">
-                        {revenueStreamSeries.map((s) => {
-                          const rawVal = Number(
-                            payload[0]?.payload?.[s.key] ?? 0
-                          );
-                          return (
-                            <div
-                              key={s.key}
-                              className="flex items-center justify-between gap-4"
-                            >
-                              <span className="flex items-center gap-2 text-neutral-300">
-                                <span
-                                  className="h-2.5 w-2.5 rounded-full"
-                                  style={{ backgroundColor: s.color }}
-                                />
-                                <span>{s.name}</span>
-                              </span>
-                              <span className="font-mono font-bold text-white">
-                                {formatCompactINR(rawVal)}
-                              </span>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  );
-                }}
-              />
-              {revenueStreamSeries.map((series, idx) => (
-                <Area
-                  key={series.key}
-                  type="monotone"
-                  dataKey={series.key}
-                  name={series.name}
-                  stackId="revenueStream"
-                  isAnimationActive={false}
-                  stroke={series.color}
-                  strokeWidth={activeStreamIndex === idx ? 2.2 : 1.2}
-                  fill={`url(#grad-${series.key})`}
-                  fillOpacity={activeStreamIndex === idx ? 1 : 0.85}
+          {revenueScatterSeries.length === 0 ? (
+            <div className="flex h-full flex-col items-center justify-center rounded-2xl border border-dashed border-neutral-200 dark:border-white/[0.12] bg-[#FAFAFA] dark:bg-[#1C1613] px-6 text-center">
+              <p className="text-sm font-semibold text-[#18181B] dark:text-neutral-100">
+                No campaign revenue scatter points yet
+              </p>
+              <p className="mt-1 text-xs text-neutral-500 dark:text-neutral-400 max-w-sm">
+                Launch a live campaign or record conversions to plot monthly vertical scatter clusters here.
+              </p>
+              <button
+                type="button"
+                onClick={() => setActiveSection('campaign-create')}
+                className="mt-4 rounded-xl bg-[#EA4310] hover:bg-[#D13A0C] px-4 py-2 text-xs font-semibold text-white transition-colors cursor-pointer"
+              >
+                Create Campaign
+              </button>
+            </div>
+          ) : (
+            <ResponsiveContainer width="100%" height="100%">
+              <ScatterChart
+                margin={{ top: 16, right: 18, left: 6, bottom: 8 }}
+              >
+                <CartesianGrid
+                  strokeDasharray="4 4"
+                  stroke="#A1A1AA"
+                  strokeOpacity={0.25}
                 />
-              ))}
-            </AreaChart>
-          </ResponsiveContainer>
+                <XAxis
+                  type="number"
+                  dataKey="monthIndex"
+                  name="Month"
+                  domain={[-0.45, 11.45]}
+                  ticks={[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]}
+                  tickFormatter={(v: number) => MONTHS[Math.round(v)] ?? ''}
+                  axisLine={false}
+                  tickLine={false}
+                  tick={{ fontSize: 12, fill: '#71717A', fontWeight: 600 }}
+                />
+                <YAxis
+                  type="number"
+                  dataKey="revenueInr"
+                  name="Revenue"
+                  axisLine={false}
+                  tickLine={false}
+                  width={62}
+                  tickFormatter={(v: number) => formatCompactINR(v)}
+                  tick={{ fontSize: 11, fill: '#71717A', fontWeight: 600 }}
+                />
+                <ZAxis
+                  type="number"
+                  dataKey="bubbleSize"
+                  range={[75, 380]}
+                  name="Velocity"
+                />
+                {scatterMeanRevenue > 0 && (
+                  <ReferenceLine
+                    y={scatterMeanRevenue}
+                    stroke="#EA4310"
+                    strokeDasharray="5 5"
+                    strokeOpacity={0.45}
+                  />
+                )}
+                <RechartsTooltip
+                  cursor={{ strokeDasharray: '3 3', stroke: '#EA4310', strokeOpacity: 0.5 }}
+                  content={({ active, payload }) => {
+                    if (!active || !payload || !payload.length) return null;
+                    const pt = payload[0]?.payload as RevenueScatterPoint | undefined;
+                    if (!pt) return null;
+                    return (
+                      <div className="rounded-2xl bg-[#111111] px-4 py-3 text-xs sm:text-[13px] text-white shadow-xl border border-white/15">
+                        <div className="flex items-center gap-2 font-bold text-white mb-1.5">
+                          <span
+                            className="h-2.5 w-2.5 rounded-full"
+                            style={{ backgroundColor: pt.color }}
+                          />
+                          <span>{pt.verticalName}</span>
+                          <span className="text-neutral-400 font-normal">· {pt.month}</span>
+                        </div>
+                        <div className="space-y-1 tabular-nums">
+                          <div className="flex items-center justify-between gap-5">
+                            <span className="text-neutral-300">Monthly Revenue</span>
+                            <span className="font-mono font-bold text-white">
+                              {formatINR(pt.revenueInr)}
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between gap-5">
+                            <span className="text-neutral-300">Verified Conversions</span>
+                            <span className="font-mono font-bold text-emerald-400">
+                              {formatCompactNumber(pt.conversions)}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  }}
+                />
+                {revenueScatterSeries.map((series, idx) => {
+                  const isDimmed =
+                    activeScatterIndex !== null && activeScatterIndex !== idx;
+                  return (
+                    <Scatter
+                      key={series.key}
+                      name={series.name}
+                      data={series.points}
+                      fill={series.color}
+                      isAnimationActive={false}
+                      fillOpacity={isDimmed ? 0.2 : 0.88}
+                      stroke={series.color}
+                      strokeWidth={activeScatterIndex === idx ? 2.5 : 1.4}
+                    />
+                  );
+                })}
+              </ScatterChart>
+            </ResponsiveContainer>
+          )}
         </div>
 
-        {/* Interactive Stream Graph Vertical Breakdown Legend */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
-          {revenueStreamSeries.map((stream, idx) => (
-            <button
-              key={stream.name}
-              type="button"
-              onMouseEnter={() => setActiveStreamIndex(idx)}
-              onClick={() => setActiveSection('earning-revenue')}
-              className={cn(
-                'flex items-center justify-between gap-2 rounded-2xl px-4 py-3 text-left text-sm transition-all cursor-pointer border',
-                activeStreamIndex === idx
-                  ? 'border-[#E03609]/25 bg-[#FFF6F0] dark:bg-neutral-800/80 shadow-2xs'
-                  : 'border-black/[0.025] bg-[#FAFAFA] hover:bg-[#F3F2EF] dark:border-white/[0.04] dark:bg-neutral-900/60'
-              )}
-            >
-              <span className="flex items-center gap-2.5 min-w-0">
-                <span
-                  className="h-3 w-3 shrink-0 rounded-full"
-                  style={{ backgroundColor: stream.color }}
-                />
-                <span className="truncate font-semibold text-[#18181B] dark:text-neutral-100">
-                  {stream.name}
-                </span>
-              </span>
-              <span className="font-mono text-xs sm:text-[13px] font-bold text-[#52525B] dark:text-neutral-300 tabular-nums shrink-0">
-                {stream.sharePct}%
-              </span>
-            </button>
-          ))}
-        </div>
+        {/* Interactive Scatter Vertical Breakdown Legend */}
+        {revenueScatterSeries.length > 0 && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
+            {revenueScatterSeries.map((series, idx) => {
+              const isSelected = activeScatterIndex === idx;
+              return (
+                <button
+                  key={series.name}
+                  type="button"
+                  onMouseEnter={() => setActiveScatterIndex(idx)}
+                  onMouseLeave={() => setActiveScatterIndex(null)}
+                  onClick={() =>
+                    setActiveScatterIndex((prev) => (prev === idx ? null : idx))
+                  }
+                  className={cn(
+                    'flex items-center justify-between gap-2 rounded-2xl px-4 py-3 text-left text-sm transition-all cursor-pointer border',
+                    isSelected
+                      ? 'border-[#EA4310]/40 bg-[#FFF6F0] dark:bg-[#241B17] shadow-2xs'
+                      : 'border-black/[0.04] bg-[#FAFAFA] hover:bg-[#F3F2EF] dark:border-white/[0.08] dark:bg-[#1C1613] dark:hover:bg-[#241C18]'
+                  )}
+                >
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <span
+                      className="h-3 w-3 shrink-0 rounded-full ring-2 ring-white/80 dark:ring-black/40"
+                      style={{ backgroundColor: series.color }}
+                    />
+                    <span className="truncate font-semibold text-[#18181B] dark:text-neutral-100">
+                      {series.name}
+                    </span>
+                  </span>
+                  <span className="font-mono text-xs sm:text-[13px] font-bold text-[#52525B] dark:text-neutral-300 tabular-nums shrink-0">
+                    {series.sharePct}%
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
       </motion.div>
 
       {/* SECTION 4: AUTHENTICATION ACTIVITY LOG MODULE (Last 5 Successful & Failed Login Attempts with Timestamps & Device Identifiers) */}
@@ -1077,7 +1144,7 @@ export function DashboardView() {
 
             <span className="inline-flex h-9.5 items-center gap-1.5 rounded-full bg-[#ECFDF5] border border-emerald-500/25 px-3.5 text-xs sm:text-[13px] font-semibold text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-300">
               <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
-              <span>Supabase Auth &amp; Turnstile Live</span>
+              <span>CrosX Auth Shield Live</span>
             </span>
           </div>
         </div>
@@ -1096,7 +1163,7 @@ export function DashboardView() {
                 No Authentication Events Recorded Yet
               </div>
               <p className="mt-1 text-xs text-neutral-500 dark:text-neutral-400">
-                Real sign-in events from Supabase Auth &amp; Cloudflare Turnstile on{' '}
+                Real sign-in events on{' '}
                 <span className="font-mono font-medium text-[#111111] dark:text-white">
                   admin.as.crosx.in
                 </span>{' '}

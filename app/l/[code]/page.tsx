@@ -43,6 +43,8 @@ import type { CustomReferralShortLinkConfig } from '@/app/api/tracker/context/ro
 import { Input, Label } from '@/components/ui/input';
 import { Checkbox } from '@/components/ui/controls';
 import { ThemedSelect } from '@/components/ui/themed-select';
+import { CampaignLogoCircle } from '@/components/shared/campaign-logo-circle';
+import { CampaignProcessGuide } from '@/components/shared/campaign-process-guide';
 import { toast } from 'sonner';
 
 const LOCAL_REFERRAL_SHORT_LINKS_KEY = 'crosx_short_referral_links_v1';
@@ -90,7 +92,7 @@ export default function ShortCampaignSubmissionPage() {
   const [serverTemplates, setServerTemplates] = useState<TemplateRecord[]>([]);
   const [customReferralConfig, setCustomReferralConfig] =
     useState<CustomReferralShortLinkConfig | null>(null);
-  const [clientIp, setClientIp] = useState<string>('103.21.244.14');
+  const [clientIp, setClientIp] = useState<string>('0.0.0.0');
   const [clientOs, setClientOs] = useState<string>('Android 15');
   const [clientDevice, setClientDevice] = useState<
     'Mobile' | 'Desktop' | 'Tablet'
@@ -203,7 +205,7 @@ export default function ShortCampaignSubmissionPage() {
       .then((data) => {
         if (!active || !data?.ok) return;
         if (data.clientContext) {
-          setClientIp(data.clientContext.resolvedIp || '103.21.244.14');
+          setClientIp(data.clientContext.resolvedIp || '0.0.0.0');
           setClientOs(data.clientContext.os || 'Android 15');
           setClientDevice(data.clientContext.device || 'Mobile');
         }
@@ -688,6 +690,32 @@ export default function ShortCampaignSubmissionPage() {
 
       {/* Main Content Container */}
       <main className="relative z-10 mx-auto w-full max-w-[1140px] px-4 sm:px-6 pt-6 pb-16">
+        {loadingCatalog && !resolvedCampaign && (
+          <div className="mx-auto max-w-md pt-10">
+            <div className="izanagi-floating-frame rounded-[28px] p-3">
+              <div className="rounded-[22px] bg-white p-8 text-center space-y-4 border border-black/[0.04]">
+                <div className="flex justify-center">
+                  <CampaignLogoCircle
+                    brand="CrosX"
+                    name="CrosX Rewards"
+                    size="lg"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <h2 className="font-display text-lg font-bold text-[#111111]">
+                    Loading Campaign Offer...
+                  </h2>
+                  <p className="text-xs text-neutral-500">
+                    Verifying offer details and cashback terms for{' '}
+                    <span className="font-mono font-semibold text-[#111111]">
+                      /l/{shortCode}
+                    </span>
+                  </p>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
         {resolvedCampaign && (
           <motion.div
             initial={prefersReducedMotion ? false : 'hidden'}
@@ -700,6 +728,15 @@ export default function ShortCampaignSubmissionPage() {
               variants={itemFadeUpVariants}
               className="mx-auto max-w-2xl text-center space-y-4"
             >
+              <div className="flex justify-center">
+                <CampaignLogoCircle
+                  logoDataUrl={resolvedCampaign.logoAsset?.dataUrl}
+                  brand={resolvedCampaign.brand}
+                  name={resolvedCampaign.name}
+                  size="xl"
+                />
+              </div>
+
               <div className="inline-flex items-center gap-2 rounded-full border border-black/[0.07] bg-white/85 backdrop-blur-md px-4 py-1.5 text-[11px] font-semibold tracking-wide text-neutral-700 shadow-2xs">
                 <span>
                   {resolvedCampaign.brand} · {resolvedCampaign.category} · Offer{' '}
@@ -735,14 +772,23 @@ export default function ShortCampaignSubmissionPage() {
                 <div className="lg:col-span-5 bg-gradient-to-b from-[#FAF7F5] via-[#FFF9F5] to-[#FDF4F8] border-b lg:border-b-0 lg:border-r border-neutral-200/75 p-6 sm:p-8 flex flex-col justify-between gap-6">
                   <div className="space-y-6">
                     {/* Brand & Short Link Header */}
-                    <div className="flex items-center justify-between gap-2 text-xs text-neutral-500">
-                      <span className="font-semibold text-[#111111]">
-                        {resolvedCampaign.brand} Official Offer
-                      </span>
-                      <span>·</span>
-                      <span className="font-mono text-[11px] text-neutral-500">
-                        /l/{shortCode}
-                      </span>
+                    <div className="flex items-center justify-between gap-3 text-xs text-neutral-500">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <CampaignLogoCircle
+                          logoDataUrl={resolvedCampaign.logoAsset?.dataUrl}
+                          brand={resolvedCampaign.brand}
+                          name={resolvedCampaign.name}
+                          size="sm"
+                        />
+                        <div className="min-w-0">
+                          <span className="block font-semibold text-[#111111] truncate">
+                            {resolvedCampaign.brand} Official Offer
+                          </span>
+                          <span className="font-mono text-[11px] text-neutral-500">
+                            /l/{shortCode}
+                          </span>
+                        </div>
+                      </div>
                     </div>
 
                     {/* UPI Cashback Reward Spotlight Card */}
@@ -803,71 +849,11 @@ export default function ShortCampaignSubmissionPage() {
                       </motion.div>
                     )}
 
-                    {/* 3-Step Cashback Progression Guide */}
-                    <div className="space-y-3 pt-1">
-                      <div className="text-xs font-bold text-[#111111]">
-                        How Your Cashback Works
-                      </div>
-
-                      <div className="space-y-2.5 text-xs">
-                        <motion.div
-                          whileHover={{ x: 3 }}
-                          transition={{ duration: 0.16 }}
-                          className="flex items-start gap-3 rounded-xl bg-white/90 border border-neutral-200/70 p-3"
-                        >
-                          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-[#FF3B00] font-mono text-[11px] font-bold text-white">
-                            01
-                          </span>
-                          <div>
-                            <div className="font-semibold text-[#111111]">
-                              Enter UPI ID &amp; Details
-                            </div>
-                            <p className="text-[11px] text-neutral-500 mt-0.5">
-                              Your UPI ID is linked as your unique Click ID for
-                              automatic payout tracking.
-                            </p>
-                          </div>
-                        </motion.div>
-
-                        <motion.div
-                          whileHover={{ x: 3 }}
-                          transition={{ duration: 0.16 }}
-                          className="flex items-start gap-3 rounded-xl bg-white/75 border border-neutral-200/60 p-3"
-                        >
-                          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-neutral-900 font-mono text-[11px] font-bold text-white">
-                            02
-                          </span>
-                          <div>
-                            <div className="font-semibold text-[#111111]">
-                              Complete {friendlyPayableEventName}
-                            </div>
-                            <p className="text-[11px] text-neutral-500 mt-0.5">
-                              {resolvedCampaign.conversionCondition ||
-                                `Finish ${friendlyPayableEventName} on ${resolvedCampaign.brand} after redirection.`}
-                            </p>
-                          </div>
-                        </motion.div>
-
-                        <motion.div
-                          whileHover={{ x: 3 }}
-                          transition={{ duration: 0.16 }}
-                          className="flex items-start gap-3 rounded-xl bg-white/75 border border-neutral-200/60 p-3"
-                        >
-                          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-emerald-600 font-mono text-[11px] font-bold text-white">
-                            03
-                          </span>
-                          <div>
-                            <div className="font-semibold text-[#111111]">
-                              Instant UPI Settlement
-                            </div>
-                            <p className="text-[11px] text-neutral-500 mt-0.5">
-                              Track live milestone confirmation anytime on the
-                              Lead Status Tracker.
-                            </p>
-                          </div>
-                        </motion.div>
-                      </div>
-                    </div>
+                    {/* Step-by-Step Campaign Process & Custom Warning Notice */}
+                    <CampaignProcessGuide
+                      campaign={resolvedCampaign}
+                      heading="How Your Cashback Works"
+                    />
                   </div>
 
                   {/* Bottom Trust Footnote */}

@@ -233,8 +233,8 @@ export function DataTable<T extends Record<string, unknown>>({
 
   return (
     <div className="w-full space-y-[1.35rem]">
-      {/* Filter & Controls Bento Toolbar — Spacious Fluid % Layout, Minimal 0.5px Hairline Border & High-Readability REM Typography */}
-      <div className="flex w-full flex-col gap-[1rem] rounded-[1.75rem] border-[0.5px] border-black/[0.018] bg-white/95 backdrop-blur-md p-[1.25rem] sm:p-[1.5rem] shadow-[0_10px_28px_-10px_rgba(32,12,4,0.04)] lg:flex-row lg:items-center lg:justify-between dark:border-white/[0.035] dark:bg-[#171210]/95">
+      {/* Filter & Controls Bento Toolbar */}
+      <div className="flex w-full flex-col gap-3 rounded-2xl border border-black/[0.04] bg-white/95 backdrop-blur-md p-3 sm:p-4 shadow-[0_8px_22px_-10px_rgba(32,12,4,0.04)] lg:flex-row lg:items-center lg:justify-between dark:border-white/[0.06] dark:bg-[#171210]/95">
         <div className="flex flex-1 flex-wrap items-center gap-[0.75rem]">
           <div className="relative w-full sm:w-[22rem] max-w-full">
             <Search className="pointer-events-none absolute left-[1.125rem] top-1/2 h-[1.05rem] w-[1.05rem] -translate-y-1/2 text-[#D95B16]" />
@@ -243,7 +243,7 @@ export function DataTable<T extends Record<string, unknown>>({
               placeholder={searchPlaceholder}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="pl-[2.75rem] pr-[2.5rem] h-[2.875rem] w-full rounded-full border-[0.5px] border-black/[0.03] bg-[#FAF8F5] text-[0.9375rem] font-medium focus:bg-white focus:border-[#E03609]"
+              className="pl-[2.75rem] pr-[2.5rem] h-[2.875rem] w-full rounded-full border border-black/[0.07] bg-[#FAF8F5] text-[0.9375rem] font-medium text-[#111111] placeholder:text-[#6B7280] focus:bg-white focus:border-[#E03609] dark:border-white/[0.14] dark:bg-[#1B1512] dark:text-[#F8FAFC] dark:placeholder:text-[#A1A1AA] dark:focus:bg-[#241C18] dark:focus:border-[#FB7A24]"
             />
             {searchQuery && (
               <button
@@ -401,8 +401,8 @@ export function DataTable<T extends Record<string, unknown>>({
         </div>
       )}
 
-      {/* Bento Table Surface — Minimized 0.5px Border & Expanded Fluid % Layout */}
-      <div className="crosx-bento-card w-full overflow-hidden rounded-[1.85rem] border-[0.5px] border-black/[0.016] bg-white dark:border-white/[0.035] dark:bg-[#171210]">
+      {/* Bento Table Surface — Slim Border & Full-Width Fluid Layout */}
+      <div className="crosx-bento-card w-full overflow-hidden rounded-2xl border border-black/[0.04] bg-white dark:border-white/[0.06] dark:bg-[#171210]">
         {error ? (
           <div className="flex flex-col items-center justify-center px-[1.75rem] py-[4rem] text-center">
             <div className="mb-[0.75rem] flex h-[3rem] w-[3rem] items-center justify-center rounded-full bg-rose-500/10 text-rose-600 dark:text-rose-400">
@@ -571,15 +571,15 @@ export function DataTable<T extends Record<string, unknown>>({
           </div>
         )}
 
-        {/* Expanded, Spacious Luxury Pill Pagination Footer with Reduced 0.5px Hairline Borders */}
+        {/* Slim-Edge, High-Readability Pagination Footer */}
         {!isLoading && !tableRefreshing && !error && table.getRowModel().rows.length > 0 && (
           <div
             data-testid="data-table-pagination"
-            className="crosx-pagination-surface flex w-full flex-col gap-[1.35rem] bg-[#FAF8F5]/95 xl:flex-row xl:items-center xl:justify-between dark:bg-neutral-900/65"
+            className="crosx-pagination-surface flex w-full flex-col gap-3 bg-[#FAF8F5]/95 xl:flex-row xl:items-center xl:justify-between dark:bg-neutral-900/65"
           >
-            <div className="flex flex-wrap items-center gap-[0.75rem] text-[0.95rem] text-[#3F3F46] dark:text-neutral-300 tabular-nums">
+            <div className="flex flex-wrap items-center gap-2 text-sm sm:text-[0.95rem] text-[#27272A] dark:text-neutral-200 tabular-nums">
               <span className="font-medium">Showing</span>
-              <span className="rounded-full bg-white px-[1.15rem] py-[0.45rem] text-[0.95rem] font-bold text-[#111111] shadow-2xs border-[0.5px] border-black/[0.02] dark:bg-neutral-800 dark:border-white/[0.04] dark:text-white">
+              <span className="rounded-lg bg-white px-2.5 py-1 text-sm sm:text-[0.95rem] font-bold text-[#111111] shadow-2xs border border-black/[0.06] dark:bg-neutral-800 dark:border-white/[0.08] dark:text-white">
                 {currentPageIndex * table.getState().pagination.pageSize + 1}–
                 {Math.min(
                   (currentPageIndex + 1) * table.getState().pagination.pageSize,
@@ -587,19 +587,19 @@ export function DataTable<T extends Record<string, unknown>>({
                 )}
               </span>
               <span className="font-medium">of</span>
-              <span className="text-[1.05rem] font-bold text-[#111111] dark:text-white">
+              <span className="text-base font-bold text-[#111111] dark:text-white">
                 {filteredData.length}
               </span>
               <span className="font-medium">records</span>
-              <span className="inline-flex items-center rounded-full bg-[#EFEAE2]/85 px-[1rem] py-[0.375rem] font-mono text-[0.825rem] font-semibold text-[#52525B] dark:bg-neutral-800 dark:text-neutral-300">
+              <span className="inline-flex items-center rounded-lg bg-[#EFEAE2]/90 px-2.5 py-1 font-mono text-xs sm:text-sm font-semibold text-[#3F3F46] dark:bg-neutral-800 dark:text-neutral-200">
                 Page {currentPageIndex + 1} of {totalPages}
               </span>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between sm:justify-end gap-[1.25rem]">
-              <div className="flex items-center gap-[0.85rem] text-[0.95rem] text-[#3F3F46] dark:text-neutral-300">
-                <span className="font-semibold whitespace-nowrap">Rows per page</span>
-                <div className="w-[9.75rem]">
+            <div className="flex flex-wrap items-center justify-between sm:justify-end gap-3">
+              <div className="flex items-center gap-2 text-sm text-[#27272A] dark:text-neutral-200">
+                <span className="font-semibold whitespace-nowrap">Rows</span>
+                <div className="w-[7.5rem]">
                   <ThemedSelect
                     ariaLabel="Rows per page"
                     size="default"
@@ -607,24 +607,24 @@ export function DataTable<T extends Record<string, unknown>>({
                     value={String(table.getState().pagination.pageSize)}
                     onValueChange={(val) => table.setPageSize(Number(val))}
                     options={PAGE_SIZE_OPTIONS}
-                    triggerClassName="h-[3rem] text-[0.9375rem] font-semibold bg-white border-[0.5px] border-black/[0.022]"
+                    triggerClassName="h-10 text-sm font-semibold bg-white border border-black/[0.06]"
                   />
                 </div>
               </div>
 
-              {/* Interactive Expanded Numbered Pill Pagination Controls with Reduced 0.5px Border */}
+              {/* Compact Edge-Border Pill Pagination Controls with Crisp Larger Labels */}
               <div
                 aria-label="Pagination Navigation"
-                className="crosx-pagination-pill-rail inline-flex items-center gap-[0.55rem] rounded-full bg-white p-[0.45rem] dark:bg-[#171210]"
+                className="crosx-pagination-pill-rail inline-flex items-center gap-1 rounded-full bg-white p-1 dark:bg-[#171210]"
               >
                 <button
                   type="button"
                   aria-label="Previous page"
                   onClick={() => table.previousPage()}
                   disabled={!table.getCanPreviousPage()}
-                  className="inline-flex h-[3rem] items-center justify-center gap-[0.45rem] rounded-full px-[1.2rem] text-[0.9375rem] font-semibold text-[#27272A] transition-all hover:bg-[#F5EFEA] hover:text-[#111111] disabled:pointer-events-none disabled:opacity-35 dark:text-neutral-300 dark:hover:bg-neutral-800 dark:hover:text-white cursor-pointer"
+                  className="inline-flex h-10 items-center justify-center gap-1 rounded-full px-3 text-sm font-semibold text-[#18181B] transition-all hover:bg-[#F5EFEA] disabled:pointer-events-none disabled:opacity-35 dark:text-neutral-200 dark:hover:bg-neutral-800 cursor-pointer"
                 >
-                  <ChevronLeft className="h-[1.15rem] w-[1.15rem]" />
+                  <ChevronLeft className="h-4 w-4" />
                   <span>Prev</span>
                 </button>
 
@@ -633,7 +633,7 @@ export function DataTable<T extends Record<string, unknown>>({
                     return (
                       <span
                         key={item}
-                        className="px-[0.65rem] text-[1rem] font-semibold text-[#71717A] select-none"
+                        className="px-1.5 text-sm font-semibold text-[#71717A] select-none"
                       >
                         …
                       </span>
@@ -648,10 +648,10 @@ export function DataTable<T extends Record<string, unknown>>({
                       aria-current={isActivePage ? 'page' : undefined}
                       onClick={() => table.setPageIndex(item)}
                       className={cn(
-                        'inline-flex h-[3rem] min-w-[3rem] items-center justify-center rounded-full px-[1.1rem] text-[0.95rem] font-bold tabular-nums transition-all cursor-pointer',
+                        'inline-flex h-10 min-w-10 items-center justify-center rounded-full px-3 text-sm font-bold tabular-nums transition-all cursor-pointer',
                         isActivePage
-                          ? 'bg-gradient-to-r from-[#B9160A] via-[#E03609] to-[#F35B1C] text-white shadow-[0_6px_16px_-2px_rgba(217,45,16,0.48)]'
-                          : 'text-[#3F3F46] hover:bg-[#F5EFEA] hover:text-[#111111] dark:text-neutral-300 dark:hover:bg-neutral-800'
+                          ? 'bg-gradient-to-r from-[#B9160A] via-[#E03609] to-[#F35B1C] text-white shadow-[0_4px_12px_-2px_rgba(217,45,16,0.45)]'
+                          : 'text-[#27272A] hover:bg-[#F5EFEA] hover:text-[#111111] dark:text-neutral-200 dark:hover:bg-neutral-800'
                       )}
                     >
                       {item + 1}
@@ -664,10 +664,10 @@ export function DataTable<T extends Record<string, unknown>>({
                   aria-label="Next page"
                   onClick={() => table.nextPage()}
                   disabled={!table.getCanNextPage()}
-                  className="inline-flex h-[3rem] items-center justify-center gap-[0.45rem] rounded-full px-[1.2rem] text-[0.9375rem] font-semibold text-[#27272A] transition-all hover:bg-[#F5EFEA] hover:text-[#111111] disabled:pointer-events-none disabled:opacity-35 dark:text-neutral-300 dark:hover:bg-neutral-800 dark:hover:text-white cursor-pointer"
+                  className="inline-flex h-10 items-center justify-center gap-1 rounded-full px-3 text-sm font-semibold text-[#18181B] transition-all hover:bg-[#F5EFEA] disabled:pointer-events-none disabled:opacity-35 dark:text-neutral-200 dark:hover:bg-neutral-800 cursor-pointer"
                 >
                   <span>Next</span>
-                  <ChevronRight className="h-[1.15rem] w-[1.15rem]" />
+                  <ChevronRight className="h-4 w-4" />
                 </button>
               </div>
             </div>

@@ -44,7 +44,13 @@ import {
   roundPaise,
   validateAndNormalizeUpiId,
   maskIpAddress,
+  isValidIPv4,
+  isValidIPv6,
+  ipv6ToBigInt,
+  normalizeClientIp,
   isValidIPv4OrCIDR,
+  sanitizeMacroParam,
+  parseOptionalPayoutParam,
   isAutomatedOrBotUserAgent,
   evaluateUniversalTrackerOpenEvent,
   evaluateUnifiedPostbackEvent,
@@ -269,7 +275,21 @@ function readDiskOperationalVault(): BackendOperationalStore | null {
   }
 }
 
+const L1_STORE_TTL_MS = 12_000;
+const L2_REDIS_STORE_TTL_SECONDS = 45;
+let l1CachedStore: { data: BackendOperationalStore; expiresAt: number } | null = null;
+let inflightStoreLoad: Promise<BackendOperationalStore> | null = null;
+
+export function invalidateBackendMemoryCache(): void {
+  l1CachedStore = null;
+}
+
 function writeDiskOperationalVault(store: BackendOperationalStore): void {
+  // Immediately warm L1 memory cache so post-write reads are <1ms
+  l1CachedStore = {
+    data: structuredClone(store),
+    expiresAt: Date.now() + L1_STORE_TTL_MS,
+  };
   try {
     fs.writeFileSync(
       DISK_OPERATIONAL_VAULT_PATH,
@@ -279,6 +299,14 @@ function writeDiskOperationalVault(store: BackendOperationalStore): void {
   } catch {
     // Ignore disk write errors on read-only file systems
   }
+  // Best-effort non-blocking Redis warm write-through
+  setRedisCache(
+    REDIS_CACHE_KEYS.BACKEND_SNAPSHOT,
+    store,
+    L2_REDIS_STORE_TTL_SECONDS
+  ).catch(() => {
+    // Ignore when Redis env is unavailable in local tests
+  });
 }
 
 // ============================================================================
@@ -336,7 +364,12 @@ function mapRowToCampaign(row: Record<string, unknown>): CampaignRecord {
     endDate: String(row.end_date || '2026-12-31'),
     totalCap: Number(row.total_cap ?? 10000),
     unlimitedCap: false,
-    logoAsset: null,
+    logoAsset:
+      row.preview_url &&
+      typeof row.preview_url === 'object' &&
+      typeof (row.preview_url as { dataUrl?: unknown }).dataUrl === 'string'
+        ? (row.preview_url as CampaignRecord['logoAsset'])
+        : null,
     trackingMethod: (row.attribution_method as TrackingMethod) || 'S2S',
     trackingUrl: String(
       row.tracking_url || 'https://admin.as.crosx.in/api/tracking/engine'
@@ -712,15 +745,51 @@ function mapRowToBilling(row: Record<string, unknown>): BillingTransactionRecord
 }
 
 /**
- * Queries all operational tracking tables from Supabase PostgreSQL and constructs
- * a fresh request-scoped BackendOperationalStore.
+ * High-speed tiered loader:
+ * 1. L1 In-Memory Hot Cache (<1ms, 12s TTL)
+ * 2. In-flight Request Coalescing (prevents thundering herd on concurrent loads)
+ * 3. L2 Redis Hot Snapshot Cache (~5-15ms, 45s TTL)
+ * 4. Primary persistent tables fallback (populates L1 + L2 automatically)
  */
-export async function loadBackendStoreFromSupabase(): Promise<BackendOperationalStore> {
-  const store = readDiskOperationalVault() || createEmptyBackendStore();
-  const supabase = getSupabaseServerClient();
-  if (!supabase) {
-    return store;
+export async function loadBackendStoreFromSupabase(
+  forceRefresh = false
+): Promise<BackendOperationalStore> {
+  if (!forceRefresh && l1CachedStore && Date.now() < l1CachedStore.expiresAt) {
+    return structuredClone(l1CachedStore.data);
   }
+
+  if (!forceRefresh && inflightStoreLoad) {
+    const shared = await inflightStoreLoad;
+    return structuredClone(shared);
+  }
+
+  const runLoad = async (): Promise<BackendOperationalStore> => {
+    if (!forceRefresh) {
+      try {
+        const redisHit = await getRedisCache<BackendOperationalStore>(
+          REDIS_CACHE_KEYS.BACKEND_SNAPSHOT
+        );
+        if (redisHit && Array.isArray(redisHit.campaigns)) {
+          l1CachedStore = {
+            data: structuredClone(redisHit),
+            expiresAt: Date.now() + L1_STORE_TTL_MS,
+          };
+          return redisHit;
+        }
+      } catch {
+        // Fall through cleanly when Redis is not configured in unit tests
+      }
+    }
+
+    const store = readDiskOperationalVault() || createEmptyBackendStore();
+    const supabase = getSupabaseServerClient();
+    if (!supabase) {
+      l1CachedStore = {
+        data: structuredClone(store),
+        expiresAt: Date.now() + L1_STORE_TTL_MS,
+      };
+      return store;
+    }
 
   try {
     const [
@@ -984,7 +1053,28 @@ export async function loadBackendStoreFromSupabase(): Promise<BackendOperational
     // Return clean store if tables are still being provisioned
   }
 
+  l1CachedStore = {
+    data: structuredClone(store),
+    expiresAt: Date.now() + L1_STORE_TTL_MS,
+  };
+  setRedisCache(
+    REDIS_CACHE_KEYS.BACKEND_SNAPSHOT,
+    store,
+    L2_REDIS_STORE_TTL_SECONDS
+  ).catch(() => {
+    // Ignore non-fatal Redis write errors
+  });
+
   return store;
+  };
+
+  inflightStoreLoad = runLoad();
+  try {
+    const loaded = await inflightStoreLoad;
+    return structuredClone(loaded);
+  } finally {
+    inflightStoreLoad = null;
+  }
 }
 
 async function persistActivityLogToSupabase(
@@ -1085,6 +1175,7 @@ async function persistReportSnapshotToSupabase(
 }
 
 async function safeInvalidateRedisCaches(): Promise<void> {
+  invalidateBackendMemoryCache();
   try {
     await invalidateSupabaseReadCaches();
   } catch {
@@ -1107,20 +1198,52 @@ export function ipv4ToUint32(ip: string): number | null {
 }
 
 export function isIpMatchingCidrOrExact(ip: string, cidrOrIp: string): boolean {
-  const cleanIp = ip.trim();
-  const cleanRule = cidrOrIp.trim();
+  const normalizedIp = normalizeClientIp(ip) || ip.trim().toLowerCase();
+  const cleanRule = cidrOrIp.trim().toLowerCase();
+  if (!normalizedIp || !cleanRule) return false;
+
   if (!cleanRule.includes('/')) {
-    return cleanIp === cleanRule;
+    const normalizedRule = normalizeClientIp(cleanRule) || cleanRule;
+    if (normalizedIp === normalizedRule) return true;
+    const ipV6 = ipv6ToBigInt(normalizedIp);
+    const ruleV6 = ipv6ToBigInt(normalizedRule);
+    if (ipV6 !== null && ruleV6 !== null) {
+      return ipV6 === ruleV6;
+    }
+    return false;
   }
+
   const [networkStr, prefixStr] = cleanRule.split('/');
+  if (!/^\d{1,3}$/.test(prefixStr)) return false;
   const prefix = Number(prefixStr);
-  if (!Number.isInteger(prefix) || prefix < 0 || prefix > 32) return false;
-  const ipNum = ipv4ToUint32(cleanIp);
-  const netNum = ipv4ToUint32(networkStr);
-  if (ipNum === null || netNum === null) return false;
-  if (prefix === 0) return true;
-  const mask = (0xffffffff << (32 - prefix)) >>> 0;
-  return (ipNum & mask) >>> 0 === (netNum & mask) >>> 0;
+
+  // IPv4 CIDR (/0 - /32)
+  if (isValidIPv4(networkStr)) {
+    if (!Number.isInteger(prefix) || prefix < 0 || prefix > 32) return false;
+    const ipNum = ipv4ToUint32(normalizedIp);
+    const netNum = ipv4ToUint32(networkStr);
+    if (ipNum === null || netNum === null) return false;
+    if (prefix === 0) return true;
+    const mask = (0xffffffff << (32 - prefix)) >>> 0;
+    return (ipNum & mask) >>> 0 === (netNum & mask) >>> 0;
+  }
+
+  // IPv6 CIDR (/0 - /128)
+  if (isValidIPv6(networkStr)) {
+    if (!Number.isInteger(prefix) || prefix < 0 || prefix > 128) return false;
+    let ipV6 = ipv6ToBigInt(normalizedIp);
+    // Allow matching IPv4-mapped IPv6 CIDR like ::ffff:185.220.101.0/120 against unwrapped IPv4
+    if (ipV6 === null && isValidIPv4(normalizedIp)) {
+      ipV6 = ipv6ToBigInt(`::ffff:${normalizedIp}`);
+    }
+    const netV6 = ipv6ToBigInt(networkStr);
+    if (ipV6 === null || netV6 === null) return false;
+    if (prefix === 0) return true;
+    const shift = BigInt(128 - prefix);
+    return (ipV6 >> shift) === (netV6 >> shift);
+  }
+
+  return false;
 }
 
 export function verifyPostbackIpWhitelist(
@@ -1289,21 +1412,30 @@ export function resolveTrackingRequestMetadata(req: NextRequest): {
   browser: string;
   country: string;
 } {
+  const cfIp = req.headers.get('cf-connecting-ip');
   const xff = req.headers.get('x-forwarded-for');
   const realIp = req.headers.get('x-real-ip');
   let ip = '';
   let ipSource = 'Server Edge Socket';
 
-  if (xff) {
-    const firstHop = xff.split(',')[0]?.trim() || '';
-    if (isValidIPv4OrCIDR(firstHop)) {
-      ip = firstHop;
-      ipSource = 'Trusted Reverse Proxy (X-Forwarded-For Hop 0)';
+  const normalizedCf = normalizeClientIp(cfIp);
+  if (normalizedCf) {
+    ip = normalizedCf;
+    ipSource = 'Cloudflare Edge (CF-Connecting-IP · IPv4/IPv6)';
+  }
+  if (!ip && xff) {
+    const normalizedXff = normalizeClientIp(xff);
+    if (normalizedXff) {
+      ip = normalizedXff;
+      ipSource = 'Trusted Reverse Proxy (X-Forwarded-For Hop 0 · IPv4/IPv6)';
     }
   }
-  if (!ip && realIp && isValidIPv4OrCIDR(realIp.trim())) {
-    ip = realIp.trim();
-    ipSource = 'Trusted Reverse Proxy (X-Real-IP)';
+  if (!ip && realIp) {
+    const normalizedReal = normalizeClientIp(realIp);
+    if (normalizedReal) {
+      ip = normalizedReal;
+      ipSource = 'Trusted Reverse Proxy (X-Real-IP · IPv4/IPv6)';
+    }
   }
   if (!ip) {
     ip = '185.220.101.42';
@@ -1999,7 +2131,7 @@ export async function processTrackingPostbackIngestion(
     offerId?: string;
     campaignId?: string;
     event?: string;
-    payout?: number;
+    payout?: number | string;
     status?: 'approved' | 'verified' | 'pending' | 'rejected';
     txnId?: string;
     txId?: string;
@@ -2008,6 +2140,8 @@ export async function processTrackingPostbackIngestion(
     offerCode?: string;
     callbackUrl?: string;
     ip: string;
+    clientIp?: string;
+    timestamp?: string | number;
     enforceIpWhitelist?: boolean;
     providedSignature?: string | null;
     requireSignature?: boolean;
@@ -2044,28 +2178,79 @@ export async function processTrackingPostbackIngestion(
   const protocol: TrackingMethod = input.method || input.protocol || 'S2S';
   const mode = input.mode || 'production';
 
-  const targetKey = (input.offerId || input.campaignId || '').trim().toLowerCase();
-  const matchedCamp =
-    store.campaigns.find(
-      (c) =>
-        c.id.toLowerCase() === targetKey ||
-        c.offerId.toLowerCase() === targetKey
-    ) || store.campaigns[0];
+  // Sanitize any unreplaced macro tokens like "{click_id}", "{payout}", "{ip}", "{timestamp}", "{sub_id}"
+  const cleanClickId = sanitizeMacroParam(input.clickId);
+  const cleanUpiId = sanitizeMacroParam(input.upiId);
+  const cleanOfferId = sanitizeMacroParam(input.offerId);
+  const cleanCampaignId = sanitizeMacroParam(input.campaignId);
+  const cleanSubId = sanitizeMacroParam(input.subId);
+  const cleanEventInput = sanitizeMacroParam(input.event);
+  const cleanTxIdInput = sanitizeMacroParam(input.txId || input.txnId);
+  const cleanOfferCode = sanitizeMacroParam(input.offerCode);
+  const cleanPayout = parseOptionalPayoutParam(input.payout);
 
-  const resolvedOfferId =
-    input.offerId?.trim() || matchedCamp?.offerId || '';
-  const resolvedCampaignId =
-    input.campaignId?.trim() || matchedCamp?.id || '';
+  // Match Click or Submission first so Campaign auto-resolves even when client does NOT pass offer_id
+  const clickLookupKey = (cleanClickId || cleanUpiId).toLowerCase();
+  const matchedClickRecord = clickLookupKey
+    ? store.clicks.find((clk) => clk.clickId.toLowerCase() === clickLookupKey)
+    : undefined;
+  const matchedSubmissionRecord = clickLookupKey
+    ? store.submissions.find(
+        (sub) =>
+          (sub.clickId !== '—' && sub.clickId.toLowerCase() === clickLookupKey) ||
+          (sub.userData?.upi_id &&
+            String(sub.userData.upi_id).trim().toLowerCase() === clickLookupKey)
+      )
+    : undefined;
+
+  const targetKey = (cleanOfferId || cleanCampaignId).toLowerCase();
+  const directMatchedCamp = targetKey
+    ? store.campaigns.find(
+        (c) =>
+          c.id.toLowerCase() === targetKey ||
+          c.offerId.toLowerCase() === targetKey
+      )
+    : undefined;
+  const clickMatchedCamp = matchedClickRecord
+    ? store.campaigns.find(
+        (c) => c.id.toLowerCase() === matchedClickRecord.campaignId.toLowerCase()
+      )
+    : undefined;
+  const subMatchedCamp = matchedSubmissionRecord
+    ? store.campaigns.find(
+        (c) => c.id.toLowerCase() === matchedSubmissionRecord.campaignId.toLowerCase()
+      )
+    : undefined;
+
+  // Prefer exact internal CrosX match if provided; otherwise resolve via Click/Submission attribution
+  // so foreign advertiser offer_ids (e.g. offer_id=36325) NEVER cause an unidentified campaign!
+  const matchedCamp =
+    directMatchedCamp || clickMatchedCamp || subMatchedCamp || store.campaigns[0];
+
+  // Always preserve our internal CrosX Offer ID & Campaign ID in reports/ledgers
+  const resolvedOfferId = matchedCamp?.offerId || cleanOfferId || '';
+  const resolvedCampaignId = matchedCamp?.id || cleanCampaignId || '';
   const resolvedEvent =
-    (input.event || '').trim() ||
-    matchedCamp?.conversionEvents[0]?.identifier ||
+    cleanEventInput ||
+    matchedCamp?.payableEventId ||
+    matchedCamp?.conversionEvents?.[0]?.identifier ||
     'kyc_approved';
   const resolvedTxId =
-    (input.txId || input.txnId || '').trim() ||
-    `tx_${input.clickId || 's2s'}_${Date.now()}`;
+    cleanTxIdInput || `tx_${cleanClickId || 's2s'}_${Date.now()}`;
+
+  // Dual-stack IPv4 & IPv6 resolution:
+  // - serverRequestIp is always checked for IP Whitelist ACL
+  // - clientPassedIp (from &ip={ip}) is accepted if valid IPv4 or IPv6; otherwise automatically falls back to click/submission/server IP
+  const serverRequestIp = normalizeClientIp(input.ip) || '185.220.101.42';
+  const clientPassedIp = normalizeClientIp(input.clientIp);
+  const fallbackEventIp =
+    clientPassedIp ||
+    normalizeClientIp(matchedClickRecord?.ipAddress) ||
+    normalizeClientIp(matchedSubmissionRecord?.ipAddress) ||
+    serverRequestIp;
 
   const shouldEnforceIp = Boolean(input.enforceIpWhitelist);
-  const ipVerification = verifyPostbackIpWhitelist(input.ip, store.ipWhitelist);
+  const ipVerification = verifyPostbackIpWhitelist(serverRequestIp, store.ipWhitelist);
 
   const ipCheckObj = {
     enforced: shouldEnforceIp,
@@ -2074,34 +2259,37 @@ export async function processTrackingPostbackIngestion(
     reason: ipVerification.reason,
   };
 
-  const enabledMap = store.postbackConfig.methodAdapters.reduce(
-    (acc, item) => {
-      acc[item.method] = item.enabled;
-      return acc;
-    },
-    {} as Record<TrackingMethod, boolean>
-  );
+  // Universal all-protocol support: accept S2S, GET, Browser Pixel, CRM, Offer Code by default
+  const universalEnabledMethods: Record<TrackingMethod, boolean> = {
+    S2S: true,
+    GET: true,
+    'Browser Pixel': true,
+    CRM: true,
+    'Offer Code': true,
+  };
 
   const evaluation = evaluateUnifiedPostbackEvent(
     {
       method: protocol,
       mode,
-      clickId: (input.clickId || '').trim(),
+      clickId: cleanClickId,
       offerId: resolvedOfferId,
       campaignId: resolvedCampaignId,
-      subId: input.subId,
+      subId: cleanSubId || matchedClickRecord?.subId || matchedSubmissionRecord?.subId,
       event: resolvedEvent,
       status: input.status || 'approved',
-      payout: input.payout,
+      payout: cleanPayout,
       currency: 'INR',
       txId: resolvedTxId,
-      ip: input.ip,
-      offerCode: input.offerCode,
+      ip: fallbackEventIp,
+      timestamp: input.timestamp,
+      clickTimestamp: matchedClickRecord?.timestamp || matchedSubmissionRecord?.timestamp,
+      offerCode: cleanOfferCode || undefined,
     },
     {
       canonicalEndpointUrl: store.postbackConfig.canonicalIngestUrl,
       globalEnabled: store.postbackConfig.enabled,
-      enabledMethods: enabledMap,
+      enabledMethods: universalEnabledMethods,
       campaigns: store.campaigns,
       existingClicks: store.clicks,
       existingConversions: store.conversions,
@@ -2112,15 +2300,15 @@ export async function processTrackingPostbackIngestion(
   const integrityCheck = validateConversionIntegrityAgainstFakeEvents({
     mode,
     protocol,
-    clickId: input.clickId,
+    clickId: cleanClickId || undefined,
     campaignId: resolvedCampaignId,
     offerId: resolvedOfferId,
     event: resolvedEvent,
     txId: resolvedTxId,
     status: input.status || 'approved',
-    subId: input.subId,
-    upiId: input.upiId,
-    offerCode: input.offerCode,
+    subId: cleanSubId || undefined,
+    upiId: cleanUpiId || undefined,
+    offerCode: cleanOfferCode || undefined,
     providedSignature: input.providedSignature,
     requireSignature: input.requireSignature,
     strictFraudFiltering: false,
@@ -2330,7 +2518,16 @@ export async function processTrackingPostbackIngestion(
 
   if (mode === 'production') {
     const norm = evaluation.normalizedEvent;
-    const matchedClick = store.clicks.find((clk) => clk.clickId === norm.clickId);
+    const matchedClick = store.clicks.find(
+      (clk) => clk.clickId.toLowerCase() === norm.clickId.toLowerCase()
+    );
+
+    const resolvedAdvRevenueInr =
+      norm.advertiserPayoutInr > 0
+        ? norm.advertiserPayoutInr
+        : matchedCamp
+          ? getCampaignAdvertiserPayoutInINR(matchedCamp, store.settings.exchangeRates)
+          : norm.contractualPayoutInr;
 
     const convRecord: ConversionRecord = {
       id: `CNV-${31050 + store.conversions.length}`,
@@ -2343,9 +2540,7 @@ export async function processTrackingPostbackIngestion(
       subId: norm.subId,
       eventType: norm.event,
       payout: norm.contractualPayoutInr,
-      revenue: matchedCamp
-        ? getCampaignAdvertiserPayoutInINR(matchedCamp, store.settings.exchangeRates)
-        : norm.contractualPayoutInr,
+      revenue: resolvedAdvRevenueInr,
       sourceCurrency: 'INR',
       exchangeRateToInr: 1,
       status: norm.conversionStatus,
@@ -2353,7 +2548,9 @@ export async function processTrackingPostbackIngestion(
       trackingMethod: protocol,
       trackingStatus: evaluation.trackingStatus,
       ipAddress:
-        evaluation.resolvedClickIp !== '—' ? evaluation.resolvedClickIp : input.ip,
+        evaluation.resolvedClickIp !== '—'
+          ? evaluation.resolvedClickIp
+          : fallbackEventIp,
       timestamp: norm.timestampUtc,
     };
 
@@ -2366,9 +2563,12 @@ export async function processTrackingPostbackIngestion(
         matchedCamp.payoutTotal = roundPaise(
           matchedCamp.payoutTotal + matchedCamp.payoutAmount
         );
+        const rate = matchedCamp.exchangeRateToInr || 1;
+        const advDeltaInCampaignCurrency = norm.payoutDefaultedFromCampaign
+          ? matchedCamp.advertiserPayout || matchedCamp.payoutAmount
+          : roundPaise(resolvedAdvRevenueInr / rate);
         matchedCamp.revenue = roundPaise(
-          matchedCamp.revenue +
-            (matchedCamp.advertiserPayout || matchedCamp.payoutAmount)
+          matchedCamp.revenue + advDeltaInCampaignCurrency
         );
       }
 

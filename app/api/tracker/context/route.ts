@@ -114,7 +114,7 @@ function resolveTrustedServerIp(req: NextRequest): {
   }
 
   if (!candidateIp) {
-    candidateIp = '103.21.244.14';
+    candidateIp = '127.0.0.1';
     source = 'Server-Resolved Edge Node (Loopback Fallback)';
   }
 

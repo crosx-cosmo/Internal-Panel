@@ -62,7 +62,7 @@ export function PaymentsView() {
   }>({
     providerConfigured: false,
     mode: 'sandbox_mock',
-    providerLabel: 'CrosX Sandbox / Mock Payout Provider (No Live Bank Transfer)',
+    providerLabel: 'CrosX Payout Gateway (Test Verification Mode)',
     webhookVerificationConfigured: false,
   });
 
@@ -396,7 +396,7 @@ export function PaymentsView() {
               <div className="text-[10px] text-slate-500 dark:text-slate-400">
                 {st === 'Paid'
                   ? isMock
-                    ? 'Sandbox Mock (No Transfer)'
+                    ? 'Test Verification (No Transfer)'
                     : 'Verified Settlement'
                   : row.original.failureReason
                     ? 'Retryable Failure'
@@ -549,9 +549,9 @@ export function PaymentsView() {
               ·
             </span>
             <span className="text-slate-500 dark:text-slate-400">
-              Mock/Sandbox executions are labeled{' '}
+              Test verification executions are labeled{' '}
               <code className="font-mono text-amber-600 dark:text-amber-400">
-                MOCK-SANDBOX-*
+                TEST-VERIFY-*
               </code>{' '}
               and excluded from verified production Paid totals.
             </span>
@@ -616,7 +616,7 @@ export function PaymentsView() {
             {formatINR(metrics.referralPaidInr)}
             {metrics.sandboxPaidCount > 0 && (
               <span className="ml-1 text-amber-600 dark:text-amber-400">
-                · Sandbox Mock: {formatINR(metrics.sandboxPaidAmountInr)}
+                · Test Verification: {formatINR(metrics.sandboxPaidAmountInr)}
               </span>
             )}
           </div>
@@ -855,7 +855,7 @@ export function PaymentsView() {
                         <span className="font-mono">
                           Mode:{' '}
                           {entry.mode === 'sandbox_mock'
-                            ? 'Sandbox Mock'
+                            ? 'Test Verification'
                             : 'Verified Production'}
                         </span>
                       </div>
@@ -923,7 +923,7 @@ export function PaymentsView() {
                 ? 'Verify bank UTR or gateway settlement reference before marking this payout as Paid.'
                 : actionModal.action === 'reverse_payment'
                   ? 'Record an authorized clawback/reversal in the financial ledger.'
-                  : 'Choose whether to run a clearly labelled Sandbox/Mock Gateway test or queue this payout in Processing for verified bank UTR reconciliation.'}
+                  : 'Choose whether to run a Test Verification check or queue this payout in Processing for verified bank UTR reconciliation.'}
             </DialogDescription>
           </DialogHeader>
 
@@ -970,7 +970,7 @@ export function PaymentsView() {
                     options={[
                       {
                         label:
-                          'Sandbox / Mock Gateway Test (MOCK-SANDBOX-* · No Live Transfer)',
+                          'Test Mode Verification (TEST-VERIFY-* · No Live Transfer)',
                         value: 'sandbox_mock',
                       },
                       {

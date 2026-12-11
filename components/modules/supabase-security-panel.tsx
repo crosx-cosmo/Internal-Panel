@@ -2,21 +2,14 @@
 
 import React, { useState, useEffect, useCallback } from 'react';
 import {
-  Database,
   ShieldCheck,
-  Download,
   UserPlus,
   Lock,
   RefreshCw,
-  CheckCircle2,
-  KeyRound,
-  LogOut,
-  Clock,
 } from 'lucide-react';
 import {
   ADMIN_ROLE_DEFINITIONS,
   PROVISIONED_ADMIN_ACCOUNTS,
-  SUPABASE_RELATIONAL_SCHEMA_CATALOG,
   getClientSessionHeaders,
   roleHasPermission,
   type AdminRoleCode,
@@ -101,11 +94,6 @@ export function SupabaseSecurityPanel({
   );
   const [sessions, setSessions] = useState<ActiveSessionItem[]>([]);
   const [auditLogs, setAuditLogs] = useState<ServerAuditLogItem[]>([]);
-  const [statusNote, setStatusNote] = useState<string>(
-    'Running on Provisioned Operational Vault (Supabase PostgreSQL schema & RLS ready in /crosx_supabase_setup.sql)'
-  );
-  const [dbMode, setDbMode] = useState<string>('provisioned_operational_vault');
-  const [moduleFilter, setModuleFilter] = useState<string>('ALL');
   const [loading, setLoading] = useState(false);
 
   // New internal admin provisioning form state (super_admin only)
@@ -124,21 +112,13 @@ export function SupabaseSecurityPanel({
     setLoading(true);
     try {
       const headers = getClientSessionHeaders();
-      const [authRes, syncRes] = await Promise.all([
-        fetch('/api/auth', { cache: 'no-store', headers }),
-        fetch('/api/supabase/sync', { cache: 'no-store', headers }),
-      ]);
+      const authRes = await fetch('/api/auth', { cache: 'no-store', headers });
       const authData = await authRes.json();
-      const syncData = await syncRes.json();
 
       if (authData?.authenticated) {
         setAdmins(authData.provisionedAdmins || []);
         setSessions(authData.activeSessions || []);
         setAuditLogs(authData.auditLogs || []);
-      }
-      if (syncData?.ok) {
-        setStatusNote(syncData.statusNote);
-        setDbMode(syncData.telemetry?.mode || 'provisioned_operational_vault');
       }
     } catch {
       // Keep existing state
@@ -211,32 +191,21 @@ export function SupabaseSecurityPanel({
     }
   };
 
-  const filteredSchemaTables =
-    moduleFilter === 'ALL'
-      ? SUPABASE_RELATIONAL_SCHEMA_CATALOG
-      : SUPABASE_RELATIONAL_SCHEMA_CATALOG.filter(
-          (t) => t.moduleCode === moduleFilter
-        );
-
   return (
     <div className="space-y-6">
-      {/* Top Status & SQL Setup Download Banner */}
+      {/* Top Status Banner */}
       <Card className="p-5">
         <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
           <div className="space-y-1">
             <div className="flex items-center gap-2 text-xs font-semibold text-[#D92D10] dark:text-[#FB7A24]">
-              <Database className="h-4 w-4" />
-              <span>
-                {dbMode === 'live_supabase_postgres'
-                  ? 'Live Supabase PostgreSQL Connected'
-                  : 'Provisioned Operational Vault · Supabase SQL Schema Ready'}
-              </span>
+              <ShieldCheck className="h-4 w-4" />
+              <span>CrosX Access Control · Live Enforcement</span>
             </div>
             <h2 className="text-base font-bold text-slate-900 dark:text-white">
-              Supabase PostgreSQL Architecture &amp; 5-Tier RBAC Enforcement
+              CrosX Operator Access Control &amp; 5-Tier RBAC
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              {statusNote}
+              Manage provisioned internal administrators, active signed sessions, and security audit trails across admin.as.crosx.in.
             </p>
           </div>
 
@@ -249,27 +218,19 @@ export function SupabaseSecurityPanel({
               disabled={loading}
             >
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-              <span>Verify Sync</span>
+              <span>Refresh Access State</span>
             </Button>
-            <a
-              href="/crosx_supabase_setup.sql"
-              download="crosx_supabase_setup.sql"
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#E03609] px-3 text-xs font-semibold text-white hover:bg-[#F2541B] transition-colors"
-            >
-              <Download className="h-3.5 w-3.5" />
-              <span>Download crosx_supabase_setup.sql</span>
-            </a>
           </div>
         </div>
       </Card>
 
-      {/* Provisioned Internal Administrators & Invitation Vault */}
+      {/* Provisioned Internal Administrators & Provisioning Form */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         <Card className="lg:col-span-7">
           <CardHeader>
-            <CardTitle>Provisioned Internal Administrators (admin_profiles)</CardTitle>
+            <CardTitle>Provisioned Internal Administrators</CardTitle>
             <CardDescription>
-              CrosX has zero public registration. Only administrators listed in this vault can authenticate.
+              CrosX has zero public registration. Only authorized administrators listed below can sign in.
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -330,7 +291,7 @@ export function SupabaseSecurityPanel({
                     id="prov-name"
                     value={newFullName}
                     onChange={(e) => setNewFullName(e.target.value)}
-                    placeholder="e.g. Siddharth Verma"
+                    placeholder="Enter operator full name"
                     required
                   />
                 </div>
@@ -341,7 +302,7 @@ export function SupabaseSecurityPanel({
                     type="email"
                     value={newEmail}
                     onChange={(e) => setNewEmail(e.target.value)}
-                    placeholder="siddharth.verma@crosx.io"
+                    placeholder="operator@as.crosx.in"
                     className="font-mono text-xs"
                     required
                   />
@@ -374,7 +335,7 @@ export function SupabaseSecurityPanel({
                     type="password"
                     value={newPassword}
                     onChange={(e) => setNewPassword(e.target.value)}
-                    placeholder="CrosX#Ops2026!"
+                    placeholder="Enter strong temporary password"
                     className="font-mono text-xs"
                     required
                   />
@@ -396,81 +357,11 @@ export function SupabaseSecurityPanel({
         </Card>
       </div>
 
-      {/* Complete 44-Table Relational Schema & RLS Inspector */}
-      <Card>
-        <CardHeader>
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <CardTitle>
-                Relational Database Schema &amp; Row Level Security Catalog ({SUPABASE_RELATIONAL_SCHEMA_CATALOG.length} Tables)
-              </CardTitle>
-              <CardDescription>
-                Every table defined in crosx_supabase_setup.sql has RLS enabled and forced, with anonymous access revoked.
-              </CardDescription>
-            </div>
-            <div className="flex flex-wrap gap-1 bg-slate-100 dark:bg-slate-900 p-1 rounded-lg">
-              {(['ALL', 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'] as const).map(
-                (mod) => (
-                  <button
-                    key={mod}
-                    type="button"
-                    onClick={() => setModuleFilter(mod)}
-                    className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
-                      moduleFilter === mod
-                        ? 'bg-white text-slate-900 shadow-xs dark:bg-[#E03609] dark:text-white'
-                        : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
-                    }`}
-                  >
-                    {mod === 'ALL' ? 'All Modules' : `Mod ${mod}`}
-                  </button>
-                )
-              )}
-            </div>
-          </div>
-        </CardHeader>
-        <CardContent>
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] text-slate-500">
-                  <th className="py-2.5 pr-4 font-semibold">Module</th>
-                  <th className="py-2.5 pr-4 font-semibold">Table Name</th>
-                  <th className="py-2.5 pr-4 font-semibold">Primary Key</th>
-                  <th className="py-2.5 pr-4 font-semibold">RLS Policy Enforcement</th>
-                  <th className="py-2.5 font-semibold">Operational Purpose</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200/70 dark:divide-slate-800/70">
-                {filteredSchemaTables.map((spec) => (
-                  <tr key={spec.tableName}>
-                    <td className="py-2.5 pr-4 whitespace-nowrap text-[11px] text-slate-500">
-                      {spec.moduleCode} · {spec.moduleTitle}
-                    </td>
-                    <td className="py-2.5 pr-4 font-mono font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
-                      public.{spec.tableName}
-                    </td>
-                    <td className="py-2.5 pr-4 font-mono text-[11px] text-slate-500 whitespace-nowrap">
-                      {spec.primaryKey}
-                    </td>
-                    <td className="py-2.5 pr-4 text-[11px] text-emerald-600 dark:text-emerald-400 whitespace-nowrap">
-                      {spec.rlsPolicySummary}
-                    </td>
-                    <td className="py-2.5 text-slate-600 dark:text-slate-400">
-                      {spec.description}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </CardContent>
-      </Card>
-
       {/* Active Sessions & Immutable Security Audit Logs */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         <Card>
           <CardHeader>
-            <CardTitle>Active Operator Sessions (admin_sessions)</CardTitle>
+            <CardTitle>Active Operator Sessions</CardTitle>
             <CardDescription>
               Server-tracked HTTP-only signed sessions with instant revocation.
             </CardDescription>
@@ -479,7 +370,7 @@ export function SupabaseSecurityPanel({
             <div className="divide-y divide-slate-200 dark:divide-slate-800">
               {sessions.length === 0 ? (
                 <div className="py-4 text-xs text-slate-500">
-                  No active sessions recorded in current server registry.
+                  No active sessions recorded yet.
                 </div>
               ) : (
                 sessions.map((ses) => (
@@ -521,7 +412,7 @@ export function SupabaseSecurityPanel({
 
         <Card>
           <CardHeader>
-            <CardTitle>Security &amp; Authentication Audit Log (admin_audit_logs)</CardTitle>
+            <CardTitle>Security &amp; Authentication Audit Log</CardTitle>
             <CardDescription>
               Chronological record of logins, RBAC checks, lockouts, and session events.
             </CardDescription>

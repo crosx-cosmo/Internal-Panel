@@ -2372,3 +2372,515 @@ test('security-shield enforces AES-256-GCM authenticated encryption, HMAC-SHA256
   const blocked16th = evaluateRateLimitAndDdosShield('203.0.113.99', 'auth_login', 2000, localRateLimitState);
   assert.equal(blocked16th.allowed, false);
 });
+
+test('Full IPv4 and IPv6 validation, normalization, masking, and CIDR whitelist matching', async () => {
+  const {
+    isValidIPv4OrCIDR,
+    normalizeClientIp,
+    maskIpAddress,
+    sanitizeMacroParam,
+    parseFlexibleTimestamp,
+  } = await import('./crosx-logic');
+  const { isIpMatchingCidrOrExact } = await import('./backend-tracking-engine');
+
+  // IPv4 + IPv6 validation (exact & CIDR)
+  assert.equal(isValidIPv4OrCIDR('198.51.100.42'), true);
+  assert.equal(isValidIPv4OrCIDR('185.220.101.0/24'), true);
+  assert.equal(isValidIPv4OrCIDR('2001:db8::1'), true);
+  assert.equal(isValidIPv4OrCIDR('2401:4900:1c2a:88b1::1'), true);
+  assert.equal(isValidIPv4OrCIDR('2401:4900::/32'), true);
+  assert.equal(isValidIPv4OrCIDR('::ffff:185.220.101.42'), true);
+  assert.equal(isValidIPv4OrCIDR('2001:db8::/129'), false);
+  assert.equal(isValidIPv4OrCIDR('{ip}'), false);
+
+  // Normalization of bracketed IPv6, IPv4:port, XFF lists, IPv4-mapped IPv6, and unreplaced macros
+  assert.equal(normalizeClientIp('[2001:db8::1]:443'), '2001:db8::1');
+  assert.equal(normalizeClientIp('103.21.244.14:54321'), '103.21.244.14');
+  assert.equal(normalizeClientIp('2401:4900::12, 10.0.0.1'), '2401:4900::12');
+  assert.equal(normalizeClientIp('::ffff:185.220.101.42'), '185.220.101.42');
+  assert.equal(normalizeClientIp('{ip}'), null);
+  assert.equal(normalizeClientIp('not-an-ip'), null);
+
+  // Dual-stack CIDR & exact matching (including canonical IPv6 equality & IPv4-mapped IPv6)
+  assert.equal(isIpMatchingCidrOrExact('2001:0db8:0000:0000:0000:0000:0000:0001', '2001:db8::1'), true);
+  assert.equal(isIpMatchingCidrOrExact('2401:4900:1c2a:88b1::99', '2401:4900::/32'), true);
+  assert.equal(isIpMatchingCidrOrExact('2405:201::1', '2401:4900::/32'), false);
+  assert.equal(isIpMatchingCidrOrExact('::ffff:185.220.101.99', '185.220.101.0/24'), true);
+
+  // Masking works for both IPv4 & IPv6
+  assert.equal(maskIpAddress('103.21.244.14', true), '103.21.244.xxx');
+  assert.equal(maskIpAddress('2401:4900:1c2a:88b1::1', true), '2401:4900:1c2a:xxxx');
+
+  // Macro sanitizer & flexible timestamp parser
+  assert.equal(sanitizeMacroParam('{payout}'), '');
+  assert.equal(sanitizeMacroParam('[ip]'), '');
+  assert.equal(sanitizeMacroParam('rahul@okaxis'), 'rahul@okaxis');
+  assert.equal(parseFlexibleTimestamp('{timestamp}'), null);
+  assert.equal(parseFlexibleTimestamp('1735689600'), '2025-01-01T00:00:00.000Z');
+});
+
+test('Unified Postback auto-resolves campaign without offer_id and defaults missing payout, timestamp, and IPv4/IPv6 IP', async () => {
+  const { processTrackingPostbackIngestion, createEmptyBackendStore } = await import(
+    './backend-tracking-engine.ts'
+  );
+  const { DEFAULT_ADVANCED_OPTIONS } = await import('./crosx-logic.ts');
+
+  const store = createEmptyBackendStore();
+  store.campaigns = [
+    {
+      id: 'CMP-7701',
+      offerId: 'OFR-7701',
+      name: 'WealthBridge Demat Offer',
+      brand: 'WealthBridge',
+      category: 'Fintech',
+      description: 'Demat account opening campaign',
+      status: 'active',
+      startDate: '2025-01-01',
+      endDate: '2027-12-31',
+      totalCap: 500,
+      unlimitedCap: false,
+      trackingMethod: 'S2S',
+      trackingUrl: 'https://link.wealthbridgemedia.com/go?aff=82CE45E7&oId=36325&click_id={c}&sub1={x}',
+      clickTrackingEnabled: true,
+      conversionTrackingEnabled: true,
+      attributionWindowDays: 30,
+      attributionModel: 'last_touch',
+      conversionEvents: [
+        {
+          id: 'evt-trade',
+          name: 'Trade Complete',
+          identifier: 'trade_complete',
+          description: 'User completed 1st trade',
+          active: true,
+        },
+      ],
+      eventAlerts: [],
+      templateId: 'TPL-1',
+      payoutType: 'CPA',
+      advertiserPayout: 850,
+      payoutAmount: 500,
+      referralPayout: 100,
+      currency: 'INR',
+      exchangeRateToInr: 1,
+      payableEventId: 'trade_complete',
+      conversionCondition: 'Complete 1st Trade',
+      dailyCap: 500,
+      advancedOptions: { ...DEFAULT_ADVANCED_OPTIONS },
+      clicks: 1,
+      conversions: 0,
+      revenue: 0,
+      payoutTotal: 0,
+      createdAt: '2025-01-01',
+    },
+  ];
+  store.clicks = [
+    {
+      id: 'CLK-7701',
+      clickId: 'rahul.sharma@okaxis',
+      campaignId: 'CMP-7701',
+      offerId: 'OFR-7701',
+      campaignName: 'WealthBridge Demat Offer',
+      source: 'direct',
+      subId: 'ref_amit@ybl',
+      os: 'Android 15',
+      country: 'IN',
+      device: 'Mobile',
+      ipAddress: '2401:4900:1c2a:88b1::42',
+      timestamp: '2026-01-15T10:30:00.000Z',
+    },
+  ];
+
+  // Client fires postback WITHOUT offer_id, with unreplaced {payout}, {ip}, {timestamp} macros, via GET protocol
+  const res = await processTrackingPostbackIngestion(
+    {
+      protocol: 'GET',
+      mode: 'production',
+      clickId: 'rahul.sharma@okaxis',
+      subId: '{x}',
+      event: 'trade_complete',
+      payout: '{payout}',
+      clientIp: '{ip}',
+      timestamp: '{timestamp}',
+      ip: '2401:4900:1c2a:88b1::99',
+    },
+    store
+  );
+
+  assert.equal(res.ok, true);
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.evaluation.normalizedEvent.campaignId, 'CMP-7701');
+  assert.equal(res.evaluation.normalizedEvent.offerId, 'OFR-7701');
+  assert.equal(res.evaluation.normalizedEvent.subId, 'ref_amit@ybl');
+  // Payout defaults cleanly to campaign's Advertiser Payout (850) and User Payout (500)
+  assert.equal(res.evaluation.normalizedEvent.payoutDefaultedFromCampaign, true);
+  assert.equal(res.evaluation.normalizedEvent.advertiserPayoutInr, 850);
+  assert.equal(res.evaluation.normalizedEvent.contractualPayoutInr, 500);
+  assert.equal(res.conversion?.revenue, 850);
+  assert.equal(res.conversion?.payout, 500);
+  // Click & conversion timestamps default automatically
+  assert.equal(res.evaluation.normalizedEvent.timestampDefaulted, true);
+  assert.equal(res.evaluation.normalizedEvent.clickTimestampUtc, '2026-01-15T10:30:00.000Z');
+  assert.ok(Date.parse(res.evaluation.normalizedEvent.timestampUtc) > 0);
+  // IPv6 click IP is preserved seamlessly without failing or being overwritten with fake IPv4
+  assert.equal(res.conversion?.ipAddress, '2401:4900:1c2a:88b1::42');
+
+  // Outbound redirect MUST NEVER overwrite or replace advertiser's own offer_id / oId with CrosX internal Offer ID
+  const { buildAdvertiserRedirectUrl } = await import('./crosx-logic.ts');
+  const redirectUrl = buildAdvertiserRedirectUrl(
+    {
+      id: 'CMP-7701',
+      offerId: 'OFR-7701',
+      trackingMethod: 'S2S',
+      trackingUrl: 'https://link.wealthbridgemedia.com/go?aff=82CE45E7&offer_id=36325',
+    },
+    'priya@okaxis',
+    'ref_rohan@ybl'
+  );
+  assert.equal(redirectUrl.includes('offer_id=36325'), true);
+  assert.equal(redirectUrl.includes('OFR-7701'), false);
+  assert.equal(redirectUrl.includes('click_id=priya%40okaxis'), true);
+  assert.equal(redirectUrl.includes('sub_id=ref_rohan%40ybl'), true);
+
+  // Inbound postback carrying advertiser's own external offer_id=36325 MUST STILL resolve our internal campaign & OFR-7701 via click_id
+  store.clicks.push({
+    id: 'CLK-7702',
+    clickId: 'priya@okaxis',
+    campaignId: 'CMP-7701',
+    offerId: 'OFR-7701',
+    campaignName: 'WealthBridge Demat Offer',
+    source: 'direct',
+    subId: 'ref_rohan@ybl',
+    os: 'iOS 18',
+    country: 'IN',
+    device: 'Mobile',
+    ipAddress: '103.21.244.88',
+    timestamp: '2026-01-16T08:00:00.000Z',
+  });
+  const foreignOfferPostback = await processTrackingPostbackIngestion(
+    {
+      protocol: 'S2S',
+      mode: 'production',
+      clickId: 'priya@okaxis',
+      offerId: '36325', // Advertiser's own offer ID, NOT CrosX OFR-7701
+      event: 'trade_complete',
+      ip: '103.21.244.88',
+    },
+    store
+  );
+  assert.equal(foreignOfferPostback.ok, true);
+  assert.equal(foreignOfferPostback.statusCode, 200);
+  assert.equal(foreignOfferPostback.conversion?.campaignId, 'CMP-7701');
+  assert.equal(foreignOfferPostback.conversion?.offerId, 'OFR-7701');
+});
+
+test('Password Reset helpers parse Supabase recovery callbacks, evaluate strength checklist, and enforce safe /reset-password redirects', async () => {
+  const {
+    parsePasswordRecoveryUrlParams,
+    evaluatePasswordStrengthChecklist,
+    resolveSafePasswordResetRedirectUrl,
+  } = await import('./auth-rbac.ts');
+
+  // 1. Implicit hash recovery callback (#access_token=...&refresh_token=...&type=recovery)
+  const implicit = parsePasswordRecoveryUrlParams(
+    '',
+    '#access_token=eyJ_abc_123&refresh_token=ref_456&type=recovery'
+  );
+  assert.equal(implicit.hasRecoveryCredentials, true);
+  assert.equal(implicit.mode, 'implicit_token');
+  assert.equal(implicit.accessToken, 'eyJ_abc_123');
+  assert.equal(implicit.refreshToken, 'ref_456');
+
+  // 2. OTP token_hash callback (?token_hash=...&type=recovery)
+  const otp = parsePasswordRecoveryUrlParams(
+    '?token_hash=pk_hash_987&type=recovery',
+    ''
+  );
+  assert.equal(otp.hasRecoveryCredentials, true);
+  assert.equal(otp.mode, 'token_hash');
+  assert.equal(otp.tokenHash, 'pk_hash_987');
+
+  // 3. PKCE code callback (?code=...)
+  const pkce = parsePasswordRecoveryUrlParams('?code=pkce_code_xyz', '');
+  assert.equal(pkce.hasRecoveryCredentials, true);
+  assert.equal(pkce.mode, 'pkce_code');
+  assert.equal(pkce.pkceCode, 'pkce_code_xyz');
+
+  // 4. Expired / invalid link error callback
+  const expired = parsePasswordRecoveryUrlParams(
+    '',
+    '#error=access_denied&error_code=otp_expired&error_description=Email+link+is+invalid+or+has+expired'
+  );
+  assert.equal(expired.hasRecoveryCredentials, false);
+  assert.equal(expired.mode, 'error');
+  assert.equal(expired.errorCode, 'otp_expired');
+  assert.equal(
+    expired.errorDescription,
+    'Email link is invalid or has expired'
+  );
+
+  // 5. Empty callback defaults cleanly to 'none'
+  const empty = parsePasswordRecoveryUrlParams('', '');
+  assert.equal(empty.hasRecoveryCredentials, false);
+  assert.equal(empty.mode, 'none');
+
+  // 6. Enterprise password strength checklist & confirm password matching
+  const weakCheck = evaluatePasswordStrengthChecklist('weak', 'weak');
+  assert.equal(weakCheck.valid, false);
+  assert.equal(weakCheck.label, 'Weak');
+  assert.equal(weakCheck.passwordsMatch, true);
+
+  const mismatchCheck = evaluatePasswordStrengthChecklist(
+    'CrosX#Admin2026!',
+    'Different#2026!'
+  );
+  assert.equal(mismatchCheck.valid, true);
+  assert.equal(mismatchCheck.label, 'Enterprise Ready');
+  assert.equal(mismatchCheck.passedCount, 5);
+  assert.equal(mismatchCheck.passwordsMatch, false);
+
+  const validCheck = evaluatePasswordStrengthChecklist(
+    'CrosX#Admin2026!',
+    'CrosX#Admin2026!'
+  );
+  assert.equal(validCheck.valid, true);
+  assert.equal(validCheck.passwordsMatch, true);
+
+  // 7. Safe redirect URL resolution blocks dangerous schemes and enforces /reset-password path
+  assert.equal(
+    resolveSafePasswordResetRedirectUrl('https://admin.as.crosx.in/anything'),
+    'https://admin.as.crosx.in/reset-password'
+  );
+  assert.equal(
+    resolveSafePasswordResetRedirectUrl('javascript:alert(1)', 'https://preview.crosx.in/login'),
+    'https://preview.crosx.in/reset-password'
+  );
+  assert.equal(
+    resolveSafePasswordResetRedirectUrl('', ''),
+    'https://admin.as.crosx.in/reset-password'
+  );
+});
+
+test('38. Profile update validation sanitizes inputs, rejects short names, and preserves fallbacks & 2FA state', async () => {
+  const { validateAndNormalizeProfileUpdate } = await import('./auth-rbac.ts');
+
+  const fallback = {
+    fullName: 'Aarav Sharma',
+    roleDisplayName: 'Super Administrator',
+    department: 'Performance Operations',
+    timezone: 'UTC+05:30 (Asia/Kolkata · IST)',
+    twoFactorEnabled: true,
+  };
+
+  // 1. Valid update normalizes extra whitespace and strips control characters
+  const valid = validateAndNormalizeProfileUpdate(
+    {
+      fullName: '  Rohan\u0007   Verma  ',
+      roleLabel: '  Growth   Lead\u001F ',
+      department: '  Affiliate  Ops ',
+      timezone: '  UTC+00:00 (UTC)  ',
+      twoFactorEnabled: false,
+    },
+    fallback
+  );
+  assert.equal(valid.valid, true);
+  assert.equal(valid.normalized.fullName, 'Rohan Verma');
+  assert.equal(valid.normalized.roleDisplayName, 'Growth Lead');
+  assert.equal(valid.normalized.department, 'Affiliate Ops');
+  assert.equal(valid.normalized.timezone, 'UTC+00:00 (UTC)');
+  assert.equal(valid.normalized.twoFactorEnabled, false);
+
+  // 2. Rejects names shorter than 2 characters and preserves fallback values
+  const shortName = validateAndNormalizeProfileUpdate(
+    { fullName: ' A ' },
+    fallback
+  );
+  assert.equal(shortName.valid, false);
+  assert.ok(shortName.error && shortName.error.includes('2 characters'));
+  assert.equal(shortName.normalized.fullName, fallback.fullName);
+
+  // 3. Partial update (e.g. toggling 2FA only) preserves all fallback fields cleanly
+  const partial = validateAndNormalizeProfileUpdate(
+    { twoFactorEnabled: false },
+    fallback
+  );
+  assert.equal(partial.valid, true);
+  assert.equal(partial.normalized.fullName, 'Aarav Sharma');
+  assert.equal(partial.normalized.roleDisplayName, 'Super Administrator');
+  assert.equal(partial.normalized.department, 'Performance Operations');
+  assert.equal(partial.normalized.timezone, 'UTC+05:30 (Asia/Kolkata · IST)');
+  assert.equal(partial.normalized.twoFactorEnabled, false);
+
+  // 4. Blank department / timezone default gracefully instead of saving empty strings
+  const blankExtras = validateAndNormalizeProfileUpdate(
+    { fullName: 'Priya Nair', department: '   ', timezone: '' },
+    fallback
+  );
+  assert.equal(blankExtras.valid, true);
+  assert.equal(blankExtras.normalized.department, 'Operations');
+  assert.equal(
+    blankExtras.normalized.timezone,
+    'UTC+05:30 (Asia/Kolkata · IST)'
+  );
+});
+
+test('39. Campaign process steps & warning notice resolver, O(1) tracking lookup index, and high-speed single-pass macro engine', async () => {
+  const {
+    resolveCampaignProcessAndWarning,
+    buildTrackingLookupIndex,
+    buildAdvertiserRedirectUrl,
+    encodeCampaignShortCode,
+    DEFAULT_ADVANCED_OPTIONS,
+  } = await import('./crosx-logic.ts');
+
+  const sampleCampaign = {
+    id: 'CMP-9901',
+    offerId: 'OFR-9901',
+    name: 'Upstox Super Demat',
+    brand: 'Upstox',
+    category: 'Fintech',
+    description: 'Open an Upstox demat account and complete first trade.',
+    processSteps: [
+      '  Enter your active UPI ID on this page.  ',
+      '',
+      'Complete Aadhaar eKYC inside the official app.',
+      'Hold your account active for 24h for instant UPI payout.',
+    ],
+    warningNotice: '  Do not use VPN or repeat the same mobile number twice.  ',
+    status: 'active' as const,
+    startDate: '2026-01-01',
+    endDate: '2027-01-01',
+    totalCap: 500,
+    unlimitedCap: false,
+    trackingMethod: 'S2S' as const,
+    trackingUrl:
+      'https://partner.upstox.example/offer?oId=9812&c={c}&x={x}&click={click_id}&sub={sub_id}&utm={utm_source}',
+    clickTrackingEnabled: true,
+    conversionTrackingEnabled: true,
+    attributionWindowDays: 30,
+    attributionModel: 'last_touch' as const,
+    conversionEvents: [
+      {
+        id: 'evt-1',
+        name: 'First Trade Complete',
+        identifier: 'first_trade',
+        description: 'Complete 1st equity order',
+        active: true,
+      },
+    ],
+    eventAlerts: [],
+    templateId: 'TPL-1',
+    payoutType: 'CPA',
+    advertiserPayout: 800,
+    payoutAmount: 450,
+    referralPayout: 100,
+    currency: 'INR' as const,
+    exchangeRateToInr: 1,
+    payableEventId: 'first_trade',
+    conversionCondition: 'Complete 1st equity order',
+    dailyCap: 500,
+    advancedOptions: { ...DEFAULT_ADVANCED_OPTIONS },
+    clicks: 10,
+    conversions: 3,
+    revenue: 2400,
+    payoutTotal: 1350,
+    createdAt: '2026-01-01',
+  };
+
+  // 1. Custom process steps + warning notice resolution
+  const resolvedCustom = resolveCampaignProcessAndWarning(sampleCampaign);
+  assert.deepEqual(resolvedCustom.steps, [
+    'Enter your active UPI ID on this page.',
+    'Complete Aadhaar eKYC inside the official app.',
+    'Hold your account active for 24h for instant UPI payout.',
+  ]);
+  assert.equal(
+    resolvedCustom.warningNotice,
+    'Do not use VPN or repeat the same mobile number twice.'
+  );
+
+  // 2. Fallback 3-step guide when campaign has no explicit processSteps or warningNotice
+  const resolvedFallback = resolveCampaignProcessAndWarning({
+    ...sampleCampaign,
+    processSteps: [],
+    warningNotice: '   ',
+  });
+  assert.equal(resolvedFallback.steps.length, 3);
+  assert.equal(resolvedFallback.warningNotice, '');
+
+  // 3. O(1) Hash-Map Tracking Lookup Index
+  const sampleClicks = [
+    {
+      id: 'CLK-1',
+      clickId: 'rohit.kumar@okaxis',
+      campaignId: 'CMP-9901',
+      offerId: 'OFR-9901',
+      campaignName: 'Upstox Super Demat',
+      source: 'direct',
+      subId: 'ref_priya@ybl',
+      os: 'Android',
+      country: 'IN',
+      device: 'Mobile',
+      ipAddress: '103.21.244.14',
+      timestamp: '2026-05-01T10:00:00Z',
+    },
+  ];
+  const sampleSubs = [
+    {
+      id: 'SUB-1',
+      campaignId: 'CMP-9901',
+      campaignName: 'Upstox Super Demat',
+      leadEmail: 'rohit.kumar@okaxis',
+      payloadSummary: 'UPI: rohit.kumar@okaxis',
+      clickId: 'rohit.kumar@okaxis',
+      referralId: 'ref_priya@ybl',
+      status: 'pending' as const,
+      os: 'Android',
+      country: 'IN',
+      device: 'Mobile',
+      ipAddress: '103.21.244.14',
+      timestamp: '2026-05-01T10:01:00Z',
+    },
+  ];
+
+  const index = buildTrackingLookupIndex(
+    [sampleCampaign],
+    sampleClicks,
+    sampleSubs
+  );
+  assert.equal(index.campaignById.get('cmp-9901')?.id, 'CMP-9901');
+  assert.equal(index.campaignByOfferId.get('ofr-9901')?.id, 'CMP-9901');
+  assert.equal(
+    index.campaignByShortCode.get(
+      encodeCampaignShortCode(sampleCampaign).toLowerCase()
+    )?.id,
+    'CMP-9901'
+  );
+  assert.equal(index.clickByClickId.get('rohit.kumar@okaxis')?.id, 'CLK-1');
+  assert.equal(
+    index.submissionByClickId.get('rohit.kumar@okaxis')?.id,
+    'SUB-1'
+  );
+
+  // 4. Single-pass macro expansion correctness & performance
+  const startMs = performance.now();
+  let lastUrl = '';
+  for (let i = 0; i < 1000; i += 1) {
+    lastUrl = buildAdvertiserRedirectUrl(
+      sampleCampaign,
+      'rohit.kumar@okaxis',
+      'ref_priya@ybl'
+    );
+  }
+  const elapsedMs = performance.now() - startMs;
+  assert.ok(lastUrl.includes('oId=9812'));
+  assert.ok(lastUrl.includes('c=rohit.kumar%40okaxis'));
+  assert.ok(lastUrl.includes('x=ref_priya%40ybl'));
+  assert.ok(lastUrl.includes('click=rohit.kumar%40okaxis'));
+  assert.ok(lastUrl.includes('sub=ref_priya%40ybl'));
+  assert.ok(elapsedMs < 250, `Expected 1000 macro expansions < 250ms, got ${elapsedMs}ms`);
+});
+
+
+
+
+

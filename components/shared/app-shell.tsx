@@ -273,7 +273,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         updateProfileRef.current({
           fullName: ses.fullName,
           email: ses.email,
-          role: 'Administrator',
+          role: ses.roleDisplayName || 'Administrator',
           department: ses.department,
           timezone: ses.timezone,
           twoFactorEnabled: ses.twoFactorEnabled,
@@ -925,24 +925,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         )}
       </div>
 
-      {/* Main Overlapping Bento Content Viewport — GPU-Composited Zero-Latency SPA Rendering */}
-      <main className="mx-auto max-w-[1520px] w-full px-4 sm:px-8 -mt-12 sm:-mt-14 pb-16 min-w-0 relative z-10">
-        <motion.div
-          key={activeSection}
-          initial={prefersReducedMotion ? false : { opacity: 0, y: 6 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{
-            duration: prefersReducedMotion ? 0 : 0.18,
-            ease: [0.16, 1, 0.3, 1],
-          }}
+      {/* Main Overlapping Bento Content Viewport — Zero-Unmount Instant One-Time SPA Container */}
+      <main className="mx-auto max-w-[1560px] w-full px-2 sm:px-4 lg:px-6 -mt-12 sm:-mt-14 pb-16 min-w-0 relative z-10">
+        <div
           className={cn(
-            'min-w-0 will-change-transform',
+            'min-w-0 transition-colors duration-150',
             activeSection !== 'dashboard' &&
-              'rounded-[30px] border border-white/70 bg-[#F7F4EF]/95 backdrop-blur-xl p-6 sm:p-8 shadow-[0_20px_50px_-15px_rgba(40,12,4,0.1)] dark:border-white/10 dark:bg-[#130E0C]/95'
+              'rounded-[20px] sm:rounded-[24px] border border-white/70 bg-[#F7F4EF]/95 backdrop-blur-xl p-3 sm:p-5 lg:p-6 shadow-[0_20px_50px_-15px_rgba(40,12,4,0.1)] dark:border-white/10 dark:bg-[#130E0C]/95'
           )}
         >
           {children}
-        </motion.div>
+        </div>
       </main>
 
       {/* Gemini AI Studio Operations Modal */}

@@ -16,7 +16,10 @@ import {
   inspectPayloadForMaliciousPatterns,
 } from '@/lib/security-shield';
 import { UpstashConfigurationError } from '@/lib/upstash-redis';
-import type { TrackingMethod } from '@/lib/crosx-logic';
+import {
+  parseOptionalPayoutParam,
+  type TrackingMethod,
+} from '@/lib/crosx-logic';
 
 export const runtime = 'nodejs';
 export const maxDuration = 30;
@@ -38,14 +41,17 @@ const TrackingPostBodySchema = z
     offer_id: z.string().trim().max(128).optional(),
     clickId: z.string().trim().max(128).optional(),
     click_id: z.string().trim().max(128).optional(),
+    c: z.string().trim().max(128).optional(),
     upiId: z.string().trim().max(128).optional(),
     upi_id: z.string().trim().max(128).optional(),
     subId: z.string().trim().max(128).optional(),
     sub_id: z.string().trim().max(128).optional(),
+    x: z.string().trim().max(128).optional(),
+    sub1: z.string().trim().max(128).optional(),
     source: z.string().trim().max(128).optional(),
     event: z.string().trim().max(128).optional(),
     event_type: z.string().trim().max(128).optional(),
-    payout: z.number().optional(),
+    payout: z.union([z.number(), z.string()]).optional(),
     status: z.enum(['approved', 'verified', 'pending', 'rejected']).optional(),
     txId: z.string().trim().max(128).optional(),
     txnId: z.string().trim().max(128).optional(),
@@ -56,8 +62,12 @@ const TrackingPostBodySchema = z
     callbackUrl: z.string().trim().max(512).optional(),
     callback_url: z.string().trim().max(512).optional(),
     sourceIp: z.string().trim().max(64).optional(),
+    clientIp: z.string().trim().max(64).optional(),
+    client_ip: z.string().trim().max(64).optional(),
     ip: z.string().trim().max(64).optional(),
     ipAddress: z.string().trim().max(64).optional(),
+    timestamp: z.union([z.string(), z.number()]).optional(),
+    ts: z.union([z.string(), z.number()]).optional(),
     country: z.string().trim().max(16).optional(),
     enforceIpWhitelist: z.boolean().optional(),
     signature: z.string().trim().max(256).optional(),
@@ -172,16 +182,24 @@ export async function GET(req: NextRequest) {
 
     if (action === 'pixel') {
       const clickId =
-        sp.get('click_id') || sp.get('clickId') || `cx_clk_pxl_${Date.now()}`;
+        sp.get('click_id') ||
+        sp.get('clickId') ||
+        sp.get('c') ||
+        `cx_clk_pxl_${Date.now()}`;
       const campaignId =
-        sp.get('campaign_id') || sp.get('campaignId') || 'CMP-8492';
+        sp.get('campaign_id') || sp.get('campaignId') || undefined;
       const offerId = sp.get('offer_id') || sp.get('offerId') || undefined;
-      const event = sp.get('event') || 'kyc_approved';
-      const payout = sp.get('payout') ? Number(sp.get('payout')) : undefined;
+      const event = sp.get('event') || sp.get('event_type') || undefined;
+      const payout = parseOptionalPayoutParam(sp.get('payout'));
       const txnId =
         sp.get('txn_id') || sp.get('tx_id') || `tx_pxl_${Date.now()}`;
       const upiId = sp.get('upi_id') || sp.get('upiId') || undefined;
-      const subId = sp.get('sub_id') || sp.get('subId') || undefined;
+      const subId =
+        sp.get('sub_id') ||
+        sp.get('subId') ||
+        sp.get('x') ||
+        sp.get('sub1') ||
+        undefined;
 
       await processTrackingPostbackIngestion({
         protocol: 'Browser Pixel',
@@ -196,6 +214,8 @@ export async function GET(req: NextRequest) {
         upiId,
         subId,
         ip: meta.ip,
+        clientIp: sp.get('ip') || sp.get('client_ip') || undefined,
+        timestamp: sp.get('timestamp') || sp.get('ts') || undefined,
         enforceIpWhitelist: false,
         providedSignature:
           sp.get('sig') ||
@@ -258,17 +278,24 @@ export async function GET(req: NextRequest) {
         sp.get('click_id') || sp.get('clickId') || sp.get('c') || undefined,
       offerId: sp.get('offer_id') || sp.get('offerId') || undefined,
       campaignId: sp.get('campaign_id') || sp.get('campaignId') || undefined,
-      event: sp.get('event') || undefined,
-      payout: sp.get('payout') ? Number(sp.get('payout')) : undefined,
+      event: sp.get('event') || sp.get('event_type') || undefined,
+      payout: parseOptionalPayoutParam(sp.get('payout')),
       status:
         (sp.get('status') as 'approved' | 'pending' | 'rejected') || 'approved',
       txnId:
         sp.get('txn_id') || sp.get('tx_id') || sp.get('txnId') || undefined,
       upiId: sp.get('upi_id') || sp.get('upiId') || undefined,
-      subId: sp.get('sub_id') || sp.get('subId') || sp.get('x') || undefined,
+      subId:
+        sp.get('sub_id') ||
+        sp.get('subId') ||
+        sp.get('x') ||
+        sp.get('sub1') ||
+        undefined,
       offerCode: sp.get('offer_code') || sp.get('offerCode') || undefined,
       callbackUrl: sp.get('callback_url') || sp.get('callbackUrl') || undefined,
       ip: meta.ip,
+      clientIp: sp.get('ip') || sp.get('client_ip') || undefined,
+      timestamp: sp.get('timestamp') || sp.get('ts') || undefined,
       enforceIpWhitelist: sp.get('enforce_ip') === '1',
       providedSignature:
         sp.get('sig') ||
@@ -459,8 +486,8 @@ export async function POST(req: NextRequest) {
       protocol,
       mode: body.mode === 'simulation' ? 'simulation' : 'production',
       clickId:
-        body.clickId || body.click_id
-          ? String(body.clickId || body.click_id)
+        body.clickId || body.click_id || body.c
+          ? String(body.clickId || body.click_id || body.c)
           : undefined,
       offerId:
         body.offerId || body.offer_id
@@ -474,7 +501,7 @@ export async function POST(req: NextRequest) {
         body.event || body.event_type
           ? String(body.event || body.event_type)
           : undefined,
-      payout: body.payout !== undefined ? Number(body.payout) : undefined,
+      payout: parseOptionalPayoutParam(body.payout),
       status: body.status || 'approved',
       txnId:
         body.txId || body.txnId || body.txn_id || body.tx_id
@@ -485,8 +512,8 @@ export async function POST(req: NextRequest) {
           ? String(body.upiId || body.upi_id)
           : undefined,
       subId:
-        body.subId || body.sub_id
-          ? String(body.subId || body.sub_id)
+        body.subId || body.sub_id || body.x || body.sub1
+          ? String(body.subId || body.sub_id || body.x || body.sub1)
           : undefined,
       offerCode:
         body.offerCode || body.offer_code
@@ -497,6 +524,11 @@ export async function POST(req: NextRequest) {
           ? String(body.callbackUrl || body.callback_url)
           : undefined,
       ip: body.sourceIp ? String(body.sourceIp) : meta.ip,
+      clientIp:
+        body.clientIp || body.client_ip || body.ip
+          ? String(body.clientIp || body.client_ip || body.ip)
+          : undefined,
+      timestamp: body.timestamp ?? body.ts,
       enforceIpWhitelist: Boolean(body.enforceIpWhitelist),
       providedSignature:
         typeof body.signature === 'string'
