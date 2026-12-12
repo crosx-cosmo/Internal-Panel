@@ -43,6 +43,7 @@ import {
   DEFAULT_ADVANCED_OPTIONS,
   roundPaise,
   validateAndNormalizeUpiId,
+  hashUpiId,
   maskIpAddress,
   isValidIPv4,
   isValidIPv6,
@@ -276,12 +277,34 @@ function readDiskOperationalVault(): BackendOperationalStore | null {
 }
 
 const L1_STORE_TTL_MS = 12_000;
+const L1_PUBLIC_CATALOG_TTL_MS = 30_000;
 const L2_REDIS_STORE_TTL_SECONDS = 45;
+const L2_REDIS_PUBLIC_CATALOG_TTL_SECONDS = 60;
 let l1CachedStore: { data: BackendOperationalStore; expiresAt: number } | null = null;
 let inflightStoreLoad: Promise<BackendOperationalStore> | null = null;
 
+export interface PublicCatalogSnapshot {
+  campaigns: CampaignRecord[];
+  templates: TemplateRecord[];
+  exchangeRates: BackendOperationalStore['settings']['exchangeRates'];
+  referralTrackers: Array<{
+    id: string;
+    campaignId: string;
+    offerId: string;
+    partnerSource?: string;
+    postbackCallbackUrl?: string;
+    createdAt?: string;
+  }>;
+}
+
+let l1PublicCatalogCache: {
+  data: PublicCatalogSnapshot;
+  expiresAt: number;
+} | null = null;
+
 export function invalidateBackendMemoryCache(): void {
   l1CachedStore = null;
+  l1PublicCatalogCache = null;
 }
 
 function writeDiskOperationalVault(store: BackendOperationalStore): void {
@@ -338,7 +361,7 @@ function mapCampaignToRow(c: CampaignRecord): Record<string, unknown> {
     start_date: c.startDate || null,
     end_date: c.endDate || null,
     preview_url: c.logoAsset || null,
-    tracking_url: c.trackingUrl || 'https://admin.as.crosx.in/api/tracking/engine',
+    tracking_url: c.trackingUrl || 'https://crosmo.crosx.in/api/tracking/engine',
     attribution_method: c.trackingMethod || 'S2S',
     payable_event_id: c.payableEventId || 'kyc_approved',
     events: c.conversionEvents || [],
@@ -372,7 +395,7 @@ function mapRowToCampaign(row: Record<string, unknown>): CampaignRecord {
         : null,
     trackingMethod: (row.attribution_method as TrackingMethod) || 'S2S',
     trackingUrl: String(
-      row.tracking_url || 'https://admin.as.crosx.in/api/tracking/engine'
+      row.tracking_url || 'https://crosmo.crosx.in/api/tracking/engine'
     ),
     clickTrackingEnabled: true,
     conversionTrackingEnabled: true,
@@ -920,11 +943,20 @@ export async function loadBackendStoreFromSupabase(
           const row = r as Record<string, unknown>;
           const fromJson = parseRecordJson<TemplateRecord>(row);
           if (fromJson && fromJson.id) return fromJson;
+          const rawCategory = String(row.category || '').trim();
+          const hydratedType = (
+            rawCategory === 'Editorial Studio' ||
+            rawCategory === 'Cobalt FinTech' ||
+            rawCategory === 'Obsidian Neon' ||
+            rawCategory === 'Aurora Glass'
+              ? rawCategory
+              : 'Aurora Glass'
+          ) as TemplateRecord['type'];
           return {
             id: String(row.id || ''),
             name: String(row.name || 'Template'),
-            type: 'Lead Capture' as const,
-            status: 'active' as const,
+            type: hydratedType,
+            status: ((row.status as TemplateRecord['status']) || 'active'),
             usageCount: 0,
             fields: Array.isArray(row.fields)
               ? (row.fields as TemplateRecord['fields'])
@@ -1029,7 +1061,25 @@ export async function loadBackendStoreFromSupabase(
       const pRow = postbackCfgRes.data as Record<string, unknown>;
       const fromJson = parseRecordJson<GlobalPostbackConfig>(pRow);
       if (fromJson) {
-        store.postbackConfig = { ...store.postbackConfig, ...fromJson };
+        const migrateHost = (val?: string) =>
+          typeof val === 'string'
+            ? val.replace(/admin\.as\.crosx\.in/gi, 'crosmo.crosx.in')
+            : val;
+        store.postbackConfig = {
+          ...store.postbackConfig,
+          ...fromJson,
+          canonicalIngestUrl:
+            migrateHost(fromJson.canonicalIngestUrl) ||
+            store.postbackConfig.canonicalIngestUrl,
+          url: migrateHost(fromJson.url) || store.postbackConfig.url,
+          methodAdapters: Array.isArray(fromJson.methodAdapters)
+            ? fromJson.methodAdapters.map((p) => ({
+                ...p,
+                endpointPath: migrateHost(p.endpointPath) || p.endpointPath,
+                description: migrateHost(p.description) || p.description,
+              }))
+            : store.postbackConfig.methodAdapters,
+        };
       }
     }
     if (Array.isArray(activityRes.data) && activityRes.data.length > 0) {
@@ -1820,6 +1870,32 @@ export async function processTrackingSubmissionIntake(
     resolvedClickId = clickResult.click?.clickId || `cx_clk_${Date.now()}`;
   }
 
+  // Idempotency guard: prevent duplicate submission rows if the same user submits twice within 60 seconds
+  const nowMs = Date.now();
+  const normalizedClickLower = resolvedClickId.toLowerCase();
+  const recentDuplicate = store.submissions.find((existing) => {
+    if (existing.campaignId !== campaign.id) return false;
+    const existingMs = Date.parse(existing.timestamp);
+    if (!Number.isFinite(existingMs) || nowMs - existingMs > 60_000) return false;
+    const sameClick =
+      existing.clickId &&
+      existing.clickId.toLowerCase() === normalizedClickLower;
+    const existingUpi = String(existing.userData?.upi_id || '').toLowerCase();
+    const sameUpi = Boolean(normalizedUpi && existingUpi === normalizedUpi);
+    return sameClick || sameUpi;
+  });
+
+  if (recentDuplicate) {
+    return {
+      ok: true,
+      statusCode: 200,
+      submission: recentDuplicate,
+      clickId: recentDuplicate.clickId,
+      normalizedUpi,
+      errors: [],
+    };
+  }
+
   const rawUa = input.userAgent || '';
   let os = 'Android 15';
   if (/iPhone|iPad|iPod/i.test(rawUa)) os = 'iOS 18';
@@ -1835,7 +1911,10 @@ export async function processTrackingSubmissionIntake(
   };
   if (input.userName) mergedUserData.full_name = input.userName;
   if (input.mobileNumber) mergedUserData.phone_mobile = input.mobileNumber;
-  if (normalizedUpi) mergedUserData.upi_id = normalizedUpi;
+  if (normalizedUpi) {
+    mergedUserData.upi_id = normalizedUpi;
+    mergedUserData.upi_hash = hashUpiId(normalizedUpi);
+  }
 
   const summaryPairs = Object.entries(mergedUserData)
     .slice(0, 3)
@@ -2787,6 +2866,7 @@ export async function evaluateServerSideTrackerStatus(
         campaigns: store.campaigns,
         referrals: store.referrals,
         submissions: store.submissions,
+        conversions: store.conversions,
         payments: store.payments,
         rates: store.settings.exchangeRates,
       }
@@ -2867,8 +2947,70 @@ export async function recordServerTrackerOpenEvent(
   if (!contextStore) {
     writeDiskOperationalVault(store);
   }
-  await safeInvalidateRedisCaches();
   return evaluated;
+}
+
+/**
+ * Ultra-fast slim public catalog resolver (L1 memory -> L2 Redis -> Store).
+ * Avoids serializing heavy clicks/submissions/conversions/logs for public submission & tracker pages.
+ */
+export async function getPublicCatalogSnapshot(
+  contextStore?: BackendOperationalStore
+): Promise<PublicCatalogSnapshot> {
+  const now = Date.now();
+  if (!contextStore && l1PublicCatalogCache && now < l1PublicCatalogCache.expiresAt) {
+    return l1PublicCatalogCache.data;
+  }
+
+  if (!contextStore) {
+    try {
+      const cached = await getRedisCache<PublicCatalogSnapshot>(
+        REDIS_CACHE_KEYS.PUBLIC_CATALOG
+      );
+      if (cached && Array.isArray(cached.campaigns)) {
+        l1PublicCatalogCache = {
+          data: cached,
+          expiresAt: now + L1_PUBLIC_CATALOG_TTL_MS,
+        };
+        return cached;
+      }
+    } catch {
+      // Fall through to store load when Redis is unpopulated or unavailable
+    }
+  }
+
+  const store = contextStore || (await loadBackendStoreFromSupabase());
+  const catalog: PublicCatalogSnapshot = {
+    campaigns: store.campaigns,
+    templates: store.templates,
+    exchangeRates: store.settings.exchangeRates,
+    referralTrackers: store.trackers
+      .filter((t) => t.postbackCallbackUrl?.startsWith('crosx-refsplit://'))
+      .map((t) => ({
+        id: t.id,
+        campaignId: t.campaignId,
+        offerId: t.offerId,
+        partnerSource: t.partnerSource,
+        postbackCallbackUrl: t.postbackCallbackUrl,
+        createdAt: t.createdAt,
+      })),
+  };
+
+  if (!contextStore) {
+    l1PublicCatalogCache = {
+      data: catalog,
+      expiresAt: Date.now() + L1_PUBLIC_CATALOG_TTL_MS,
+    };
+    setRedisCache(
+      REDIS_CACHE_KEYS.PUBLIC_CATALOG,
+      catalog,
+      L2_REDIS_PUBLIC_CATALOG_TTL_SECONDS
+    ).catch(() => {
+      // Non-fatal
+    });
+  }
+
+  return catalog;
 }
 
 export async function getBackendStateSnapshot(
@@ -3013,14 +3155,32 @@ async function executeBackendStoreActionSwitch(
 }> {
   switch (action) {
     case 'add_campaign': {
-      const c = (payload.campaign || payload) as CampaignRecord;
-      if (!c || !c.id) {
+      const rawCampaign = (payload.campaign || payload) as CampaignRecord;
+      if (!rawCampaign || !rawCampaign.id) {
         return { ok: false, statusCode: 400, message: 'Invalid campaign payload.' };
       }
+      const normalizedRefPayout = Math.max(0, Number(rawCampaign.referralPayout) || 0);
+      const hasOverrideRef = (
+        rawCampaign.advancedOptions?.customPayoutOverrides || []
+      ).some((o) => Number(o.referralPayoutInr) > 0);
+      const shouldEnableReferral =
+        Boolean(rawCampaign.advancedOptions?.referralFeaturesEnabled) ||
+        normalizedRefPayout > 0 ||
+        hasOverrideRef;
+      const c: CampaignRecord = {
+        ...rawCampaign,
+        referralPayout: normalizedRefPayout,
+        advancedOptions: {
+          ...DEFAULT_ADVANCED_OPTIONS,
+          ...(rawCampaign.advancedOptions || {}),
+          referralFeaturesEnabled: shouldEnableReferral,
+        },
+      };
       store.campaigns = [
         c,
         ...store.campaigns.filter((item) => item.id !== c.id),
       ];
+      writeDiskOperationalVault(store);
       if (supabase) {
         await supabase.from('campaigns').upsert(mapCampaignToRow(c));
       }
@@ -3041,8 +3201,25 @@ async function executeBackendStoreActionSwitch(
       const target = store.campaigns.find((c) => c.id === id);
       if (!target) {
         if (patch && patch.name && id) {
-          const upserted = { ...patch, id } as CampaignRecord;
+          const normalizedRefPayout = Math.max(0, Number(patch.referralPayout) || 0);
+          const hasOverrideRef = (
+            patch.advancedOptions?.customPayoutOverrides || []
+          ).some((o) => Number(o.referralPayoutInr) > 0);
+          const upserted = {
+            ...patch,
+            id,
+            referralPayout: normalizedRefPayout,
+            advancedOptions: {
+              ...DEFAULT_ADVANCED_OPTIONS,
+              ...(patch.advancedOptions || {}),
+              referralFeaturesEnabled:
+                Boolean(patch.advancedOptions?.referralFeaturesEnabled) ||
+                normalizedRefPayout > 0 ||
+                hasOverrideRef,
+            },
+          } as CampaignRecord;
           store.campaigns.unshift(upserted);
+          writeDiskOperationalVault(store);
           if (supabase) {
             await supabase.from('campaigns').upsert(mapCampaignToRow(upserted));
           }
@@ -3051,7 +3228,26 @@ async function executeBackendStoreActionSwitch(
         }
         return { ok: false, statusCode: 404, message: 'Campaign not found.' };
       }
-      Object.assign(target, patch);
+      const nextReferralPayout =
+        patch.referralPayout !== undefined
+          ? Math.max(0, Number(patch.referralPayout) || 0)
+          : Math.max(0, Number(target.referralPayout) || 0);
+      const mergedAdvanced = {
+        ...DEFAULT_ADVANCED_OPTIONS,
+        ...(target.advancedOptions || {}),
+        ...(patch.advancedOptions || {}),
+      };
+      const hasOverrideRef = (mergedAdvanced.customPayoutOverrides || []).some(
+        (o) => Number(o.referralPayoutInr) > 0
+      );
+      if (nextReferralPayout > 0 || hasOverrideRef) {
+        mergedAdvanced.referralFeaturesEnabled = true;
+      }
+      Object.assign(target, patch, {
+        referralPayout: nextReferralPayout,
+        advancedOptions: mergedAdvanced,
+      });
+      writeDiskOperationalVault(store);
       if (supabase) {
         await supabase.from('campaigns').upsert(mapCampaignToRow(target));
       }
@@ -3286,6 +3482,34 @@ async function executeBackendStoreActionSwitch(
       return { ok: true, statusCode: 200, message: 'Conversion updated.' };
     }
 
+    case 'delete_conversion': {
+      const ids = Array.isArray(payload.ids)
+        ? (payload.ids as string[]).filter(Boolean)
+        : payload.id
+          ? [String(payload.id)]
+          : [];
+      if (ids.length === 0) {
+        return { ok: false, statusCode: 400, message: 'No conversion IDs specified.' };
+      }
+      store.conversions = store.conversions.filter((c) => !ids.includes(c.id));
+      if (supabase) {
+        try {
+          await supabase.from('conversions').delete().in('id', ids);
+        } catch {
+          // Non-fatal
+        }
+      }
+      await persistActivityLogToSupabase(
+        actor,
+        `Deleted ${ids.length} Conversion Record(s)`,
+        ids.join(', '),
+        'postback',
+        contextStore
+      );
+      await safeInvalidateRedisCaches();
+      return { ok: true, statusCode: 200, message: 'Conversion deleted.' };
+    }
+
     case 'update_postback_config': {
       const patch = ((payload.config || payload.patch || payload) ??
         {}) as Partial<GlobalPostbackConfig>;
@@ -3410,7 +3634,7 @@ async function executeBackendStoreActionSwitch(
         await supabase.from('templates').upsert({
           id: tpl.id,
           name: tpl.name,
-          category: tpl.type || 'Lead Capture',
+          category: tpl.type || 'Aurora Glass',
           status: tpl.status || 'active',
           fields: tpl.fields,
           record_json: tpl,
@@ -3440,7 +3664,7 @@ async function executeBackendStoreActionSwitch(
         await supabase.from('templates').upsert({
           id: tpl.id,
           name: tpl.name,
-          category: tpl.type || 'Lead Capture',
+          category: tpl.type || 'Aurora Glass',
           status: tpl.status || 'active',
           fields: tpl.fields,
           record_json: tpl,

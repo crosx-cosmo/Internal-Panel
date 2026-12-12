@@ -17,7 +17,6 @@ import {
   Share2,
   Users,
   RefreshCw,
-  UserPlus,
   Eye,
   EyeOff,
   Award,
@@ -118,10 +117,9 @@ function UniversalReferralTrackerContent() {
     campaigns: storeCampaigns,
     referrals,
     submissions,
+    conversions,
     payments,
     settings,
-    addReferral,
-    recordTrackedClick,
     recordUniversalTrackerOpen,
   } = useCrosXStore();
   const didRecordOpenRef = useRef(false);
@@ -139,23 +137,11 @@ function UniversalReferralTrackerContent() {
     searchParams.get('campaign_id') || searchParams.get('cid') || '';
   const urlOfferId =
     searchParams.get('offer_id') || searchParams.get('oid') || '';
-  const urlRefCode =
-    searchParams.get('ref_code') || searchParams.get('ref') || '';
 
-  const eligibleReferralCampaigns = useMemo(
-    () =>
-      campaigns.filter((c) => {
-        const refPay = getCampaignEffectiveReferralPayoutInINR(
-          c,
-          settings.exchangeRates
-        );
-        return (
-          c.status === 'active' &&
-          (c.advancedOptions?.referralFeaturesEnabled || refPay.amountInr > 0)
-        );
-      }),
-    [campaigns, settings.exchangeRates]
-  );
+  const eligibleReferralCampaigns = useMemo(() => {
+    const activeCampaigns = campaigns.filter((c) => c.status === 'active');
+    return activeCampaigns.length > 0 ? activeCampaigns : campaigns;
+  }, [campaigns]);
 
   const initialMatchedCampaign = useMemo(() => {
     if (urlCampaignId) {
@@ -224,27 +210,70 @@ function UniversalReferralTrackerContent() {
     }
   }, []);
 
-  // Fetch server-side IP, device context & live public campaign catalog
+  // Hydrate instantly from sessionStorage catalog cache + refresh silently from fast API
   const [serverContext, setServerContext] = useState<ServerClientContext | null>(
     null
   );
   const [loadingContext, setLoadingContext] = useState<boolean>(true);
+  const [serverEvaluation, setServerEvaluation] = useState<ReturnType<
+    typeof evaluateUniversalReferralTracker
+  > | null>(null);
 
   useEffect(() => {
     let active = true;
-    setLoadingContext(true);
+    let hydratedFromCache = false;
+    if (typeof window !== 'undefined') {
+      try {
+        const cachedRaw = window.sessionStorage.getItem(
+          'crosx_public_catalog_cache_v1'
+        );
+        if (cachedRaw) {
+          const cached = JSON.parse(cachedRaw) as {
+            campaigns?: CampaignRecord[];
+            ts?: number;
+          };
+          if (
+            Array.isArray(cached.campaigns) &&
+            cached.campaigns.length > 0 &&
+            Date.now() - (cached.ts || 0) < 5 * 60 * 1000
+          ) {
+            setServerCampaigns(cached.campaigns);
+            setLoadingContext(false);
+            hydratedFromCache = true;
+          }
+        }
+      } catch {
+        // ignore cache errors
+      }
+    }
+    if (!hydratedFromCache) {
+      setLoadingContext(true);
+    }
+
     const qs = new URLSearchParams({
       event_type: 'universal_referral_tracker_open',
     });
     if (urlCampaignId) qs.set('campaign_id', urlCampaignId);
     if (urlOfferId) qs.set('offer_id', urlOfferId);
 
-    fetch(`/api/tracker/context?${qs.toString()}`, { cache: 'no-store' })
+    fetch(`/api/tracker/context?${qs.toString()}`)
       .then((res) => res.json())
       .then((data) => {
         if (!active || !data?.ok) return;
         if (Array.isArray(data.publicCatalog?.campaigns)) {
           setServerCampaigns(data.publicCatalog.campaigns);
+          try {
+            window.sessionStorage.setItem(
+              'crosx_public_catalog_cache_v1',
+              JSON.stringify({
+                campaigns: data.publicCatalog.campaigns || [],
+                templates: data.publicCatalog.templates || [],
+                ts: Date.now(),
+              })
+            );
+          } catch {
+            // ignore storage errors
+          }
         }
         if (data.clientContext) {
           setServerContext(data.clientContext);
@@ -281,38 +310,33 @@ function UniversalReferralTrackerContent() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Referrer & Referred Participant state
+  // Referrer Identity state (ONLY Referrer Name & UPI ID required!)
   const [referrerNameInput, setReferrerNameInput] = useState<string>('');
   const [referrerUpiInput, setReferrerUpiInput] = useState<string>('');
-  const [referredNameInput, setReferredNameInput] = useState<string>('');
-  const [referredUpiInput, setReferredUpiInput] = useState<string>('');
-
   const [verifiedReferrerName, setVerifiedReferrerName] = useState<string>('');
   const [verifiedReferrerUpi, setVerifiedReferrerUpi] = useState<string>('');
-  const [verifiedReferredName, setVerifiedReferredName] = useState<string>('');
-  const [verifiedReferredUpi, setVerifiedReferredUpi] = useState<string>('');
   const [sessionToken, setSessionToken] = useState<string | null>(null);
   const [upiError, setUpiError] = useState<string | null>(null);
+  const [isLoadingReferrals, setIsLoadingReferrals] = useState<boolean>(false);
   const [showUnmaskedUpi, setShowUnmaskedUpi] = useState<boolean>(false);
   const [selectedReferralId, setSelectedReferralId] = useState<string | null>(
     null
   );
 
-  // Evaluate Universal Referral Tracker state
-  const trackerEvaluation = useMemo(() => {
+  // Local evaluation fallback
+  const localEvaluation = useMemo(() => {
     if (!verifiedReferrerUpi || !verifiedReferrerName) return null;
     return evaluateUniversalReferralTracker(
       {
         campaignIdOrOfferId: selectedCampaignId,
         referrerName: verifiedReferrerName,
         referrerUpiId: verifiedReferrerUpi,
-        referredUserName: verifiedReferredName || undefined,
-        referredUserUpiId: verifiedReferredUpi || undefined,
       },
       {
         campaigns,
         referrals,
         submissions,
+        conversions,
         payments,
         rates: settings.exchangeRates,
       }
@@ -321,13 +345,34 @@ function UniversalReferralTrackerContent() {
     selectedCampaignId,
     verifiedReferrerName,
     verifiedReferrerUpi,
-    verifiedReferredName,
-    verifiedReferredUpi,
     campaigns,
     referrals,
     submissions,
+    conversions,
     payments,
     settings.exchangeRates,
+  ]);
+
+  // Prefer live serverEvaluation when it matches the active campaign and has records
+  const trackerEvaluation = useMemo(() => {
+    if (!verifiedReferrerUpi || !verifiedReferrerName) return null;
+    if (
+      serverEvaluation &&
+      serverEvaluation.ok &&
+      serverEvaluation.campaign?.id === (activeCampaign?.id || selectedCampaignId) &&
+      (serverEvaluation.authorizedRecords.length > 0 ||
+        !localEvaluation?.authorizedRecords.length)
+    ) {
+      return serverEvaluation;
+    }
+    return localEvaluation;
+  }, [
+    verifiedReferrerUpi,
+    verifiedReferrerName,
+    serverEvaluation,
+    localEvaluation,
+    activeCampaign?.id,
+    selectedCampaignId,
   ]);
 
   const focusedRecord: AuthorizedReferralTrackerRecordView | null =
@@ -363,7 +408,7 @@ function UniversalReferralTrackerContent() {
     setUpiError(null);
 
     if (!referrerNameInput.trim() || referrerNameInput.trim().length < 2) {
-      setUpiError('Please enter your full name as the referring participant.');
+      setUpiError('Please enter the same name you used when generating your referral link.');
       return;
     }
 
@@ -373,16 +418,7 @@ function UniversalReferralTrackerContent() {
       return;
     }
 
-    let normalizedReferredUpi = '';
-    if (referredUpiInput.trim()) {
-      const referredValidation = validateAndNormalizeUpiId(referredUpiInput);
-      if (!referredValidation.valid) {
-        setUpiError(`Referred Person UPI Error: ${referredValidation.error}`);
-        return;
-      }
-      normalizedReferredUpi = referredValidation.normalizedUpi;
-    }
-
+    setIsLoadingReferrals(true);
     try {
       const res = await fetch('/api/tracker/context', {
         method: 'POST',
@@ -390,7 +426,7 @@ function UniversalReferralTrackerContent() {
         body: JSON.stringify({
           campaignId: activeCampaign?.id || selectedCampaignId,
           upiId: referrerValidation.normalizedUpi,
-          referredUpiId: normalizedReferredUpi || undefined,
+          referrerName: referrerNameInput.trim(),
           mode: 'referral',
         }),
       });
@@ -400,138 +436,24 @@ function UniversalReferralTrackerContent() {
         if (data.clientContext) {
           setServerContext(data.clientContext);
         }
+        if (data.serverEvaluation && data.serverEvaluation.ok) {
+          setServerEvaluation(data.serverEvaluation);
+        } else {
+          setServerEvaluation(null);
+        }
       }
     } catch {
       // Fallback to local evaluation
+    } finally {
+      setIsLoadingReferrals(false);
     }
 
     setVerifiedReferrerName(referrerNameInput.trim());
     setVerifiedReferrerUpi(referrerValidation.normalizedUpi);
-    setVerifiedReferredName(referredNameInput.trim());
-    setVerifiedReferredUpi(normalizedReferredUpi);
     setSelectedReferralId(null);
 
-    if (
-      normalizedReferredUpi &&
-      referrerValidation.normalizedUpi === normalizedReferredUpi
-    ) {
-      toast.error(
-        'Same-UPI Policy Violation: Referring user and referred person cannot share the same UPI ID.'
-      );
-      return;
-    }
-
-    if (activeCampaign) {
-      recordTrackedClick({
-        campaignId: activeCampaign.id,
-        subId: urlRefCode || 'universal_referral_tracker',
-        source: 'universal_referral_tracker',
-        os: serverContext?.os || 'Unknown OS',
-        device: serverContext?.device || 'Desktop',
-        ipAddress: serverContext?.resolvedIp || '0.0.0.0',
-      });
-    }
-
     toast.success(
-      `Referral Tracker synced for ${referrerValidation.maskedUpi} on ${activeCampaign?.name || selectedCampaignId}`
-    );
-  };
-
-  const handleRegisterNewReferral = () => {
-    if (!activeCampaign) return;
-    setUpiError(null);
-
-    const refName = (referrerNameInput || verifiedReferrerName).trim();
-    const targetName = (referredNameInput || verifiedReferredName).trim();
-    const referrerCheck = validateAndNormalizeUpiId(
-      referrerUpiInput || verifiedReferrerUpi
-    );
-    const referredCheck = validateAndNormalizeUpiId(
-      referredUpiInput || verifiedReferredUpi
-    );
-
-    if (!refName || !referrerCheck.valid) {
-      setUpiError('Please enter a valid Referrer Name and UPI ID first.');
-      return;
-    }
-    if (!targetName || !referredCheck.valid) {
-      setUpiError(
-        'Please enter both the Referred Person Name and their valid UPI ID to register a new referral attribution.'
-      );
-      return;
-    }
-
-    if (
-      referrerCheck.normalizedUpi === referredCheck.normalizedUpi ||
-      referrerCheck.upiHash === referredCheck.upiHash
-    ) {
-      setVerifiedReferrerName(refName);
-      setVerifiedReferrerUpi(referrerCheck.normalizedUpi);
-      setVerifiedReferredName(targetName);
-      setVerifiedReferredUpi(referredCheck.normalizedUpi);
-      toast.error(
-        'Same-UPI Self-Referral Blocked: Referring UPI and Referred Person UPI cannot be identical.'
-      );
-      return;
-    }
-
-    const existingDuplicate = referrals.find(
-      (r) =>
-        r.campaignId === activeCampaign.id &&
-        (r.referredUpiHash === referredCheck.upiHash ||
-          r.referredUserName.trim().toLowerCase() === targetName.toLowerCase())
-    );
-
-    if (existingDuplicate) {
-      toast.error(
-        `Duplicate Referral Prevented: ${referredCheck.maskedUpi} is already attributed under ${existingDuplicate.id} for this campaign.`
-      );
-      return;
-    }
-
-    const shortHashTag = referrerCheck.upiHash
-      .replace('upi_sha256_', '')
-      .slice(0, 6)
-      .toUpperCase();
-
-    const created = addReferral({
-      campaignId: activeCampaign.id,
-      offerId: activeCampaign.offerId,
-      campaignName: activeCampaign.name,
-      referrerName: refName,
-      referrerId: `PRT-${shortHashTag}`,
-      referrerEmail: `${refName.toLowerCase().replace(/[^a-z0-9]/g, '.')}@referrer.crosx.in`,
-      referredUserName: targetName,
-      referredUserEmail: `${targetName.toLowerCase().replace(/[^a-z0-9]/g, '.')}@participant.crosx.in`,
-      referredUpiHash: referredCheck.upiHash,
-      sameUpiFlagged: false,
-      linkedEventIdentifier: effectiveReferralReward.eventIdentifier,
-      attributionModel:
-        activeCampaign.advancedOptions?.referralAttributionModel ||
-        'first_referrer',
-      conversionCompleted: false,
-      payoutAmount: effectiveReferralReward.amountInr,
-      currency: 'INR',
-      exchangeRateToInr: 1,
-      status: 'pending',
-      notes: `Attributed via Universal Referral Tracker (${urlRefCode || 'direct_referral'}). Awaiting referred user submission and "${effectiveReferralReward.eventIdentifier}" milestone completion.`,
-    });
-
-    setVerifiedReferrerName(refName);
-    setVerifiedReferrerUpi(referrerCheck.normalizedUpi);
-    setVerifiedReferredName('');
-    setVerifiedReferredUpi('');
-    setReferredNameInput('');
-    setReferredUpiInput('');
-    setSelectedReferralId(created.id);
-
-    const friendlyEventName = resolveCampaignEventDisplayName(
-      activeCampaign,
-      effectiveReferralReward.eventIdentifier
-    );
-
-    toast.success(
-      `Referral ${created.id} attributed (${referredCheck.maskedUpi}). Qualification remains locked until "${friendlyEventName}" completes.`
+      `Referral Tracker loaded for ${referrerValidation.maskedUpi} on ${activeCampaign?.name || selectedCampaignId}`
     );
   };
 
@@ -544,10 +466,10 @@ function UniversalReferralTrackerContent() {
       />
 
       {/* 3-Zone Top Bar Contract (Izanagi Minimalist Header) */}
-      <header className="relative z-20 mx-auto w-full max-w-[1220px] px-4 sm:px-8 pt-5 pb-3 flex items-center justify-between gap-6">
+      <header className="relative z-20 mx-auto w-full max-w-[1220px] px-3.5 sm:px-8 pt-4 sm:pt-5 pb-3 flex items-center justify-between gap-2.5 sm:gap-6">
         <Link
           href="/track/referral"
-          className="inline-flex items-center gap-2.5 font-display text-lg font-extrabold tracking-tight text-[#111111] whitespace-nowrap shrink-0"
+          className="inline-flex items-center gap-2 sm:gap-2.5 font-display text-base sm:text-lg font-extrabold tracking-tight text-[#111111] whitespace-nowrap shrink-0"
         >
           <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-[#FF4D12] to-[#E02800] text-white shadow-[0_6px_16px_-3px_rgba(255,59,0,0.45)]">
             <Share2 className="h-4 w-4" />
@@ -573,7 +495,7 @@ function UniversalReferralTrackerContent() {
         <div className="flex items-center shrink-0">
           <Link
             href={`/track/campaign${activeCampaign ? `?offer_id=${encodeURIComponent(activeCampaign.offerId)}&campaign_id=${encodeURIComponent(activeCampaign.id)}` : ''}`}
-            className="inline-flex items-center gap-2 rounded-xl border border-neutral-200/90 bg-white/90 hover:bg-white px-4 py-2 text-xs font-semibold text-[#111111] shadow-2xs transition-all hover:-translate-y-0.5 whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 sm:gap-2 rounded-xl border border-neutral-200/90 bg-white/90 hover:bg-white px-3 sm:px-4 py-1.5 sm:py-2 text-[11px] sm:text-xs font-semibold text-[#111111] shadow-2xs transition-all hover:-translate-y-0.5 whitespace-nowrap shrink-0"
           >
             <span>Campaign Tracker</span>
             <ArrowRight className="h-3.5 w-3.5 text-[#FF3B00]" />
@@ -634,13 +556,13 @@ function UniversalReferralTrackerContent() {
               </div>
             )}
 
-            <div className="inline-flex items-center gap-2 rounded-full border border-black/[0.07] bg-white/85 backdrop-blur-md px-4 py-1.5 text-[11px] font-semibold tracking-wide text-neutral-700 shadow-2xs">
+            <div className="inline-flex max-w-full flex-wrap items-center justify-center gap-1.5 sm:gap-2 rounded-full border border-black/[0.07] bg-white/85 backdrop-blur-md px-3.5 sm:px-4 py-1.5 text-[11px] font-semibold tracking-wide text-neutral-700 shadow-2xs text-center">
               <span>
                 {activeCampaign
-                  ? `${activeCampaign.brand} · OFFER ${activeCampaign.offerId || activeCampaign.id}`
+                  ? `${activeCampaign.category} · LIVE REFERRAL TRACKER`
                   : 'UNIVERSAL REFERRAL TRACKER · PARTNER COMMISSIONS'}
               </span>
-              <ArrowRight className="h-3 w-3 text-[#FF3B00]" />
+              <ArrowRight className="h-3 w-3 shrink-0 text-[#FF3B00]" />
             </div>
 
             <h1 className="font-display text-3xl sm:text-5xl font-extrabold tracking-tight text-[#111111] leading-[1.08] text-balance">
@@ -670,13 +592,13 @@ function UniversalReferralTrackerContent() {
           {/* Floating Frosted-Glass Bento Window */}
           <motion.div
             variants={itemFadeUpVariants}
-            className="izanagi-floating-frame rounded-[30px] sm:rounded-[36px] p-2.5 sm:p-4"
+            className="izanagi-floating-frame rounded-[26px] sm:rounded-[36px] p-2 sm:p-4"
           >
-            <div className="rounded-[24px] sm:rounded-[28px] bg-white/95 border border-black/[0.05] shadow-xl overflow-hidden">
+            <div className="rounded-[20px] sm:rounded-[28px] bg-white/95 border border-black/[0.05] shadow-xl overflow-hidden">
               {/* Top Interactive Identity & Campaign Selection Surface */}
               <section
                 aria-labelledby="referral-entry-heading"
-                className="border-b border-neutral-200/75 bg-gradient-to-b from-[#FAF7F5] via-[#FFF9F5] to-white p-5 sm:p-8"
+                className="border-b border-neutral-200/75 bg-gradient-to-b from-[#FAF7F5] via-[#FFF9F5] to-white p-4 sm:p-8"
               >
                 <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between border-b border-neutral-200/70 pb-5">
                   <div className="flex items-center gap-3.5 min-w-0">
@@ -731,7 +653,7 @@ function UniversalReferralTrackerContent() {
                       }}
                       options={eligibleReferralCampaigns.map((c) => ({
                         value: c.id,
-                        label: `${c.name} (${c.offerId})`,
+                        label: c.name,
                       }))}
                     />
                   </div>
@@ -741,27 +663,29 @@ function UniversalReferralTrackerContent() {
                   onSubmit={handleVerifyReferralIdentity}
                   className="mt-5 space-y-4"
                 >
-                  <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                    {/* Referrer Details */}
-                    <div className="rounded-2xl border border-neutral-200/90 bg-white p-4 sm:p-5 space-y-3 shadow-2xs">
-                      <div className="flex items-center justify-between">
-                        <span className="flex items-center gap-1.5 text-xs font-bold text-[#111111]">
-                          <Award className="h-4 w-4 text-[#FF3B00]" />
-                          01. Referring Partner (Your Details)
-                        </span>
-                        <span className="text-[11px] font-semibold text-[#FF3B00]">
-                          Required
-                        </span>
-                      </div>
-                      <div className="space-y-1">
+                  {/* Single Referrer Identity Card (Only Referrer Name & UPI ID needed!) */}
+                  <div className="rounded-2xl border border-neutral-200/90 bg-white p-4 sm:p-5 space-y-4 shadow-2xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="flex items-center gap-1.5 text-xs font-bold text-[#111111]">
+                        <Award className="h-4 w-4 text-[#FF3B00]" />
+                        Your Referring Partner Details
+                      </span>
+                      <span className="text-[11px] font-medium text-neutral-500">
+                        Enter the same Name &amp; UPI ID used when generating your referral link
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                      <div className="space-y-1.5">
                         <Label
                           htmlFor="referrer-name-input"
                           className="text-xs font-semibold text-neutral-700"
                         >
-                          Referring User Full Name
+                          Your Full Name *
                         </Label>
                         <Input
                           id="referrer-name-input"
+                          data-testid="referral-tracker-name-input"
                           type="text"
                           value={referrerNameInput}
                           onChange={(e) => setReferrerNameInput(e.target.value)}
@@ -769,17 +693,18 @@ function UniversalReferralTrackerContent() {
                           className="h-10 rounded-xl bg-[#FAF9F6] focus:bg-white border-neutral-200 text-xs text-[#111111]"
                         />
                       </div>
-                      <div className="space-y-1">
+                      <div className="space-y-1.5">
                         <Label
                           htmlFor="referrer-upi-input"
                           className="text-xs font-semibold text-neutral-700 flex items-center gap-1"
                         >
                           <Zap className="h-3.5 w-3.5 text-[#FF3B00]" />
-                          <span>Referring User UPI ID (VPA)</span>
+                          <span>Your UPI ID (VPA) *</span>
                         </Label>
                         <div className="relative">
                           <Input
                             id="referrer-upi-input"
+                            data-testid="referral-tracker-upi-input"
                             type="text"
                             value={referrerUpiInput}
                             onChange={(e) => {
@@ -787,58 +712,6 @@ function UniversalReferralTrackerContent() {
                               if (upiError) setUpiError(null);
                             }}
                             placeholder="e.g., partner@okicici"
-                            className="h-10 rounded-xl bg-[#FAF9F6] focus:bg-white border-neutral-200 font-mono text-xs text-[#111111] pr-9"
-                            autoComplete="off"
-                          />
-                          <Lock className="h-3.5 w-3.5 text-neutral-400 absolute right-3 top-1/2 -translate-y-1/2" />
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Referred Person Details */}
-                    <div className="rounded-2xl border border-neutral-200/90 bg-white p-4 sm:p-5 space-y-3 shadow-2xs">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="flex items-center gap-1.5 text-xs font-bold text-[#111111]">
-                          <Users className="h-4 w-4 text-emerald-600" />
-                          02. Referred Person Details
-                        </span>
-                        <span className="text-[11px] text-neutral-400">
-                          Optional to check · Required to register
-                        </span>
-                      </div>
-                      <div className="space-y-1">
-                        <Label
-                          htmlFor="referred-name-input"
-                          className="text-xs font-semibold text-neutral-700"
-                        >
-                          Referred Person Full Name
-                        </Label>
-                        <Input
-                          id="referred-name-input"
-                          type="text"
-                          value={referredNameInput}
-                          onChange={(e) => setReferredNameInput(e.target.value)}
-                          placeholder="Enter referred user name"
-                          className="h-10 rounded-xl bg-[#FAF9F6] focus:bg-white border-neutral-200 text-xs text-[#111111]"
-                        />
-                      </div>
-                      <div className="space-y-1">
-                        <Label
-                          htmlFor="referred-upi-input"
-                          className="text-xs font-semibold text-neutral-700"
-                        >
-                          Referred Person UPI ID (VPA)
-                        </Label>
-                        <div className="relative">
-                          <Input
-                            id="referred-upi-input"
-                            type="text"
-                            value={referredUpiInput}
-                            onChange={(e) => {
-                              setReferredUpiInput(e.target.value);
-                              if (upiError) setUpiError(null);
-                            }}
-                            placeholder="e.g., friend@okhdfcbank"
                             className="h-10 rounded-xl bg-[#FAF9F6] focus:bg-white border-neutral-200 font-mono text-xs text-[#111111] pr-9"
                             autoComplete="off"
                           />
@@ -861,25 +734,19 @@ function UniversalReferralTrackerContent() {
                   <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                     <p className="text-[11px] text-neutral-500">
                       <ShieldCheck className="mr-1 inline h-3.5 w-3.5 text-emerald-600" />
-                      Same-UPI self-referrals are automatically blocked for
-                      attribution compliance.
+                      Automatically displays all users referred by you with masked UPI (e.g. ex****@ptsbi) and live conversion events.
                     </p>
                     <div className="flex flex-wrap items-center gap-2.5">
-                      {(referredNameInput.trim() || referredUpiInput.trim()) && (
-                        <button
-                          type="button"
-                          onClick={handleRegisterNewReferral}
-                          className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-neutral-200 bg-white px-4 text-xs font-semibold text-[#111111] hover:border-[#FF3B00]/50 hover:text-[#FF3B00] transition-colors cursor-pointer"
-                        >
-                          <UserPlus className="h-3.5 w-3.5" />
-                          <span>Register New Referral</span>
-                        </button>
-                      )}
                       <button
                         type="submit"
-                        className="izanagi-primary-btn inline-flex h-10 items-center gap-2 rounded-xl px-5 text-white font-display font-bold text-xs cursor-pointer"
+                        data-testid="load-referral-status-btn"
+                        disabled={isLoadingReferrals}
+                        className="izanagi-primary-btn inline-flex h-10 items-center gap-2 rounded-xl px-5 text-white font-display font-bold text-xs cursor-pointer disabled:opacity-60"
                       >
-                        <span>Load Referral Status</span>
+                        {isLoadingReferrals ? (
+                          <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                        ) : null}
+                        <span>Load My Referrals</span>
                         <ArrowRight className="h-3.5 w-3.5" />
                       </button>
                     </div>
@@ -975,15 +842,14 @@ function UniversalReferralTrackerContent() {
                                   <div className="space-y-1 min-w-0">
                                     <div className="flex items-center gap-2">
                                       <span className="font-mono text-xs font-bold text-[#111111]">
-                                        {rec.referralId}
+                                        {rec.referredUserMaskedUpi}
                                       </span>
                                       <span className="rounded-md bg-neutral-100 px-1.5 py-0.5 font-mono text-[10px] text-neutral-600">
-                                        {rec.offerId}
+                                        {rec.referralId}
                                       </span>
                                     </div>
                                     <p className="truncate text-xs font-medium text-neutral-700">
-                                      Referred: {rec.referredUserName} (
-                                      {rec.referredUserMaskedUpi})
+                                      Referred: {rec.referredUserName}
                                     </p>
                                     <p className="text-[11px] text-neutral-500">
                                       Latest: {rec.latestEventName}
@@ -998,7 +864,7 @@ function UniversalReferralTrackerContent() {
                                           'Qualified & Approved'
                                           ? 'bg-emerald-50 text-emerald-700'
                                           : rec.currentReferralStatus ===
-                                              'Rejected (Policy Violation)'
+                                              'Rejected'
                                             ? 'bg-rose-50 text-rose-700'
                                             : 'bg-amber-50 text-amber-700'
                                       )}
@@ -1316,9 +1182,10 @@ function UniversalReferralTrackerContent() {
                           {activeCampaign?.name}
                         </h3>
                         <p className="mx-auto max-w-lg text-xs text-neutral-500">
-                          Enter a Referred Person&apos;s Name and UPI ID in Box
-                          02 above and click &ldquo;Register New Referral&rdquo;
-                          to attribute a new referral under this campaign.
+                          When friends submit using your generated referral link
+                          for this campaign, all referred users (with masked UPI
+                          like ex****@ptsbi) and their live conversion events
+                          will appear here automatically.
                         </p>
                       </section>
                     )}

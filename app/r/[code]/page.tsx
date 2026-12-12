@@ -77,28 +77,69 @@ export default function ShortReferralGeneratorPage() {
 
   const { campaigns: storeCampaigns, settings } = useCrosXStore();
   const [serverCampaigns, setServerCampaigns] = useState<CampaignRecord[]>([]);
-  const [loadingCatalog, setLoadingCatalog] = useState<boolean>(true);
 
   useEffect(() => {
     let active = true;
-    setLoadingCatalog(true);
+    if (typeof window !== 'undefined') {
+      try {
+        const cachedRaw = window.sessionStorage.getItem(
+          'crosx_public_catalog_cache_v1'
+        );
+        if (cachedRaw) {
+          const cached = JSON.parse(cachedRaw) as {
+            campaigns?: CampaignRecord[];
+            ts?: number;
+          };
+          if (
+            Array.isArray(cached.campaigns) &&
+            cached.campaigns.length > 0 &&
+            Date.now() - (cached.ts || 0) < 5 * 60 * 1000
+          ) {
+            setServerCampaigns(cached.campaigns);
+          }
+        }
+      } catch {
+        // Ignore storage read errors
+      }
+    }
+
     const qs = new URLSearchParams({
       event_type: 'universal_referral_tracker_open',
       short_code: shortCode,
     });
-    fetch(`/api/tracker/context?${qs.toString()}`, { cache: 'no-store' })
+    fetch(`/api/tracker/context?${qs.toString()}`)
       .then((r) => r.json())
       .then((data) => {
         if (!active || !data?.ok) return;
         if (Array.isArray(data.publicCatalog?.campaigns)) {
           setServerCampaigns(data.publicCatalog.campaigns);
+          if (typeof window !== 'undefined') {
+            try {
+              const prevRaw = window.sessionStorage.getItem(
+                'crosx_public_catalog_cache_v1'
+              );
+              const prev = prevRaw ? JSON.parse(prevRaw) : {};
+              window.sessionStorage.setItem(
+                'crosx_public_catalog_cache_v1',
+                JSON.stringify({
+                  ...prev,
+                  campaigns: data.publicCatalog.campaigns,
+                  templates: data.publicCatalog.templates || prev.templates || [],
+                  customReferralLinks:
+                    data.publicCatalog.customReferralLinks ||
+                    prev.customReferralLinks ||
+                    {},
+                  ts: Date.now(),
+                })
+              );
+            } catch {
+              // Ignore storage quota errors
+            }
+          }
         }
       })
       .catch(() => {
         // Fallback to store campaigns
-      })
-      .finally(() => {
-        if (active) setLoadingCatalog(false);
       });
     return () => {
       active = false;
@@ -352,7 +393,7 @@ export default function ShortReferralGeneratorPage() {
   const currentOrigin =
     typeof window !== 'undefined' && window.location.origin
       ? window.location.origin
-      : 'https://admin.as.crosx.in';
+      : 'https://crosmo.crosx.in';
 
   const generatedPrimaryShortUrl = generatedLinkConfig
     ? `${currentOrigin}/l/${generatedLinkConfig.shortCode}`
@@ -374,7 +415,7 @@ export default function ShortReferralGeneratorPage() {
         );
         return {
           value: c.id,
-          label: `${c.name} (${c.offerId || c.id}) — Total Pool ${formatINR(pool)}`,
+          label: `${c.name} — Total Pool ${formatINR(pool)}`,
         };
       }),
     [promotableCampaigns, settings.exchangeRates]
@@ -405,15 +446,15 @@ export default function ShortReferralGeneratorPage() {
       />
 
       {/* 3-Zone Top Bar Contract */}
-      <header className="relative z-20 mx-auto w-full max-w-[1220px] px-4 sm:px-8 pt-5 pb-3 flex items-center justify-between gap-8">
+      <header className="relative z-20 mx-auto w-full max-w-[1220px] px-3.5 sm:px-8 pt-4 sm:pt-5 pb-3 flex items-center justify-between gap-2.5 sm:gap-6 lg:gap-8">
         <Link
           href="/track/referral"
-          className="inline-flex items-center gap-2.5 font-display text-lg font-extrabold tracking-tight text-[#111111] whitespace-nowrap shrink-0"
+          className="inline-flex items-center gap-2 sm:gap-2.5 font-display text-base sm:text-lg font-extrabold tracking-tight text-[#111111] whitespace-nowrap shrink-0"
         >
           <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-[#FF4D12] to-[#E02800] text-white shadow-[0_6px_16px_-3px_rgba(255,59,0,0.45)]">
             <Share2 className="h-4 w-4" />
           </span>
-          <span>CrosX Partner Studio</span>
+          <span>CrosX Partner</span>
         </Link>
 
         <nav
@@ -447,9 +488,9 @@ export default function ShortReferralGeneratorPage() {
                 ? `/track/referral?campaign_id=${encodeURIComponent(selectedCampaign.id)}`
                 : '/track/referral'
             }
-            className="inline-flex items-center gap-2 rounded-xl border border-neutral-200/90 bg-white/90 hover:bg-white px-4 py-2 text-xs font-semibold text-[#111111] shadow-2xs transition-all hover:-translate-y-0.5 whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 sm:gap-2 rounded-xl border border-neutral-200/90 bg-white/90 hover:bg-white px-3 sm:px-4 py-1.5 sm:py-2 text-[11px] sm:text-xs font-semibold text-[#111111] shadow-2xs transition-all hover:-translate-y-0.5 whitespace-nowrap shrink-0"
           >
-            <span>Check Referral Earnings</span>
+            <span>Referral Earnings</span>
             <ArrowRight className="h-3.5 w-3.5 text-[#FF3B00]" />
           </Link>
         </div>
@@ -479,11 +520,11 @@ export default function ShortReferralGeneratorPage() {
               </div>
             )}
 
-            <div className="inline-flex items-center gap-2 rounded-full border border-black/[0.07] bg-white/85 backdrop-blur-md px-4 py-1.5 text-[11px] font-semibold tracking-wide text-neutral-700 shadow-2xs">
-              <span>
-                INFLUENCER &amp; PARTNER REFERRAL GENERATOR · /r/{shortCode}
+            <div className="inline-flex max-w-full flex-wrap items-center justify-center gap-1.5 sm:gap-2 rounded-full border border-black/[0.07] bg-white/85 backdrop-blur-md px-3.5 sm:px-4 py-1.5 text-[11px] font-semibold tracking-wide text-neutral-700 shadow-2xs text-center">
+              <span className="break-all">
+                PARTNER REFERRAL GENERATOR · /r/{shortCode}
               </span>
-              <ArrowRight className="h-3 w-3 text-[#FF3B00]" />
+              <ArrowRight className="h-3 w-3 shrink-0 text-[#FF3B00]" />
             </div>
 
             <h1 className="font-display text-3xl sm:text-5xl font-extrabold tracking-tight text-[#111111] leading-[1.1] text-balance">
@@ -503,13 +544,13 @@ export default function ShortReferralGeneratorPage() {
           {/* Floating Frosted-Glass Bento Window */}
           <motion.div
             variants={itemFadeUpVariants}
-            className="izanagi-floating-frame rounded-[30px] sm:rounded-[36px] p-2.5 sm:p-4"
+            className="izanagi-floating-frame rounded-[26px] sm:rounded-[36px] p-2 sm:p-4"
           >
-            <div className="rounded-[24px] sm:rounded-[28px] bg-white/95 border border-black/[0.05] shadow-xl overflow-hidden grid grid-cols-1 lg:grid-cols-12">
+            <div className="rounded-[20px] sm:rounded-[28px] bg-white/95 border border-black/[0.05] shadow-xl overflow-hidden grid grid-cols-1 lg:grid-cols-12">
               {/* Left 5 Columns: Live Payout Pool Split Visualizer */}
-              <div className="lg:col-span-5 bg-gradient-to-b from-[#FAF7F5] via-[#FFF9F5] to-[#FDF4F8] border-b lg:border-b-0 lg:border-r border-neutral-200/75 p-6 sm:p-8 flex flex-col justify-between gap-6">
+              <div className="lg:col-span-5 min-w-0 bg-gradient-to-b from-[#FAF7F5] via-[#FFF9F5] to-[#FDF4F8] border-b lg:border-b-0 lg:border-r border-neutral-200/75 p-4 sm:p-7 lg:p-8 flex flex-col justify-between gap-6">
                 <div className="space-y-6">
-                  <div className="flex items-center justify-between text-xs text-neutral-500">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-neutral-500">
                     <span className="font-semibold text-[#111111]">
                       Total Reward Pool
                     </span>
@@ -519,32 +560,38 @@ export default function ShortReferralGeneratorPage() {
                   </div>
 
                   {/* Dual Split Breakdown Cards */}
-                  <div className="grid grid-cols-2 gap-3">
+                  <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
                     <motion.div
                       whileHover={{ y: -2 }}
                       transition={{ duration: 0.16 }}
-                      className="rounded-2xl border border-emerald-500/25 bg-white p-4 shadow-xs space-y-1"
+                      className="min-w-0 rounded-2xl border border-emerald-500/25 bg-white p-3.5 sm:p-4 shadow-xs space-y-1"
                     >
-                      <span className="text-[11px] font-semibold text-neutral-500">
-                        User Cashback ({userSharePercent}%)
-                      </span>
-                      <div className="font-display text-2xl font-extrabold text-emerald-600 tabular-nums">
+                      <div className="flex items-center justify-between gap-1 text-[11px] font-semibold text-neutral-500">
+                        <span>User Cashback</span>
+                        <span className="font-mono text-[10px] font-bold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded-md shrink-0">
+                          {userSharePercent}%
+                        </span>
+                      </div>
+                      <div className="font-display text-xl sm:text-2xl font-extrabold text-emerald-600 tabular-nums">
                         {formatINR(userPayoutSplitInr)}
                       </div>
                       <span className="text-[10px] text-neutral-400 block">
-                        Shown on User Offer Form
+                        Shown on Offer Form
                       </span>
                     </motion.div>
 
                     <motion.div
                       whileHover={{ y: -2 }}
                       transition={{ duration: 0.16 }}
-                      className="rounded-2xl border border-[#FF3B00]/25 bg-white p-4 shadow-xs space-y-1"
+                      className="min-w-0 rounded-2xl border border-[#FF3B00]/25 bg-white p-3.5 sm:p-4 shadow-xs space-y-1"
                     >
-                      <span className="text-[11px] font-semibold text-neutral-500">
-                        Your Commission ({100 - userSharePercent}%)
-                      </span>
-                      <div className="font-display text-2xl font-extrabold text-[#FF3B00] tabular-nums">
+                      <div className="flex items-center justify-between gap-1 text-[11px] font-semibold text-neutral-500">
+                        <span>Commission</span>
+                        <span className="font-mono text-[10px] font-bold text-[#FF3B00] bg-[#FFF1EB] px-1.5 py-0.5 rounded-md shrink-0">
+                          {100 - userSharePercent}%
+                        </span>
+                      </div>
+                      <div className="font-display text-xl sm:text-2xl font-extrabold text-[#FF3B00] tabular-nums">
                         {formatINR(referrerPayoutSplitInr)}
                       </div>
                       <span className="text-[10px] text-neutral-400 block">
@@ -580,7 +627,7 @@ export default function ShortReferralGeneratorPage() {
                     <span className="text-xs font-bold text-[#111111]">
                       Quick Split Presets
                     </span>
-                    <div className="grid grid-cols-3 gap-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                       {[
                         { label: '70% User / 30% You', ratio: 0.7 },
                         { label: '50% / 50% Equal', ratio: 0.5 },
@@ -621,7 +668,7 @@ export default function ShortReferralGeneratorPage() {
                             {selectedCampaign.name}
                           </div>
                           <div className="text-[11px] text-neutral-500 truncate">
-                            {selectedCampaign.brand} · {selectedCampaign.category}
+                            {selectedCampaign.category}
                           </div>
                         </div>
                       </div>
@@ -631,12 +678,6 @@ export default function ShortReferralGeneratorPage() {
                         </span>
                         <strong className="font-semibold text-[#111111]">
                           {friendlyPayableEvent}
-                        </strong>
-                      </div>
-                      <div className="flex items-center justify-between">
-                        <span className="text-neutral-500">Offer ID</span>
-                        <strong className="font-mono font-semibold text-[#111111]">
-                          {selectedCampaign.offerId || selectedCampaign.id}
                         </strong>
                       </div>
                     </div>
@@ -661,7 +702,7 @@ export default function ShortReferralGeneratorPage() {
               </div>
 
               {/* Right 7 Columns: Generator Configuration Form */}
-              <div className="lg:col-span-7 p-6 sm:p-9 bg-white flex flex-col justify-center">
+              <div className="lg:col-span-7 min-w-0 p-4 sm:p-7 lg:p-8 bg-white flex flex-col justify-start">
                 <form
                   onSubmit={handleGenerateShortReferralLink}
                   className="space-y-5"
@@ -676,11 +717,6 @@ export default function ShortReferralGeneratorPage() {
                         <Sparkles className="h-3.5 w-3.5 text-[#FF3B00]" />
                         <span>01. Select Campaign to Promote</span>
                       </Label>
-                      {selectedCampaign && (
-                        <span className="font-mono text-[11px] text-neutral-500">
-                          Offer {selectedCampaign.offerId || selectedCampaign.id}
-                        </span>
-                      )}
                     </div>
 
                     <ThemedSelect
@@ -720,11 +756,11 @@ export default function ShortReferralGeneratorPage() {
                       <div className="rounded-xl border border-neutral-200 bg-white p-3 space-y-1.5">
                         <Label
                           htmlFor="split-user-payout"
-                          className="text-[11px] font-semibold text-emerald-700 flex items-center justify-between"
+                          className="text-[11px] font-semibold text-emerald-700 flex items-center justify-between gap-2 whitespace-nowrap"
                         >
-                          <span>User Cashback Payout (₹)</span>
-                          <span className="font-mono text-[10px]">
-                            Click ID Reward
+                          <span>User Cashback (₹)</span>
+                          <span className="font-mono text-[10px] text-emerald-600/80">
+                            Click ID
                           </span>
                         </Label>
                         <div className="relative">
@@ -747,11 +783,11 @@ export default function ShortReferralGeneratorPage() {
                       <div className="rounded-xl border border-neutral-200 bg-white p-3 space-y-1.5">
                         <Label
                           htmlFor="split-referrer-payout"
-                          className="text-[11px] font-semibold text-[#FF3B00] flex items-center justify-between"
+                          className="text-[11px] font-semibold text-[#FF3B00] flex items-center justify-between gap-2 whitespace-nowrap"
                         >
                           <span>Your Commission (₹)</span>
-                          <span className="font-mono text-[10px]">
-                            Sub ID Reward
+                          <span className="font-mono text-[10px] text-[#FF3B00]/80">
+                            Sub ID
                           </span>
                         </Label>
                         <div className="relative">

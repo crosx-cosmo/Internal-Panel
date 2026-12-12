@@ -17,6 +17,8 @@ import {
   Camera,
   Upload,
   Trash2,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import { useCrosXStore } from '@/lib/store-context';
 import {
@@ -138,6 +140,8 @@ export function ProfileView() {
   const [newKeyAttachment, setNewKeyAttachment] =
     useState<BiometricAuthenticatorAttachment>('cross-platform');
   const [registeringSecurityKey, setRegisteringSecurityKey] = useState(false);
+  const [activityPage, setActivityPage] = useState(1);
+  const ACTIVITY_PAGE_SIZE = 5;
 
   // Sync local form fields when session profile hydrates
   useEffect(() => {
@@ -209,7 +213,7 @@ export function ProfileView() {
         keyNickname: newKeyNickname,
         credentialType: newKeyCredentialType,
         authenticatorAttachment: newKeyAttachment,
-        rpId: 'admin.as.crosx.in',
+        rpId: 'crosmo.crosx.in',
         seedSuffix: 'f82a',
       }),
     [
@@ -343,7 +347,7 @@ export function ProfileView() {
         deviceIdentifier,
         deviceType: 'Hardware Key',
         ipAddress: data.registrationAuditEvent?.ipAddress || 'CrosX Edge',
-        location: 'admin.as.crosx.in',
+        location: 'crosmo.crosx.in',
         failureReason: null,
       });
 
@@ -399,7 +403,7 @@ export function ProfileView() {
         deviceIdentifier,
         deviceType: 'Hardware Key',
         ipAddress: data.event?.ipAddress || 'CrosX Edge',
-        location: 'admin.as.crosx.in',
+        location: 'crosmo.crosx.in',
         failureReason: null,
       });
       toast.success(
@@ -1128,7 +1132,7 @@ export function ProfileView() {
                 : 'Monotonic · 0 Clones'}
             </div>
             <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-              RP ID: <span className="font-mono font-semibold">admin.as.crosx.in</span> · UV Enforced
+              RP ID: <span className="font-mono font-semibold">crosmo.crosx.in</span> · UV Enforced
             </div>
           </div>
         </div>
@@ -1311,37 +1315,120 @@ export function ProfileView() {
       {/* Account Activity Audit Stream */}
       <Card>
         <CardHeader className="pb-3">
-          <CardTitle>Account Activity</CardTitle>
-          <CardDescription>
-            Chronological log of administrative actions, schema publications, and security events.
-          </CardDescription>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <CardTitle>Account Activity</CardTitle>
+              <CardDescription>
+                Chronological log of administrative actions, schema publications, and security events.
+              </CardDescription>
+            </div>
+            <span className="inline-flex items-center rounded-full border border-black/[0.08] bg-[#F4F3F1] px-3 py-1 text-xs font-semibold text-neutral-700 dark:border-white/10 dark:bg-neutral-800 dark:text-neutral-200 tabular-nums">
+              {activityLogs.length} Actions
+            </span>
+          </div>
         </CardHeader>
         <CardContent>
-          <div className="divide-y divide-black/[0.04] dark:divide-white/[0.06]">
-            {activityLogs.map((item) => (
-              <div
-                key={item.id}
-                className="flex flex-col gap-1 py-3 sm:flex-row sm:items-center sm:justify-between text-xs"
-              >
-                <div>
-                  <span className="font-semibold text-slate-900 dark:text-white">
-                    {item.action}
-                  </span>{' '}
-                  <span className="text-slate-500 dark:text-slate-400">
-                    — {item.target}
-                  </span>
-                </div>
-                <div className="flex items-center gap-3 text-[11px] text-slate-400">
-                  <span>{item.actor}</span>
-                  <span>·</span>
-                  <span className="font-mono tabular-nums inline-flex items-center gap-1">
-                    <Clock className="h-3 w-3" />
-                    {item.timestamp}
-                  </span>
-                </div>
-              </div>
-            ))}
-          </div>
+          {activityLogs.length === 0 ? (
+            <div className="py-8 text-center text-xs text-slate-500 dark:text-slate-400">
+              No account actions recorded yet.
+            </div>
+          ) : (
+            (() => {
+              const totalActivityPages = Math.max(
+                1,
+                Math.ceil(activityLogs.length / ACTIVITY_PAGE_SIZE)
+              );
+              const safeActivityPage = Math.min(activityPage, totalActivityPages);
+              const startIdx = (safeActivityPage - 1) * ACTIVITY_PAGE_SIZE;
+              const pageItems = activityLogs.slice(
+                startIdx,
+                startIdx + ACTIVITY_PAGE_SIZE
+              );
+
+              return (
+                <>
+                  <div className="divide-y divide-black/[0.04] dark:divide-white/[0.06]">
+                    {pageItems.map((item) => (
+                      <div
+                        key={item.id}
+                        className="flex flex-col gap-1 py-3 sm:flex-row sm:items-center sm:justify-between text-xs sm:text-[13px]"
+                      >
+                        <div>
+                          <span className="font-semibold text-slate-900 dark:text-white">
+                            {item.action}
+                          </span>{' '}
+                          <span className="text-slate-500 dark:text-slate-400">
+                            — {item.target}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-3 text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
+                          <span>{item.actor}</span>
+                          <span>·</span>
+                          <span className="font-mono tabular-nums inline-flex items-center gap-1">
+                            <Clock className="h-3 w-3" />
+                            {item.timestamp}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div
+                    data-testid="profile-account-actions-pagination"
+                    className="mt-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pt-4 border-t border-black/[0.06] dark:border-white/[0.08]"
+                  >
+                    <p className="text-xs font-medium text-neutral-500 dark:text-neutral-400 tabular-nums">
+                      Showing{' '}
+                      <span className="font-semibold text-slate-900 dark:text-white">
+                        {startIdx + 1}
+                      </span>
+                      –
+                      <span className="font-semibold text-slate-900 dark:text-white">
+                        {Math.min(
+                          startIdx + ACTIVITY_PAGE_SIZE,
+                          activityLogs.length
+                        )}
+                      </span>{' '}
+                      of{' '}
+                      <span className="font-semibold text-slate-900 dark:text-white">
+                        {activityLogs.length}
+                      </span>{' '}
+                      actions
+                    </p>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={safeActivityPage <= 1}
+                        onClick={() =>
+                          setActivityPage((p) => Math.max(1, p - 1))
+                        }
+                        className="inline-flex h-8 items-center gap-1 rounded-full border border-black/[0.08] bg-white px-3 text-xs font-semibold text-slate-900 transition-colors hover:bg-[#F4F3F1] disabled:opacity-40 disabled:cursor-not-allowed dark:border-white/10 dark:bg-neutral-900 dark:text-white dark:hover:bg-neutral-800 cursor-pointer"
+                      >
+                        <ChevronLeft className="h-3.5 w-3.5" />
+                        <span>Previous</span>
+                      </button>
+                      <span className="px-2 text-xs font-semibold text-neutral-600 dark:text-neutral-300 tabular-nums">
+                        Page {safeActivityPage} / {totalActivityPages}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={safeActivityPage >= totalActivityPages}
+                        onClick={() =>
+                          setActivityPage((p) =>
+                            Math.min(totalActivityPages, p + 1)
+                          )
+                        }
+                        className="inline-flex h-8 items-center gap-1 rounded-full border border-black/[0.08] bg-white px-3 text-xs font-semibold text-slate-900 transition-colors hover:bg-[#F4F3F1] disabled:opacity-40 disabled:cursor-not-allowed dark:border-white/10 dark:bg-neutral-900 dark:text-white dark:hover:bg-neutral-800 cursor-pointer"
+                      >
+                        <span>Next</span>
+                        <ChevronRight className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                </>
+              );
+            })()
+          )}
         </CardContent>
       </Card>
 

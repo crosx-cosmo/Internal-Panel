@@ -128,7 +128,6 @@ function UniversalCampaignTrackerContent() {
     payments,
     settings,
     addSubmission,
-    recordTrackedClick,
     recordUniversalTrackerOpen,
   } = useCrosXStore();
   const didRecordOpenRef = useRef(false);
@@ -220,6 +219,10 @@ function UniversalCampaignTrackerContent() {
     }
   }, []);
 
+  const [serverEvaluation, setServerEvaluation] = useState<ReturnType<
+    typeof evaluateUniversalCampaignTracker
+  > | null>(null);
+
   // Sync selected campaign if initialCampaign resolves from server catalog or URL query
   useEffect(() => {
     if (initialCampaign?.id && !selectedCampaignId) {
@@ -232,17 +235,49 @@ function UniversalCampaignTrackerContent() {
     }
   }, [initialCampaign?.id, selectedCampaignId, urlOfferId, urlCampaignId]);
 
-  // Fetch server-resolved IP, device context & live public campaign catalog
+  // Hydrate instantly from sessionStorage catalog cache + refresh from fast /api/tracker/context
   useEffect(() => {
     let active = true;
-    setLoadingContext(true);
+    let hydratedFromCache = false;
+    if (typeof window !== 'undefined') {
+      try {
+        const cachedRaw = window.sessionStorage.getItem(
+          'crosx_public_catalog_cache_v1'
+        );
+        if (cachedRaw) {
+          const cached = JSON.parse(cachedRaw) as {
+            campaigns?: CampaignRecord[];
+            templates?: TemplateRecord[];
+            ts?: number;
+          };
+          if (
+            Array.isArray(cached.campaigns) &&
+            cached.campaigns.length > 0 &&
+            Date.now() - (cached.ts || 0) < 5 * 60 * 1000
+          ) {
+            setServerCampaigns(cached.campaigns);
+            if (Array.isArray(cached.templates)) {
+              setServerTemplates(cached.templates);
+            }
+            setLoadingContext(false);
+            hydratedFromCache = true;
+          }
+        }
+      } catch {
+        // ignore cache parse errors
+      }
+    }
+    if (!hydratedFromCache) {
+      setLoadingContext(true);
+    }
+
     const qs = new URLSearchParams({
       event_type: 'universal_campaign_tracker_open',
     });
     if (urlCampaignId) qs.set('campaign_id', urlCampaignId);
     if (urlOfferId) qs.set('offer_id', urlOfferId);
 
-    fetch(`/api/tracker/context?${qs.toString()}`, { cache: 'no-store' })
+    fetch(`/api/tracker/context?${qs.toString()}`)
       .then((r) => r.json())
       .then((data) => {
         if (!active || !data?.ok) return;
@@ -252,6 +287,18 @@ function UniversalCampaignTrackerContent() {
           }
           if (Array.isArray(data.publicCatalog.templates)) {
             setServerTemplates(data.publicCatalog.templates);
+          }
+          try {
+            window.sessionStorage.setItem(
+              'crosx_public_catalog_cache_v1',
+              JSON.stringify({
+                campaigns: data.publicCatalog.campaigns || [],
+                templates: data.publicCatalog.templates || [],
+                ts: Date.now(),
+              })
+            );
+          } catch {
+            // ignore storage errors
           }
         }
         if (data.clientContext) {
@@ -329,13 +376,13 @@ function UniversalCampaignTrackerContent() {
       campaigns
         .filter((c) => c.status === 'active' || c.id === selectedCampaignId)
         .map((c) => ({
-          label: `${c.name} (${c.offerId} · ${formatINR(getCampaignUnitPayoutInINR(c, settings.exchangeRates))})`,
+          label: `${c.name} (${formatINR(getCampaignUnitPayoutInINR(c, settings.exchangeRates))})`,
           value: c.id,
         })),
     [campaigns, selectedCampaignId, settings.exchangeRates]
   );
 
-  const trackerEvaluation = useMemo(() => {
+  const localTrackerEvaluation = useMemo(() => {
     if (!submittedUpi || !selectedCampaign) return null;
     return evaluateUniversalCampaignTracker(
       {
@@ -365,6 +412,21 @@ function UniversalCampaignTrackerContent() {
     payments,
     settings.exchangeRates,
   ]);
+
+  // Prefer live serverEvaluation when it matches the selected campaign and has persisted data
+  const trackerEvaluation = useMemo(() => {
+    if (!submittedUpi || !selectedCampaign) return null;
+    if (
+      serverEvaluation &&
+      serverEvaluation.ok &&
+      serverEvaluation.campaign?.id === selectedCampaign.id &&
+      (serverEvaluation.hasPersistedSubmission ||
+        !localTrackerEvaluation?.hasPersistedSubmission)
+    ) {
+      return serverEvaluation;
+    }
+    return localTrackerEvaluation;
+  }, [submittedUpi, selectedCampaign, serverEvaluation, localTrackerEvaluation]);
 
   const handleQuickApplyUpiHandle = (handleSuffix: string) => {
     const clean = upiInput.trim();
@@ -397,6 +459,7 @@ function UniversalCampaignTrackerContent() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          mode: 'campaign',
           campaignId: selectedCampaign.id,
           offerId: selectedCampaign.offerId,
           upiId: validation.normalizedUpi,
@@ -410,6 +473,11 @@ function UniversalCampaignTrackerContent() {
 
       setSessionToken(data.sessionToken);
       setSubmittedUpi(validation.normalizedUpi);
+      if (data.serverEvaluation && data.serverEvaluation.ok) {
+        setServerEvaluation(data.serverEvaluation);
+      } else {
+        setServerEvaluation(null);
+      }
       if (data.clientContext) {
         setClientContext((prev) => ({
           ...(prev || data.clientContext),
@@ -417,22 +485,8 @@ function UniversalCampaignTrackerContent() {
         }));
       }
 
-      if (selectedCampaign.clickTrackingEnabled) {
-        recordTrackedClick({
-          campaignId: selectedCampaign.id,
-          subId:
-            urlSubId && !urlSubId.includes('{')
-              ? urlSubId
-              : 'universal_tracker',
-          source: 'universal_campaign_tracker',
-          os: data.clientContext?.os || 'Unknown OS',
-          device: data.clientContext?.device || 'Desktop',
-          ipAddress: data.clientContext?.resolvedIp || '0.0.0.0',
-        });
-      }
-
       toast.success(
-        `Tracking active for ${validation.maskedUpi} on ${selectedCampaign.offerId}`
+        `Tracking active for ${validation.maskedUpi} on ${selectedCampaign.name}`
       );
     } catch {
       setUpiError('Network error while verifying tracker session.');
@@ -508,10 +562,10 @@ function UniversalCampaignTrackerContent() {
       />
 
       {/* 3-Zone Top Bar Contract (Izanagi Minimalist Header) */}
-      <header className="relative z-20 mx-auto w-full max-w-[1220px] px-4 sm:px-8 pt-5 pb-3 flex items-center justify-between gap-6">
+      <header className="relative z-20 mx-auto w-full max-w-[1220px] px-3.5 sm:px-8 pt-4 sm:pt-5 pb-3 flex items-center justify-between gap-2.5 sm:gap-6">
         <Link
           href="/track/campaign"
-          className="inline-flex items-center gap-2.5 font-display text-lg font-extrabold tracking-tight text-[#111111] whitespace-nowrap shrink-0"
+          className="inline-flex items-center gap-2 sm:gap-2.5 font-display text-base sm:text-lg font-extrabold tracking-tight text-[#111111] whitespace-nowrap shrink-0"
         >
           <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-[#FF4D12] to-[#E02800] text-white shadow-[0_6px_16px_-3px_rgba(255,59,0,0.45)]">
             <Sparkles className="h-4 w-4" />
@@ -537,7 +591,7 @@ function UniversalCampaignTrackerContent() {
         <div className="flex items-center shrink-0">
           <Link
             href={`/track/referral${selectedCampaign ? `?offer_id=${encodeURIComponent(selectedCampaign.offerId)}&campaign_id=${encodeURIComponent(selectedCampaign.id)}` : ''}`}
-            className="inline-flex items-center gap-2 rounded-xl border border-neutral-200/90 bg-white/90 hover:bg-white px-4 py-2 text-xs font-semibold text-[#111111] shadow-2xs transition-all hover:-translate-y-0.5 whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 sm:gap-2 rounded-xl border border-neutral-200/90 bg-white/90 hover:bg-white px-3 sm:px-4 py-1.5 sm:py-2 text-[11px] sm:text-xs font-semibold text-[#111111] shadow-2xs transition-all hover:-translate-y-0.5 whitespace-nowrap shrink-0"
           >
             <span>Referral Tracker</span>
             <ArrowRight className="h-3.5 w-3.5 text-[#FF3B00]" />
@@ -583,13 +637,13 @@ function UniversalCampaignTrackerContent() {
               </div>
             )}
 
-            <div className="inline-flex items-center gap-2 rounded-full border border-black/[0.07] bg-white/85 backdrop-blur-md px-4 py-1.5 text-[11px] font-semibold tracking-wide text-neutral-700 shadow-2xs">
+            <div className="inline-flex max-w-full flex-wrap items-center justify-center gap-1.5 sm:gap-2 rounded-full border border-black/[0.07] bg-white/85 backdrop-blur-md px-3.5 sm:px-4 py-1.5 text-[11px] font-semibold tracking-wide text-neutral-700 shadow-2xs text-center">
               <span>
                 {selectedCampaign
-                  ? `${selectedCampaign.brand} · OFFER ${selectedCampaign.offerId || selectedCampaign.id}`
+                  ? `${selectedCampaign.category} · LIVE CAMPAIGN TRACKER`
                   : 'UNIVERSAL CAMPAIGN TRACKER · REAL-TIME INR LEDGER'}
               </span>
-              <ArrowRight className="h-3 w-3 text-[#FF3B00]" />
+              <ArrowRight className="h-3 w-3 shrink-0 text-[#FF3B00]" />
             </div>
 
             <h1 className="font-display text-3xl sm:text-5xl font-extrabold tracking-tight text-[#111111] leading-[1.08] text-balance">
@@ -599,7 +653,7 @@ function UniversalCampaignTrackerContent() {
             <p className="mx-auto max-w-xl text-xs sm:text-sm text-neutral-600 leading-relaxed">
               {selectedCampaign ? (
                 <>
-                  Select your campaign and enter your UPI ID to check milestone
+                  Select your campaign and enter your UPI ID to check conversion
                   progress and{' '}
                   <strong className="font-mono font-bold text-[#FF3B00]">
                     {formatINR(configuredPayoutInr)}
@@ -619,32 +673,32 @@ function UniversalCampaignTrackerContent() {
           {/* Floating Frosted-Glass Bento Window (Izanagi Signature Frame) */}
           <motion.div
             variants={itemFadeUpVariants}
-            className="izanagi-floating-frame rounded-[30px] sm:rounded-[36px] p-2.5 sm:p-4"
+            className="izanagi-floating-frame rounded-[26px] sm:rounded-[36px] p-2 sm:p-4"
           >
-            <div className="rounded-[24px] sm:rounded-[28px] bg-white/95 border border-black/[0.05] shadow-xl overflow-hidden">
+            <div className="rounded-[20px] sm:rounded-[28px] bg-white/95 border border-black/[0.05] shadow-xl overflow-hidden">
               {/* Top Interactive Lookup Rail */}
               <section
                 aria-labelledby="tracker-entry-heading"
-                className="border-b border-neutral-200/75 bg-gradient-to-b from-[#FAF7F5] via-[#FFF9F5] to-white p-5 sm:p-8"
+                className="border-b border-neutral-200/75 bg-gradient-to-b from-[#FAF7F5] via-[#FFF9F5] to-white p-4 sm:p-8"
               >
                 <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between pb-5 border-b border-neutral-200/70">
                   <div className="flex items-center gap-3.5 min-w-0">
                     <CampaignLogoCircle
                       logoDataUrl={selectedCampaign?.logoAsset?.dataUrl}
-                      brand={selectedCampaign?.brand || 'CrosX'}
+                      brand={selectedCampaign?.name || 'CrosX'}
                       name={selectedCampaign?.name || 'CrosX Tracker'}
                       size="md"
                     />
                     <div className="min-w-0">
                       <div className="text-[11px] font-semibold uppercase tracking-wider text-[#FF3B00]">
-                        Live Attribution &amp; Cashback Verification
+                        Live Cashback &amp; Conversion Tracker
                       </div>
                       <h2
                         id="tracker-entry-heading"
                         className="font-display text-lg sm:text-xl font-bold tracking-tight text-[#111111] truncate"
                       >
                         {selectedCampaign
-                          ? `${selectedCampaign.name} (${selectedCampaign.offerId})`
+                          ? selectedCampaign.name
                           : 'Select an Eligible Campaign'}
                       </h2>
                     </div>
@@ -654,10 +708,13 @@ function UniversalCampaignTrackerContent() {
                     <div className="flex flex-wrap items-center gap-4 rounded-2xl border border-[#FF3B00]/15 bg-white px-4 py-3 shadow-xs shrink-0">
                       <div>
                         <div className="text-[11px] text-neutral-500">
-                          Offer ID
+                          Payable Goal
                         </div>
-                        <div className="font-mono text-xs font-bold text-[#111111]">
-                          {selectedCampaign.offerId || selectedCampaign.id}
+                        <div className="text-xs font-bold text-[#111111]">
+                          {resolveCampaignEventDisplayName(
+                            selectedCampaign,
+                            selectedCampaign.payableEventId
+                          )}
                         </div>
                       </div>
                       <div className="h-7 w-px bg-neutral-200" />
@@ -868,11 +925,10 @@ function UniversalCampaignTrackerContent() {
                       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
                         <div className="rounded-xl border border-neutral-200/80 bg-white p-3.5">
                           <div className="text-[11px] text-neutral-500">
-                            Campaign / Offer ID
+                            Campaign
                           </div>
-                          <div className="mt-1 font-mono text-sm font-bold text-[#111111]">
-                            {trackerEvaluation.campaign?.id} ·{' '}
-                            {trackerEvaluation.campaign?.offerId}
+                          <div className="mt-1 text-sm font-bold text-[#111111] truncate">
+                            {trackerEvaluation.campaign?.name}
                           </div>
                           <div className="mt-0.5 text-[11px] text-neutral-500">
                             Payable Event:{' '}

@@ -83,8 +83,9 @@ export async function POST(req: NextRequest) {
         { status: error.statusCode }
       );
     }
-    const message =
-      error instanceof Error ? error.message : 'Failed to generate AI insight.';
-    return NextResponse.json({ error: message }, { status: 500 });
+    return NextResponse.json(
+      { error: 'Failed to generate operational brief.' },
+      { status: 500 }
+    );
   }
 }

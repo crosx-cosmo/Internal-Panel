@@ -35,7 +35,6 @@ export interface SupabaseRuntimeTelemetry {
   hasAnonKey: boolean;
   hasServiceRoleKey: boolean;
   rlsEnforced: boolean;
-  sqlSetupFilePath: string;
   turnstileSiteKeyConfigured: boolean;
   turnstileSecretKeyConfigured: boolean;
   defaultProductionDomain: string;

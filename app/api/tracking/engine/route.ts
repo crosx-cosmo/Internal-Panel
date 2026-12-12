@@ -9,7 +9,10 @@ import {
   processReferralRegistration,
   evaluateServerSideTrackerStatus,
   verifyPostbackIpWhitelist,
+  verifyProvisionedApiKey,
 } from '@/lib/backend-tracking-engine';
+import { verifyRequestSession } from '@/lib/session-server';
+import { isSafeExternalRedirectUrl } from '@/lib/edge-security';
 import {
   buildRateLimitResponseHeaders,
   enforceUpstashDistributedRateLimit,
@@ -163,7 +166,11 @@ export async function GET(req: NextRequest) {
         country: meta.country,
       });
 
-      if (sp.get('redirect') === '1' && clickResult.redirectUrl) {
+      if (
+        sp.get('redirect') === '1' &&
+        clickResult.redirectUrl &&
+        isSafeExternalRedirectUrl(clickResult.redirectUrl, true)
+      ) {
         return NextResponse.redirect(clickResult.redirectUrl, 302);
       }
 
@@ -237,6 +244,24 @@ export async function GET(req: NextRequest) {
     }
 
     if (action === 'telemetry' || action === 'status') {
+      const session = await verifyRequestSession(req);
+      if (!session) {
+        const apiKeyHeader =
+          req.headers.get('authorization') || req.headers.get('x-api-key');
+        const keyCheck = apiKeyHeader
+          ? await verifyProvisionedApiKey(apiKeyHeader)
+          : { valid: false };
+        if (!keyCheck.valid) {
+          return NextResponse.json(
+            {
+              ok: false,
+              error:
+                'Unauthorized: Administrator session or valid API key required to view engine telemetry.',
+            },
+            { status: 401, headers: rlHeaders }
+          );
+        }
+      }
       const store = await loadBackendStoreFromSupabase();
       const ipCheck = verifyPostbackIpWhitelist(meta.ip, store.ipWhitelist);
       return NextResponse.json(
@@ -321,10 +346,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json(
       {
         ok: false,
-        error:
-          err instanceof Error
-            ? err.message
-            : 'Failed to process GET tracking request.',
+        error: 'Failed to process GET tracking request.',
       },
       { status: 500 }
     );
@@ -556,10 +578,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(
       {
         ok: false,
-        error:
-          err instanceof Error
-            ? err.message
-            : 'Invalid tracking engine request payload.',
+        error: 'Invalid tracking engine request payload.',
       },
       { status: 400 }
     );

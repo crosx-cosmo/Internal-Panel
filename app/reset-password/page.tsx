@@ -495,7 +495,7 @@ export default function ResetPasswordPage() {
           <div className="flex items-center gap-2">
             <span className="hidden md:inline-flex items-center gap-1.5 rounded-full bg-black/20 backdrop-blur-md px-3.5 py-1.5 font-mono text-[11px] font-medium text-white/90">
               <Globe className="h-3 w-3 text-[#FDBA74]" />
-              admin.as.crosx.in
+              crosmo.crosx.in
             </span>
             <Link
               href="/login"
@@ -509,7 +509,7 @@ export default function ResetPasswordPage() {
 
         <div className="mx-auto max-w-[1380px] px-4 sm:px-8 pt-4 sm:pt-6 text-center">
           <p className="text-xs sm:text-sm text-white/85 font-medium">
-            CrosX Credential Recovery · admin.as.crosx.in
+            CrosX Credential Recovery · crosmo.crosx.in
           </p>
           <h1 className="mt-1.5 text-3xl sm:text-5xl font-semibold tracking-tight text-white">
             {mode === 'set_password'
@@ -980,7 +980,7 @@ export default function ResetPasswordPage() {
 
       {/* Clean Warm Footer */}
       <footer className="w-full border-t border-black/[0.05] bg-white/80 backdrop-blur-xs px-4 sm:px-8 py-3.5 flex flex-col sm:flex-row items-center justify-between gap-2 text-[11px] text-neutral-500">
-        <div>CrosX Internal Panel · admin.as.crosx.in</div>
+        <div>CrosX Internal Panel · crosmo.crosx.in</div>
         <div className="flex items-center gap-4">
           <Link
             href="/login"

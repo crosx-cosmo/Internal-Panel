@@ -67,11 +67,10 @@ export function getSupabaseRuntimeTelemetry(): SupabaseRuntimeTelemetry {
     hasAnonKey,
     hasServiceRoleKey,
     rlsEnforced: true,
-    sqlSetupFilePath: '/crosx_supabase_setup.sql',
     turnstileSiteKeyConfigured: turnstileSite.length >= 10,
     turnstileSecretKeyConfigured: turnstileSecret.length >= 10,
     defaultProductionDomain: (
-      process.env.NEXT_PUBLIC_CROSX_DOMAIN || 'https://admin.as.crosx.in'
+      process.env.NEXT_PUBLIC_CROSX_DOMAIN || 'https://crosmo.crosx.in'
     ).replace(/\/+$/, ''),
   };
 }

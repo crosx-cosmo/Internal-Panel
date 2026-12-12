@@ -437,10 +437,10 @@ test('buildCampaignPermanentLinks generates Main Advertiser URL, compact User Su
   assert.equal(links.userSubmissionUrl.shortLabel, 'User Submission URL');
   assert.equal(links.userSubmissionUrl.configured, true);
   assert.equal(links.userSubmissionUrl.appRoute, `/l/${expectedSubCode}`);
-  assert.equal(links.userSubmissionUrl.url, `https://admin.as.crosx.in/l/${expectedSubCode}`);
+  assert.equal(links.userSubmissionUrl.url, `https://crosmo.crosx.in/l/${expectedSubCode}`);
   assert.equal(
     links.userSubmissionUrl.alternateShortUrl,
-    `https://admin.as.crosx.in/go/${expectedSubCode}`
+    `https://crosmo.crosx.in/go/${expectedSubCode}`
   );
   assert.equal(links.userSubmissionUrl.url.includes('?'), false);
 
@@ -450,7 +450,7 @@ test('buildCampaignPermanentLinks generates Main Advertiser URL, compact User Su
   assert.equal(links.referralLink.shortLabel, 'Referral URL');
   assert.equal(links.referralLink.configured, true);
   assert.equal(links.referralLink.appRoute, `/r/${expectedRefCode}`);
-  assert.equal(links.referralLink.url, `https://admin.as.crosx.in/r/${expectedRefCode}`);
+  assert.equal(links.referralLink.url, `https://crosmo.crosx.in/r/${expectedRefCode}`);
   assert.equal(links.referralLink.url.includes('?'), false);
 
   // Short code resolution & custom referral short code
@@ -1330,9 +1330,9 @@ test('evaluateUniversalReferralTracker enforces Same-UPI policy, custom referral
   assert.equal(r1.paymentStatus, 'Paid');
   assert.equal(r1.configuredReferralPayoutInr, 420);
 
-  // REF-9406 is Attributed (Pending Qualification), Not Yet Eligible, and Not Queued
+  // REF-9406 is Attributed (Pending Conversion), Not Yet Eligible, and Not Queued
   const r2 = authRes.authorizedRecords.find((r) => r.referralId === 'REF-9406')!;
-  assert.equal(r2.currentReferralStatus, 'Attributed (Pending Qualification)');
+  assert.equal(r2.currentReferralStatus, 'Attributed (Pending Conversion)');
   assert.equal(r2.payoutEligibilityStatus, 'Not Yet Eligible');
   assert.equal(r2.paymentStatus, 'Not Queued');
 });
@@ -1911,11 +1911,11 @@ test('buildWebAuthnCreationChallenge and getRegisteredSecurityKeysForAdmin valid
     keyNickname: 'Primary Vault YubiKey 5C NFC',
     credentialType: 'YubiKey 5C NFC',
     authenticatorAttachment: 'cross-platform',
-    rpId: 'admin.as.crosx.in',
+    rpId: 'crosmo.crosx.in',
     seedSuffix: 'a1b2',
   });
   assert.equal(validYubi.valid, true);
-  assert.equal(validYubi.rpId, 'admin.as.crosx.in');
+  assert.equal(validYubi.rpId, 'crosmo.crosx.in');
   assert.deepEqual(validYubi.transports, ['usb', 'nfc']);
   assert.equal(validYubi.credentialId.startsWith('cred_yk5c_'), true);
   assert.equal(validYubi.publicKeyFingerprint.startsWith('SHA256:'), true);
@@ -2647,8 +2647,8 @@ test('Password Reset helpers parse Supabase recovery callbacks, evaluate strengt
 
   // 7. Safe redirect URL resolution blocks dangerous schemes and enforces /reset-password path
   assert.equal(
-    resolveSafePasswordResetRedirectUrl('https://admin.as.crosx.in/anything'),
-    'https://admin.as.crosx.in/reset-password'
+    resolveSafePasswordResetRedirectUrl('https://crosmo.crosx.in/anything'),
+    'https://crosmo.crosx.in/reset-password'
   );
   assert.equal(
     resolveSafePasswordResetRedirectUrl('javascript:alert(1)', 'https://preview.crosx.in/login'),
@@ -2656,7 +2656,7 @@ test('Password Reset helpers parse Supabase recovery callbacks, evaluate strengt
   );
   assert.equal(
     resolveSafePasswordResetRedirectUrl('', ''),
-    'https://admin.as.crosx.in/reset-password'
+    'https://crosmo.crosx.in/reset-password'
   );
 });
 
@@ -2880,7 +2880,496 @@ test('39. Campaign process steps & warning notice resolver, O(1) tracking lookup
   assert.ok(elapsedMs < 250, `Expected 1000 macro expansions < 250ms, got ${elapsedMs}ms`);
 });
 
+// ============================================================================
+// 40. Conversion-Derived Submission Status, Masked Referral UPI, Duplicate Guard & Reject/Delete
+// ============================================================================
+test('40. resolveSubmissionConversionStatus, formatMaskedReferralUpi, submission deduplication, and conversion reject/delete lifecycle', async () => {
+  const {
+    resolveSubmissionConversionStatus,
+    formatMaskedReferralUpi,
+    DEFAULT_ADVANCED_OPTIONS,
+  } = await import('./crosx-logic.ts');
+  const {
+    createEmptyBackendStore,
+    processTrackingSubmissionIntake,
+    processTrackingPostbackIngestion,
+    applyBackendStoreAction,
+  } = await import('./backend-tracking-engine.ts');
 
+  // 1. Referral UPI masking format: ex****@ptsbi
+  assert.equal(formatMaskedReferralUpi('example@ptsbi'), 'ex****@ptsbi');
+  assert.equal(formatMaskedReferralUpi('rahul.sharma@okaxis'), 'ra****@okaxis');
+  assert.equal(formatMaskedReferralUpi('ab@ybl'), 'ab****@ybl');
 
+  // 2. Duplicate submission guard within 60s window
+  const store = createEmptyBackendStore();
+  store.campaigns = [
+    {
+      id: 'CMP-4001',
+      offerId: 'OFR-4001',
+      name: 'Alpha Demat Live',
+      brand: 'Alpha',
+      category: 'Fintech',
+      description: 'Open account',
+      status: 'active',
+      startDate: '2026-01-01',
+      endDate: '2027-12-31',
+      totalCap: 1000,
+      unlimitedCap: false,
+      trackingMethod: 'S2S',
+      trackingUrl: 'https://advertiser.example/go?c={c}&x={x}',
+      clickTrackingEnabled: true,
+      conversionTrackingEnabled: true,
+      attributionWindowDays: 30,
+      attributionModel: 'last_touch',
+      conversionEvents: [
+        {
+          id: 'evt-open',
+          name: 'Account Opened',
+          identifier: 'account_opened',
+          description: 'KYC done',
+          active: true,
+        },
+      ],
+      eventAlerts: [],
+      templateId: 'TPL-1',
+      payoutType: 'CPA',
+      advertiserPayout: 600,
+      payoutAmount: 400,
+      referralPayout: 100,
+      currency: 'INR',
+      exchangeRateToInr: 1,
+      payableEventId: 'account_opened',
+      conversionCondition: 'Account Opened',
+      dailyCap: 500,
+      advancedOptions: { ...DEFAULT_ADVANCED_OPTIONS },
+      clicks: 0,
+      conversions: 0,
+      revenue: 0,
+      payoutTotal: 0,
+      createdAt: '2026-01-01',
+    },
+  ];
 
+  const firstSub = await processTrackingSubmissionIntake(
+    {
+      campaignId: 'CMP-4001',
+      userName: 'Aarav Patel',
+      upiId: 'aarav.patel@okaxis',
+      clickId: 'aarav.patel@okaxis',
+      ipAddress: '103.21.244.10',
+      userAgent: 'CrosX-Test/2.0',
+    },
+    store
+  );
+  assert.equal(firstSub.ok, true);
+  assert.equal(store.submissions.length, 1);
 
+  // Rapid second submit with identical clickId/UPI must deduplicate cleanly
+  const dupSub = await processTrackingSubmissionIntake(
+    {
+      campaignId: 'CMP-4001',
+      userName: 'Aarav Patel',
+      upiId: 'aarav.patel@okaxis',
+      clickId: 'aarav.patel@okaxis',
+      ipAddress: '103.21.244.10',
+      userAgent: 'CrosX-Test/2.0',
+    },
+    store
+  );
+  assert.equal(dupSub.ok, true);
+  assert.equal(store.submissions.length, 1);
+  assert.equal(dupSub.submission?.id, firstSub.submission?.id);
+
+  // Before conversion: submission derived status must be yellow 'pending'
+  assert.equal(
+    resolveSubmissionConversionStatus(store.submissions[0], store.conversions),
+    'pending'
+  );
+
+  // Postback arrives -> approved conversion -> submission derived status becomes green 'verified'
+  const pb = await processTrackingPostbackIngestion(
+    {
+      protocol: 'S2S',
+      mode: 'production',
+      clickId: 'aarav.patel@okaxis',
+      campaignId: 'CMP-4001',
+      event: 'account_opened',
+      payout: 600,
+      ip: '103.21.244.10',
+      enforceIpWhitelist: false,
+    },
+    store
+  );
+  assert.equal(pb.ok, true);
+  assert.equal(store.conversions.length, 1);
+  assert.equal(
+    resolveSubmissionConversionStatus(store.submissions[0], store.conversions),
+    'verified'
+  );
+
+  // Next-day advertiser refusal -> Reject conversion -> submission reverts to 'pending'
+  const convId = store.conversions[0].id;
+  const rejectRes = await applyBackendStoreAction(
+    'update_conversion_status',
+    { ids: [convId], status: 'rejected' },
+    store
+  );
+  assert.equal(rejectRes.ok, true);
+  assert.equal(store.conversions[0].status, 'rejected');
+  assert.equal(
+    resolveSubmissionConversionStatus(store.submissions[0], store.conversions),
+    'pending'
+  );
+
+  // Delete conversion permanently
+  const deleteRes = await applyBackendStoreAction(
+    'delete_conversion',
+    { ids: [convId] },
+    store
+  );
+  assert.equal(deleteRes.ok, true);
+  assert.equal(store.conversions.length, 0);
+});
+
+test('subdomain defaults to crosmo.crosx.in and setting referralPayout > 0 auto-configures Referral Link even when referralFeaturesEnabled was false', async () => {
+  const {
+    applyBackendStoreAction,
+    createEmptyBackendStore,
+  } = await import('./backend-tracking-engine.ts');
+  const { DEFAULT_PRODUCTION_DOMAIN } = await import('./mock-data.ts');
+  const {
+    buildCampaignPermanentLinks,
+    buildUniversalShareableTrackerLinks,
+  } = await import('./crosx-logic.ts');
+
+  assert.equal(DEFAULT_PRODUCTION_DOMAIN, 'https://crosmo.crosx.in');
+  const universalLinks = buildUniversalShareableTrackerLinks('');
+  assert.equal(universalLinks.origin, 'https://crosmo.crosx.in');
+
+  const store = createEmptyBackendStore();
+  await applyBackendStoreAction(
+    'add_campaign',
+    {
+      id: 'CMP-9901',
+      offerId: 'OFR-9901',
+      name: 'Crosmo Referral Payout Auto-Config Test',
+      brand: 'Crosmo Partner Bank',
+      category: 'Fintech',
+      description: 'Referral payout link activation check',
+      status: 'active',
+      startDate: '2026-10-01',
+      endDate: '2026-12-31',
+      totalCap: 5000,
+      unlimitedCap: false,
+      logoAsset: null,
+      trackingMethod: 'S2S',
+      trackingUrl: 'https://advertiser.example/click?c={c}&x={x}',
+      clickTrackingEnabled: true,
+      conversionTrackingEnabled: true,
+      attributionWindowDays: 30,
+      attributionModel: 'last_touch',
+      conversionEvents: [
+        {
+          id: 'evt_ref_test',
+          name: 'Account Opened',
+          identifier: 'account_opened',
+          description: 'Account activated',
+          active: true,
+          payoutMappingInr: 400,
+        },
+      ],
+      eventAlerts: [],
+      templateId: 'TPL-401',
+      payoutType: 'CPA',
+      advertiserPayout: 800,
+      payoutAmount: 400,
+      referralPayout: 150,
+      currency: 'INR',
+      exchangeRateToInr: 1,
+      payableEventId: 'account_opened',
+      conversionCondition: 'Account Opened',
+      dailyCap: 500,
+      advancedOptions: {
+        ...DEFAULT_ADVANCED_OPTIONS,
+        referralFeaturesEnabled: false,
+      },
+      clicks: 0,
+      conversions: 0,
+      revenue: 0,
+      payoutTotal: 0,
+      createdAt: '2026-10-19',
+    },
+    store
+  );
+
+  const created = store.campaigns.find((c) => c.id === 'CMP-9901');
+  assert.ok(created, 'Campaign CMP-9901 should be created');
+  assert.equal(created.advancedOptions?.referralFeaturesEnabled, true);
+
+  const legacySnapshot = {
+    ...created,
+    advancedOptions: {
+      ...DEFAULT_ADVANCED_OPTIONS,
+      referralFeaturesEnabled: false,
+    },
+  };
+  const links = buildCampaignPermanentLinks(legacySnapshot, {
+    origin: 'https://crosmo.crosx.in',
+    rates: { INR: 1, USD: 84, EUR: 91, GBP: 108 },
+    templateExists: true,
+  });
+  assert.equal(
+    links.userSubmissionUrl.url.startsWith('https://crosmo.crosx.in/l/'),
+    true
+  );
+  assert.equal(
+    links.referralLink.url.startsWith('https://crosmo.crosx.in/r/'),
+    true
+  );
+  assert.equal(links.referralLink.configured, true);
+  assert.equal(links.referralLink.errorMessage, null);
+
+  await applyBackendStoreAction(
+    'update_campaign',
+    {
+      id: 'CMP-9901',
+      patch: {
+        referralPayout: 250,
+        advancedOptions: {
+          ...DEFAULT_ADVANCED_OPTIONS,
+          referralFeaturesEnabled: false,
+        },
+      },
+    },
+    store
+  );
+  const updated = store.campaigns.find((c) => c.id === 'CMP-9901');
+  assert.equal(updated?.referralPayout, 250);
+  assert.equal(updated?.advancedOptions?.referralFeaturesEnabled, true);
+});
+
+test('TEMPLATE_UI_THEMES defines 4 distinct ordered UI themes (1st Aurora Glass, 2nd Editorial Studio, 3rd Cobalt FinTech, 4th Obsidian Neon) and safely normalizes legacy types', async () => {
+  const {
+    TEMPLATE_UI_THEMES,
+    resolveTemplateUiTheme,
+    normalizeTemplateTypeValue,
+  } = await import('./crosx-logic');
+
+  assert.equal(TEMPLATE_UI_THEMES.length, 4);
+  assert.deepEqual(
+    TEMPLATE_UI_THEMES.map((t) => ({ order: t.order, id: t.id, value: t.value })),
+    [
+      { order: 1, id: 'aurora_glass', value: 'Aurora Glass' },
+      { order: 2, id: 'editorial_studio', value: 'Editorial Studio' },
+      { order: 3, id: 'cobalt_fintech', value: 'Cobalt FinTech' },
+      { order: 4, id: 'obsidian_neon', value: 'Obsidian Neon' },
+    ]
+  );
+
+  // Exact resolution for all 4 themes
+  assert.equal(resolveTemplateUiTheme('Aurora Glass').id, 'aurora_glass');
+  assert.equal(resolveTemplateUiTheme('Editorial Studio').id, 'editorial_studio');
+  assert.equal(resolveTemplateUiTheme('Cobalt FinTech').id, 'cobalt_fintech');
+  assert.equal(resolveTemplateUiTheme('Obsidian Neon').id, 'obsidian_neon');
+  assert.equal(resolveTemplateUiTheme('Obsidian Neon').isDark, true);
+  assert.equal(resolveTemplateUiTheme('Editorial Studio').isDark, false);
+
+  // Legacy template types safely map to 1st design (Aurora Glass)
+  assert.equal(resolveTemplateUiTheme('Lead Capture').id, 'aurora_glass');
+  assert.equal(resolveTemplateUiTheme('Postback Schema').id, 'aurora_glass');
+  assert.equal(resolveTemplateUiTheme('Offer Wall').id, 'aurora_glass');
+  assert.equal(resolveTemplateUiTheme(undefined).id, 'aurora_glass');
+  assert.equal(normalizeTemplateTypeValue('Lead Capture'), 'Aurora Glass');
+  assert.equal(normalizeTemplateTypeValue('Cobalt FinTech'), 'Cobalt FinTech');
+
+  // Verify backend engine persists chosen Template Type without resetting to Lead Capture
+  const { createEmptyBackendStore, applyBackendStoreAction } = await import(
+    './backend-tracking-engine'
+  );
+  const store = createEmptyBackendStore();
+  await applyBackendStoreAction(
+    'add_template',
+    {
+      id: 'TPL-THEME-2',
+      name: 'Editorial Cashback Form',
+      type: 'Editorial Studio',
+      status: 'active',
+      usageCount: 0,
+      updatedAt: '2026-12-12',
+      fields: [],
+    },
+    store
+  );
+  await applyBackendStoreAction(
+    'add_template',
+    {
+      id: 'TPL-THEME-4',
+      name: 'Obsidian Dark Offer',
+      type: 'Obsidian Neon',
+      status: 'active',
+      usageCount: 0,
+      updatedAt: '2026-12-12',
+      fields: [],
+    },
+    store
+  );
+  assert.equal(
+    store.templates.find((t) => t.id === 'TPL-THEME-2')?.type,
+    'Editorial Studio'
+  );
+  assert.equal(
+    store.templates.find((t) => t.id === 'TPL-THEME-4')?.type,
+    'Obsidian Neon'
+  );
+
+  await applyBackendStoreAction(
+    'update_template',
+    {
+      id: 'TPL-THEME-2',
+      patch: { type: 'Cobalt FinTech' },
+    },
+    store
+  );
+  assert.equal(
+    store.templates.find((t) => t.id === 'TPL-THEME-2')?.type,
+    'Cobalt FinTech'
+  );
+});
+
+test('Zero-SEO robots.ts blocks all search engines and AI crawlers with no sitemap', async () => {
+  const { default: robots } = await import('../app/robots.ts');
+  const config = robots();
+  assert.equal(config.sitemap, undefined);
+  assert.ok(Array.isArray(config.rules));
+  const rules = Array.isArray(config.rules) ? config.rules : [config.rules];
+  assert.ok(rules.length >= 1);
+  assert.equal(rules[0].disallow, '/');
+  assert.ok(
+    Array.isArray(rules[0].userAgent) &&
+      rules[0].userAgent.includes('*') &&
+      rules[0].userAgent.includes('Googlebot') &&
+      rules[0].userAgent.includes('GPTBot')
+  );
+});
+
+test('Edge perimeter shield blocks exploit probes, offensive scanners, SEO bots, unsafe redirects, and cross-origin CSRF', async () => {
+  const {
+    ZERO_SEO_ROBOTS_HEADER,
+    isBlockedExploitProbePath,
+    isMaliciousScannerUserAgent,
+    isSearchEngineOrAiCrawlerUserAgent,
+    isSafeExternalRedirectUrl,
+    isSameOriginMutationRequest,
+  } = await import('./edge-security.ts');
+  const { signTrackerSessionHmac } = await import('./security-shield.ts');
+
+  assert.equal(
+    ZERO_SEO_ROBOTS_HEADER,
+    'noindex, nofollow, noarchive, nosnippet, noimageindex'
+  );
+
+  // Exploit / sensitive file probes blocked
+  for (const badPath of [
+    '/.env',
+    '/.env.local',
+    '/.git/config',
+    '/crosx_supabase_setup.sql',
+    '/wp-login.php',
+    '/wp-admin/install.php',
+    '/phpmyadmin',
+    '/../../etc/passwd',
+    '/%2e%2e/%2e%2e/etc/passwd',
+    '/backup.sql',
+    '/bun.lock',
+  ]) {
+    assert.equal(isBlockedExploitProbePath(badPath), true, `Expected blocked: ${badPath}`);
+  }
+
+  // Legitimate application routes allowed
+  for (const okPath of [
+    '/',
+    '/login',
+    '/reset-password',
+    '/l/camp123',
+    '/r/ref123',
+    '/go/camp123',
+    '/track/campaign',
+    '/track/referral',
+    '/api/tracking/engine',
+    '/robots.txt',
+  ]) {
+    assert.equal(isBlockedExploitProbePath(okPath), false, `Expected allowed: ${okPath}`);
+  }
+
+  // Offensive scanners blocked, normal browsers allowed
+  assert.equal(isMaliciousScannerUserAgent('sqlmap/1.7.12#stable'), true);
+  assert.equal(isMaliciousScannerUserAgent('Mozilla/5.0 (compatible; Nikto/2.1.6)'), true);
+  assert.equal(isMaliciousScannerUserAgent('Nuclei - Open-source project'), true);
+  assert.equal(
+    isMaliciousScannerUserAgent(
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36'
+    ),
+    false
+  );
+
+  // SEO and AI crawlers blocked
+  assert.equal(isSearchEngineOrAiCrawlerUserAgent('Googlebot/2.1 (+http://www.google.com/bot.html)'), true);
+  assert.equal(isSearchEngineOrAiCrawlerUserAgent('Mozilla/5.0 (compatible; AhrefsBot/7.0)'), true);
+  assert.equal(isSearchEngineOrAiCrawlerUserAgent('GPTBot/1.0'), true);
+  assert.equal(isSearchEngineOrAiCrawlerUserAgent('ClaudeBot/1.0'), true);
+  assert.equal(
+    isSearchEngineOrAiCrawlerUserAgent(
+      'Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36'
+    ),
+    false
+  );
+
+  // External redirect validation blocks XSS schemes & internal/cloud metadata targets
+  assert.equal(isSafeExternalRedirectUrl('https://partner.example.com/offer?c=123'), true);
+  assert.equal(isSafeExternalRedirectUrl('intent://open#Intent;scheme=https;end', true), true);
+  assert.equal(isSafeExternalRedirectUrl('upi://pay?pa=demo@okaxis', true), true);
+  assert.equal(isSafeExternalRedirectUrl('javascript:alert(1)', true), false);
+  assert.equal(isSafeExternalRedirectUrl('data:text/html,<script>alert(1)</script>', true), false);
+  assert.equal(isSafeExternalRedirectUrl('http://127.0.0.1:8080/admin', true), false);
+  assert.equal(isSafeExternalRedirectUrl('http://169.254.169.254/latest/meta-data/', true), false);
+  assert.equal(isSafeExternalRedirectUrl('http://localhost:3000/api/auth', true), false);
+
+  // Strict same-origin CSRF check blocks foreign origins including untrusted *.run.app tenants
+  assert.equal(
+    isSameOriginMutationRequest({
+      origin: 'https://crosmo.crosx.in',
+      host: 'crosmo.crosx.in',
+    }),
+    true
+  );
+  assert.equal(
+    isSameOriginMutationRequest({
+      origin: 'https://evil-attacker.example',
+      host: 'crosmo.crosx.in',
+    }),
+    false
+  );
+  assert.equal(
+    isSameOriginMutationRequest({
+      origin: 'https://attacker-tenant.run.app',
+      host: 'my-preview-app.run.app',
+    }),
+    false
+  );
+  assert.equal(
+    isSameOriginMutationRequest({
+      origin: 'https://my-preview-app.run.app',
+      forwardedHost: 'my-preview-app.run.app',
+    }),
+    true
+  );
+
+  // CSPRNG-backed tracker token signer produces consistent process-scoped tokens
+  const tokA = signTrackerSessionHmac('CMP-1:OFR-1:hash123');
+  const tokB = signTrackerSessionHmac('CMP-1:OFR-1:hash123');
+  const tokC = signTrackerSessionHmac('CMP-1:OFR-1:hash999');
+  assert.ok(tokA.startsWith('cx_tok_'));
+  assert.equal(tokA, tokB);
+  assert.notEqual(tokA, tokC);
+});

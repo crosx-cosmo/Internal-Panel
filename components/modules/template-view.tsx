@@ -16,14 +16,13 @@ import {
   Code,
   Layout,
   Sparkles,
-  ArrowRight,
-  Zap,
-  ShieldCheck,
-  IndianRupee,
 } from 'lucide-react';
 import { useCrosXStore } from '@/lib/store-context';
 import type { TemplateRecord, TemplateField } from '@/lib/mock-data';
-import { getSelectOptionsForTemplateField } from '@/lib/crosx-logic';
+import {
+  TEMPLATE_UI_THEMES,
+  resolveTemplateUiTheme,
+} from '@/lib/crosx-logic';
 import {
   Card,
   CardHeader,
@@ -34,7 +33,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { Input, Label } from '@/components/ui/input';
 import { ThemedSelect } from '@/components/ui/themed-select';
-import { Switch, Checkbox } from '@/components/ui/controls';
+import { Switch } from '@/components/ui/controls';
 import {
   Dialog,
   DialogContent,
@@ -45,6 +44,7 @@ import {
 } from '@/components/ui/dialog';
 import { DataTable } from '@/components/shared/data-table';
 import { StatusIndicator } from '@/components/shared/status-indicator';
+import { TemplateThemePreview } from '@/components/shared/template-theme-preview';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 
@@ -52,12 +52,12 @@ interface TemplateViewProps {
   subSection: 'create' | 'all';
 }
 
-const TEMPLATE_TYPE_OPTIONS = [
-  { label: 'Lead Capture', value: 'Lead Capture' },
-  { label: 'Postback Schema', value: 'Postback Schema' },
-  { label: 'Offer Wall', value: 'Offer Wall' },
-  { label: 'Attribution Pixel', value: 'Attribution Pixel' },
-];
+const TEMPLATE_TYPE_OPTIONS = TEMPLATE_UI_THEMES.map((theme) => ({
+  label: theme.label,
+  value: theme.value,
+  badge: theme.badge,
+  description: theme.description,
+}));
 
 const TEMPLATE_STATUS_OPTIONS = [
   { label: 'Active', value: 'active' },
@@ -129,7 +129,7 @@ export function TemplateView({ subSection }: TemplateViewProps) {
 
   // Create Template Builder State (Starts clean with 0 pre-filled mock fields)
   const [tplName, setTplName] = useState('');
-  const [tplType, setTplType] = useState<TemplateRecord['type']>('Lead Capture');
+  const [tplType, setTplType] = useState<TemplateRecord['type']>('Aurora Glass');
   const [tplStatus, setTplStatus] = useState<TemplateRecord['status']>('active');
   const [previewMode, setPreviewMode] = useState<'form' | 'json'>('form');
   const [fields, setFields] = useState<TemplateField[]>([]);
@@ -227,12 +227,31 @@ export function TemplateView({ subSection }: TemplateViewProps) {
       },
       {
         accessorKey: 'type',
-        header: 'Type',
-        cell: ({ row }) => (
-          <span className="font-medium text-slate-700 dark:text-slate-300">
-            {row.original.type}
-          </span>
-        ),
+        header: 'Template Design',
+        cell: ({ row }) => {
+          const theme = resolveTemplateUiTheme(row.original.type);
+          return (
+            <div className="flex items-center gap-2">
+              <span className="inline-flex items-center -space-x-1 shrink-0" aria-hidden="true">
+                {theme.swatches.map((hex, i) => (
+                  <span
+                    key={`${theme.id}-sw-${i}`}
+                    className="h-3 w-3 rounded-full border border-black/15 dark:border-white/25"
+                    style={{ backgroundColor: hex }}
+                  />
+                ))}
+              </span>
+              <div className="min-w-0">
+                <div className="font-semibold text-xs text-slate-900 dark:text-white truncate">
+                  {theme.label}
+                </div>
+                <div className="font-mono text-[10px] text-slate-400">
+                  {theme.badge}
+                </div>
+              </div>
+            </div>
+          );
+        },
       },
       {
         id: 'fieldsCount',
@@ -654,160 +673,19 @@ export function TemplateView({ subSection }: TemplateViewProps) {
 
             <CardContent>
               {previewMode === 'form' ? (
-                <div className="izanagi-aurora-canvas rounded-2xl p-4 sm:p-5 border border-black/[0.06] space-y-4 text-[#111111]">
-                  {/* Mini Hero Header inside Live Preview */}
-                  <div className="text-center space-y-1.5 pt-1">
-                    <div className="inline-flex items-center gap-1.5 rounded-full border border-black/[0.07] bg-white/85 px-3 py-0.5 text-[10px] font-semibold text-neutral-700">
-                      <span>{tplType} · /l/preview</span>
-                      <ArrowRight className="h-2.5 w-2.5 text-[#FF3B00]" />
-                    </div>
-                    <h3 className="font-display text-lg font-extrabold tracking-tight text-[#111111]">
-                      {tplName || 'Instant UPI Cashback Template'}
-                    </h3>
-                  </div>
-
-                  {/* Frosted Glass Bento Frame inside Live Preview */}
-                  <div className="izanagi-floating-frame rounded-2xl p-2">
-                    <div className="rounded-xl bg-white p-4 space-y-4 border border-black/[0.04]">
-                      {/* Cashback Banner */}
-                      <div className="flex items-center justify-between rounded-xl border border-[#FF3B00]/15 bg-[#FFF9F5] px-3.5 py-2.5">
-                        <div>
-                          <span className="text-[10px] font-semibold text-neutral-500 block">
-                            Your UPI Cashback Reward
-                          </span>
-                          <span className="font-display text-lg font-extrabold text-[#111111] inline-flex items-center gap-0.5 tabular-nums">
-                            <IndianRupee className="h-4 w-4 text-[#FF3B00]" />
-                            500
-                          </span>
-                        </div>
-                        <span className="inline-flex items-center gap-1 font-mono text-[10px] font-semibold text-emerald-600">
-                          <ShieldCheck className="h-3.5 w-3.5" />
-                          Click ID = UPI
-                        </span>
-                      </div>
-
-                      {/* Always-Present UPI Input Field */}
-                      <motion.div
-                        whileHover={{ y: -1 }}
-                        transition={{ duration: 0.14 }}
-                        className="rounded-xl border border-neutral-200 bg-[#FAF9F6] p-3 space-y-1.5"
-                      >
-                        <div className="flex items-center justify-between">
-                          <Label className="text-[11px] font-bold text-[#111111] flex items-center gap-1">
-                            <Zap className="h-3 w-3 text-[#FF3B00]" />
-                            <span>Your UPI ID (For Cashback Payout) *</span>
-                          </Label>
-                        </div>
-                        <Input
-                          value={previewUpi}
-                          onChange={(e) => setPreviewUpi(e.target.value)}
-                          className="h-9 rounded-lg bg-white border-neutral-200 font-mono text-xs text-[#111111]"
-                        />
-                      </motion.div>
-
-                      {/* Dynamic Template Fields */}
-                      <div className="space-y-3">
-                        {fields.map((f) => (
-                          <motion.div
-                            key={f.id}
-                            whileHover={{ y: -1 }}
-                            transition={{ duration: 0.14 }}
-                            className="space-y-1"
-                          >
-                            {f.type === 'checkbox' ? (
-                              <div className="flex items-center gap-2 rounded-lg border border-neutral-200/80 bg-[#FAF9F6] p-2.5">
-                                <Checkbox id={`prev-${f.id}`} defaultChecked />
-                                <Label
-                                  htmlFor={`prev-${f.id}`}
-                                  className="text-xs font-medium text-[#111111]"
-                                >
-                                  {f.label}{' '}
-                                  {f.required && (
-                                    <span className="text-[#FF3B00]">*</span>
-                                  )}
-                                </Label>
-                              </div>
-                            ) : f.type === 'select' ? (
-                              <>
-                                <div className="flex items-center justify-between">
-                                  <Label
-                                    htmlFor={`prev-${f.id}`}
-                                    className="text-xs font-semibold text-[#111111]"
-                                  >
-                                    {f.label}{' '}
-                                    {f.required && (
-                                      <span className="text-[#FF3B00]">*</span>
-                                    )}
-                                  </Label>
-                                  <span className="font-mono text-[10px] text-neutral-400">
-                                    {f.key}
-                                  </span>
-                                </div>
-                                <ThemedSelect
-                                  id={`prev-${f.id}`}
-                                  ariaLabel={f.label}
-                                  size="sm"
-                                  searchable={false}
-                                  value={
-                                    getSelectOptionsForTemplateField(f)[0]
-                                      ?.value ?? ''
-                                  }
-                                  onValueChange={() => {}}
-                                  options={getSelectOptionsForTemplateField(f)}
-                                />
-                              </>
-                            ) : (
-                              <>
-                                <div className="flex items-center justify-between">
-                                  <Label
-                                    htmlFor={`prev-${f.id}`}
-                                    className="text-xs font-semibold text-[#111111]"
-                                  >
-                                    {f.label}{' '}
-                                    {f.required && (
-                                      <span className="text-[#FF3B00]">*</span>
-                                    )}
-                                  </Label>
-                                  <span className="font-mono text-[10px] text-neutral-400">
-                                    {f.key}
-                                  </span>
-                                </div>
-                                <Input
-                                  id={`prev-${f.id}`}
-                                  type={
-                                    f.type === 'number' ? 'number' : 'text'
-                                  }
-                                  placeholder={f.placeholder}
-                                  defaultValue=""
-                                  className="h-9 rounded-lg bg-[#FAF9F6] border-neutral-200 text-xs text-[#111111]"
-                                />
-                              </>
-                            )}
-                          </motion.div>
-                        ))}
-                      </div>
-
-                      {/* Signature Izanagi Glowing CTA Button */}
-                      <motion.button
-                        type="button"
-                        whileHover={{ scale: 1.015, y: -1 }}
-                        whileTap={{ scale: 0.985 }}
-                        transition={{ duration: 0.15 }}
-                        onClick={() =>
-                          toast.success(
-                            'Simulated template submission passed schema validation'
-                          )
-                        }
-                        className="izanagi-primary-btn w-full h-10 rounded-xl px-4 text-white font-display font-bold text-xs flex items-center justify-between cursor-pointer"
-                      >
-                        <span>Verify Intake Submission</span>
-                        <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-white/20">
-                          <ArrowRight className="h-3.5 w-3.5" />
-                        </span>
-                      </motion.button>
-                    </div>
-                  </div>
-                </div>
+                <TemplateThemePreview
+                  templateName={tplName}
+                  templateType={tplType}
+                  fields={fields}
+                  previewUpi={previewUpi}
+                  onPreviewUpiChange={setPreviewUpi}
+                  submitLabel="Verify Intake Submission"
+                  onSimulateSubmit={() =>
+                    toast.success(
+                      `Simulated "${resolveTemplateUiTheme(tplType).label}" template submission passed schema validation`
+                    )
+                  }
+                />
               ) : (
                 <pre className="overflow-x-auto rounded-xl border border-slate-200 bg-slate-950 p-4 font-mono text-xs text-slate-200 dark:border-slate-800">
                   {JSON.stringify(
@@ -853,12 +731,11 @@ export function TemplateView({ subSection }: TemplateViewProps) {
             facets={[
               {
                 key: 'type',
-                label: 'Type',
-                options: [
-                  { label: 'Lead Capture', value: 'Lead Capture' },
-                  { label: 'Postback Schema', value: 'Postback Schema' },
-                  { label: 'Offer Wall', value: 'Offer Wall' },
-                ],
+                label: 'Design Theme',
+                options: TEMPLATE_UI_THEMES.map((theme) => ({
+                  label: theme.label,
+                  value: theme.value,
+                })),
               },
               {
                 key: 'status',
@@ -876,7 +753,7 @@ export function TemplateView({ subSection }: TemplateViewProps) {
             open={!!inspectingTemplate}
             onOpenChange={(open) => !open && setInspectingTemplate(null)}
           >
-            <DialogContent>
+            <DialogContent className="max-w-2xl max-h-[88vh] overflow-y-auto">
               {inspectingTemplate && (
                 <>
                   <DialogHeader>
@@ -884,29 +761,42 @@ export function TemplateView({ subSection }: TemplateViewProps) {
                       {inspectingTemplate.name}
                     </DialogTitle>
                     <DialogDescription>
-                      {inspectingTemplate.id} · {inspectingTemplate.type} · Used
-                      by {inspectingTemplate.usageCount} campaigns
+                      {inspectingTemplate.id} ·{' '}
+                      {resolveTemplateUiTheme(inspectingTemplate.type).label} (
+                      {resolveTemplateUiTheme(inspectingTemplate.type).badge}) ·
+                      Used by {inspectingTemplate.usageCount} campaigns
                     </DialogDescription>
                   </DialogHeader>
-                  <div className="space-y-2.5">
-                    {inspectingTemplate.fields.map((f) => (
-                      <div
-                        key={f.id}
-                        className="flex items-center justify-between rounded-lg border border-slate-200 p-2.5 text-xs dark:border-slate-800"
-                      >
-                        <div>
-                          <div className="font-semibold text-slate-900 dark:text-white">
-                            {f.label}
+                  <div className="space-y-4">
+                    <TemplateThemePreview
+                      templateName={inspectingTemplate.name}
+                      templateType={inspectingTemplate.type}
+                      fields={inspectingTemplate.fields}
+                      previewUpi="yourname@ybl"
+                      submitLabel="Submit & Proceed"
+                    />
+                    {inspectingTemplate.fields.length > 0 && (
+                      <div className="space-y-2">
+                        {inspectingTemplate.fields.map((f) => (
+                          <div
+                            key={f.id}
+                            className="flex items-center justify-between rounded-lg border border-slate-200 p-2.5 text-xs dark:border-slate-800"
+                          >
+                            <div>
+                              <div className="font-semibold text-slate-900 dark:text-white">
+                                {f.label}
+                              </div>
+                              <div className="font-mono text-[11px] text-[#FF3B00]">
+                                {f.key}
+                              </div>
+                            </div>
+                            <span className="font-mono text-[11px] text-slate-500">
+                              {f.type} · {f.required ? 'required' : 'optional'}
+                            </span>
                           </div>
-                          <div className="font-mono text-[11px] text-[#FF3B00]">
-                            {f.key}
-                          </div>
-                        </div>
-                        <span className="font-mono text-[11px] text-slate-500">
-                          {f.type} · {f.required ? 'required' : 'optional'}
-                        </span>
+                        ))}
                       </div>
-                    ))}
+                    )}
                   </div>
                   <DialogFooter>
                     <Button

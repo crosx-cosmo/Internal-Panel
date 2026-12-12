@@ -8,17 +8,28 @@ export const metadata: Metadata = {
   title: 'CrosX Internal Panel',
   description:
     'Enterprise Ad-Tech SaaS operations platform for campaign orchestration, real-time attribution reporting, postback management, template building, and API administration.',
+  referrer: 'no-referrer',
+  robots: {
+    index: false,
+    follow: false,
+    nocache: true,
+    noarchive: true,
+    nosnippet: true,
+    noimageindex: true,
+    googleBot: {
+      index: false,
+      follow: false,
+      noimageindex: true,
+      'max-video-preview': 0,
+      'max-image-preview': 'none',
+      'max-snippet': 0,
+    },
+  },
   openGraph: {
     title: 'CrosX Internal Panel',
     description:
       'Enterprise Ad-Tech SaaS operations platform for campaign orchestration, real-time attribution reporting, postback management, template building, and API administration.',
     type: 'website',
-  },
-  twitter: {
-    card: 'summary_large_image',
-    title: 'CrosX Internal Panel',
-    description:
-      'Enterprise Ad-Tech SaaS operations platform for campaign orchestration, real-time attribution reporting, postback management, template building, and API administration.',
   },
 };
 

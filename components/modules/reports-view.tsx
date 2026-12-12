@@ -12,6 +12,8 @@ import {
   RefreshCw,
   Eye,
   Shield,
+  Trash2,
+  Ban,
 } from 'lucide-react';
 import { useCrosXStore } from '@/lib/store-context';
 import type {
@@ -24,6 +26,7 @@ import {
   maskIpAddress,
   evaluateSubmissionLifecycle,
   filterConfirmedConversionLedger,
+  resolveSubmissionConversionStatus,
   SUBMISSION_CONFIRMATION_WINDOW_DAYS,
   type ConversionTrackingStatus,
 } from '@/lib/crosx-logic';
@@ -52,10 +55,10 @@ interface ReportsViewProps {
 export function ReportsView({ reportType }: ReportsViewProps) {
   const {
     submissions,
-    updateSubmissionStatus,
     clicks,
     conversions,
     updateConversionStatus,
+    deleteConversion,
     campaigns,
     settings,
     setActiveSection,
@@ -276,11 +279,44 @@ export function ReportsView({ reportType }: ReportsViewProps) {
           </span>
         ),
       },
+      // 10. Status (derived automatically: Green dot Verified ONLY when conversion exists, else Yellow dot Pending)
+      {
+        id: 'conversionStatus',
+        header: 'Status',
+        accessorFn: (row) => resolveSubmissionConversionStatus(row, conversions),
+        cell: ({ row }) => {
+          const derived = resolveSubmissionConversionStatus(
+            row.original,
+            conversions
+          );
+          const isVerified = derived === 'verified';
+          return (
+            <span
+              data-testid={`submission-status-${row.original.id}`}
+              data-status={derived}
+              className={cn(
+                'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold whitespace-nowrap',
+                isVerified
+                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300'
+                  : 'border-amber-500/30 bg-amber-500/10 text-amber-700 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-300'
+              )}
+            >
+              <span
+                className={cn(
+                  'h-2 w-2 rounded-full shrink-0',
+                  isVerified ? 'bg-emerald-500' : 'bg-amber-400'
+                )}
+              />
+              <span>{isVerified ? 'Verified' : 'Pending'}</span>
+            </span>
+          );
+        },
+      },
     ],
-    [maskPii, campaigns]
+    [maskPii, campaigns, conversions]
   );
 
-  // Submission CSV Export Columns (Exact 9-column order matching primary Submission table)
+  // Submission CSV Export Columns (Includes auto-derived Status after Timestamp)
   const submissionExportColumns = useMemo<ExportColumnConfig<Record<string, unknown>>[]>(
     () => [
       { header: 'Submission ID', getValue: (r) => String(r.id ?? '') },
@@ -296,8 +332,18 @@ export function ReportsView({ reportType }: ReportsViewProps) {
       { header: 'Device', getValue: (r) => String(r.device ?? '—') },
       { header: 'IP', getValue: (r) => String(r.ipAddress ?? '—') },
       { header: 'Timestamp (UTC)', getValue: (r) => String(r.timestamp ?? '') },
+      {
+        header: 'Status',
+        getValue: (r) =>
+          resolveSubmissionConversionStatus(
+            r as unknown as SubmissionRecord,
+            conversions
+          ) === 'verified'
+            ? 'Verified'
+            : 'Pending',
+      },
     ],
-    []
+    [conversions]
   );
 
   // Helper to render Tracking status pill in Conversion Ledger
@@ -504,8 +550,59 @@ export function ReportsView({ reportType }: ReportsViewProps) {
           </span>
         ),
       },
+      // 11. Actions (Reject or Delete Conversion only)
+      {
+        id: 'actions',
+        header: 'Actions',
+        enableSorting: false,
+        cell: ({ row }) => {
+          const rec = row.original;
+          const isAlreadyRejected =
+            rec.status === 'rejected' || rec.status === 'chargeback';
+          return (
+            <div className="flex items-center gap-1.5">
+              {!isAlreadyRejected && (
+                <button
+                  type="button"
+                  data-testid={`reject-conversion-${rec.id}`}
+                  onClick={() => {
+                    updateConversionStatus([rec.id], 'rejected');
+                    toast.success(
+                      `Conversion ${rec.conversionId} marked Rejected`
+                    );
+                  }}
+                  className="inline-flex h-7 items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 text-[11px] font-semibold text-amber-700 hover:bg-amber-500/20 dark:text-amber-300 transition-colors cursor-pointer"
+                >
+                  <Ban className="h-3 w-3" />
+                  <span>Reject</span>
+                </button>
+              )}
+              <button
+                type="button"
+                data-testid={`delete-conversion-${rec.id}`}
+                onClick={() => {
+                  deleteConversion([rec.id]);
+                  toast.success(
+                    `Conversion ${rec.conversionId} deleted permanently`
+                  );
+                }}
+                className="inline-flex h-7 items-center gap-1 rounded-full border border-rose-500/30 bg-rose-500/10 px-2.5 text-[11px] font-semibold text-rose-700 hover:bg-rose-500/20 dark:text-rose-300 transition-colors cursor-pointer"
+              >
+                <Trash2 className="h-3 w-3" />
+                <span>Delete</span>
+              </button>
+            </div>
+          );
+        },
+      },
     ],
-    [settings.exchangeRates, clickByToken, maskPii]
+    [
+      settings.exchangeRates,
+      clickByToken,
+      maskPii,
+      updateConversionStatus,
+      deleteConversion,
+    ]
   );
 
   // Conversion CSV Export Columns (Excludes Revenue, includes Click ID, Tracking, IP)
@@ -750,6 +847,7 @@ export function ReportsView({ reportType }: ReportsViewProps) {
               label: 'Status',
               options: [
                 { label: 'Approved', value: 'approved' },
+                { label: 'Rejected', value: 'rejected' },
                 { label: 'Chargeback', value: 'chargeback' },
               ],
             },
@@ -757,14 +855,23 @@ export function ReportsView({ reportType }: ReportsViewProps) {
           ]}
           bulkActions={[
             {
-              label: 'Mark Chargeback',
+              label: 'Reject Conversion',
               variant: 'destructive',
               onExecute: (rows, clear) => {
                 updateConversionStatus(
                   rows.map((r) => String(r.id)),
-                  'chargeback'
+                  'rejected'
                 );
-                toast.success(`Flagged ${rows.length} conversion(s) as chargeback`);
+                toast.success(`Marked ${rows.length} conversion(s) as Rejected`);
+                clear();
+              },
+            },
+            {
+              label: 'Delete Conversion',
+              variant: 'destructive',
+              onExecute: (rows, clear) => {
+                deleteConversion(rows.map((r) => String(r.id)));
+                toast.success(`Deleted ${rows.length} conversion(s)`);
                 clear();
               },
             },
@@ -772,7 +879,7 @@ export function ReportsView({ reportType }: ReportsViewProps) {
         />
       )}
 
-      {/* Submission User Data & Attribution Detail Modal (Preserves Click ID, Status, and 15-Day Lifecycle) */}
+      {/* Submission User Data & Attribution Detail Modal (Read-Only Telemetry — No Manual Verify/Reject) */}
       <Dialog
         open={!!inspectingSubmission}
         onOpenChange={(open) => !open && setInspectingSubmission(null)}
@@ -786,7 +893,12 @@ export function ReportsView({ reportType }: ReportsViewProps) {
                     Submission Telemetry · {inspectingSubmission.id}
                   </DialogTitle>
                   <Badge variant="info">{inspectingSubmission.templateId}</Badge>
-                  <StatusIndicator status={inspectingSubmission.status} />
+                  <StatusIndicator
+                    status={resolveSubmissionConversionStatus(
+                      inspectingSubmission,
+                      conversions
+                    )}
+                  />
                 </div>
                 <DialogDescription>
                   {inspectingSubmission.campaignName} ({inspectingSubmission.campaignId} ·{' '}
@@ -917,34 +1029,6 @@ export function ReportsView({ reportType }: ReportsViewProps) {
               </div>
 
               <DialogFooter className="flex-wrap gap-2">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => {
-                    updateSubmissionStatus([inspectingSubmission.id], 'verified');
-                    setInspectingSubmission({
-                      ...inspectingSubmission,
-                      status: 'verified',
-                    });
-                    toast.success(`Submission ${inspectingSubmission.id} marked Verified`);
-                  }}
-                >
-                  Mark Verified
-                </Button>
-                <Button
-                  variant="destructive"
-                  size="sm"
-                  onClick={() => {
-                    updateSubmissionStatus([inspectingSubmission.id], 'rejected');
-                    setInspectingSubmission({
-                      ...inspectingSubmission,
-                      status: 'rejected',
-                    });
-                    toast.success(`Submission ${inspectingSubmission.id} marked Rejected`);
-                  }}
-                >
-                  Reject Submission
-                </Button>
                 <Button
                   size="sm"
                   onClick={() => setInspectingSubmission(null)}

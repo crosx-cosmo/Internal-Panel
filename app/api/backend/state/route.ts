@@ -26,6 +26,7 @@ import {
   inspectPayloadForMaliciousPatterns,
 } from '@/lib/security-shield';
 import { UpstashConfigurationError } from '@/lib/upstash-redis';
+import { isSameOriginMutationRequest } from '@/lib/edge-security';
 import type { TrackingMethod } from '@/lib/crosx-logic';
 
 export const runtime = 'nodejs';
@@ -74,6 +75,7 @@ const ACTION_ACCESS_POLICY: Record<
   record_tracker_open: { permission: 'tracker:write', apiKeyScope: 'tracker:write' },
   update_submission_status: { permission: 'submissions:write', apiKeyScope: 'submissions:write' },
   update_conversion_status: { permission: 'conversions:write', apiKeyScope: 'conversions:write' },
+  delete_conversion: { permission: 'conversions:write', apiKeyScope: 'conversions:write' },
   update_postback_config: { permission: 'postback:manage', apiKeyScope: 'postbacks:trigger' },
   add_ip_whitelist: { permission: 'postback:manage', apiKeyScope: 'postbacks:trigger' },
   toggle_ip_status: { permission: 'postback:manage', apiKeyScope: 'postbacks:trigger' },
@@ -84,39 +86,20 @@ const ACTION_ACCESS_POLICY: Record<
 };
 
 function verifyMutationOriginOrHeader(req: NextRequest): boolean {
-  const requestedWith = (req.headers.get('x-requested-with') || '')
-    .trim()
-    .toLowerCase();
-  if (
-    requestedWith === 'crosx-internal-client' ||
-    requestedWith === 'xmlhttprequest'
-  ) {
-    return true;
-  }
-  if (req.headers.get('x-crosx-session') || req.headers.get('authorization') || req.headers.get('x-api-key')) {
-    return true;
-  }
-  const origin = req.headers.get('origin') || req.headers.get('referer');
-  if (!origin) return true;
-  try {
-    const parsedOrigin = new URL(origin);
-    const forwardedHost =
-      req.headers.get('x-forwarded-host') || req.headers.get('host') || '';
-    if (!forwardedHost) return true;
-    const hostClean = forwardedHost.split(',')[0].trim();
-    if (
-      hostClean.startsWith('localhost') ||
-      hostClean.startsWith('127.0.0.1') ||
-      hostClean.startsWith('0.0.0.0') ||
-      parsedOrigin.hostname.endsWith('.run.app') ||
-      parsedOrigin.hostname.endsWith('.crosx.in')
-    ) {
-      return true;
-    }
-    return parsedOrigin.host === hostClean;
-  } catch {
-    return false;
-  }
+  return isSameOriginMutationRequest({
+    origin: req.headers.get('origin'),
+    referer: req.headers.get('referer'),
+    host: req.headers.get('host'),
+    forwardedHost: req.headers.get('x-forwarded-host'),
+    requestedWith: req.headers.get('x-requested-with'),
+    hasBearerOrApiKey: Boolean(
+      req.headers.get('authorization') || req.headers.get('x-api-key')
+    ),
+    hasSessionHeader: Boolean(
+      req.headers.get('x-crosx-session') ||
+        req.headers.get('x-crosx-session-token')
+    ),
+  });
 }
 
 function sanitizeSnapshotForRole(
@@ -179,10 +162,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json(
       {
         ok: false,
-        error:
-          err instanceof Error
-            ? err.message
-            : 'Failed to load backend operational state.',
+        error: 'Failed to load backend operational state.',
       },
       { status: 500 }
     );
@@ -539,10 +519,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(
       {
         ok: false,
-        error:
-          err instanceof Error
-            ? err.message
-            : 'Failed to process backend state mutation.',
+        error: 'Failed to process backend state mutation.',
       },
       { status: 400 }
     );

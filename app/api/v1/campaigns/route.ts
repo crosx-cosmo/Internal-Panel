@@ -127,8 +127,7 @@ export async function GET(req: NextRequest) {
       {
         status: 'error',
         code: 500,
-        error:
-          err instanceof Error ? err.message : 'Failed to list campaigns.',
+        error: 'Failed to list campaigns.',
       },
       { status: 500 }
     );

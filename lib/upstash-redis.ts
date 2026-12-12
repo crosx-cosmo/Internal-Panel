@@ -143,6 +143,7 @@ export const REDIS_CACHE_KEYS = {
   BACKEND_SNAPSHOT: 'crosx:cache:backend_snapshot:v1',
   DASHBOARD_STATS: 'crosx:cache:dashboard_stats:v1',
   REPORTS_SUMMARY: 'crosx:cache:reports_summary:v1',
+  PUBLIC_CATALOG: 'crosx:cache:public_catalog:v1',
 } as const;
 
 /**
@@ -168,13 +169,14 @@ export async function setRedisCache<T>(
 }
 
 /**
- * Invalidates cached Supabase reads (dashboard stats, reports, and state snapshot) on writes.
+ * Invalidates cached Supabase reads (dashboard stats, reports, public catalog, and state snapshot) on writes.
  */
 export async function invalidateSupabaseReadCaches(): Promise<void> {
   const redis = getUpstashRedis();
   await redis.del(
     REDIS_CACHE_KEYS.BACKEND_SNAPSHOT,
     REDIS_CACHE_KEYS.DASHBOARD_STATS,
-    REDIS_CACHE_KEYS.REPORTS_SUMMARY
+    REDIS_CACHE_KEYS.REPORTS_SUMMARY,
+    REDIS_CACHE_KEYS.PUBLIC_CATALOG
   );
 }

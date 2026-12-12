@@ -1,5 +1,4 @@
 import { NextRequest, NextResponse } from 'next/server';
-import crypto from 'node:crypto';
 import { z } from 'zod';
 import {
   validateAndNormalizeUpiId,
@@ -17,9 +16,15 @@ import {
 import {
   evaluateServerSideTrackerStatus,
   recordServerTrackerOpenEvent,
-  getBackendStateSnapshot,
+  getPublicCatalogSnapshot,
   applyBackendStoreAction,
 } from '@/lib/backend-tracking-engine';
+import {
+  buildRateLimitResponseHeaders,
+  enforceUpstashDistributedRateLimit,
+  inspectPayloadForMaliciousPatterns,
+  signTrackerSessionHmac,
+} from '@/lib/security-shield';
 import { UpstashConfigurationError } from '@/lib/upstash-redis';
 
 export const runtime = 'nodejs';
@@ -152,23 +157,37 @@ function parseUserAgentContext(ua: string | null): {
 }
 
 function signTrackerToken(payload: string): string {
-  const secret = (
-    process.env.CROSX_SESSION_SECRET ||
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    'crosx_serverless_tracker_hmac_v1'
-  ).trim();
-  const digest = crypto
-    .createHmac('sha256', secret)
-    .update(payload)
-    .digest('hex')
-    .slice(0, 16);
-  return `cx_tok_${digest}`;
+  return signTrackerSessionHmac(payload);
 }
 
 export async function GET(req: NextRequest) {
   try {
     const rawUa = req.headers.get('user-agent') || '';
     const ipInfo = resolveTrustedServerIp(req);
+
+    const rl = await enforceUpstashDistributedRateLimit(
+      ipInfo.resolvedIp,
+      'tracker_eval'
+    );
+    const rlHeaders = buildRateLimitResponseHeaders(rl);
+    if (!rl.allowed) {
+      return NextResponse.json(
+        { ok: false, error: rl.reason },
+        { status: 429, headers: rlHeaders }
+      );
+    }
+
+    const queryWaf = inspectPayloadForMaliciousPatterns(
+      Object.fromEntries(req.nextUrl.searchParams.entries()),
+      'trackerQuery'
+    );
+    if (!queryWaf.safe) {
+      return NextResponse.json(
+        { ok: false, error: queryWaf.reason },
+        { status: 403, headers: rlHeaders }
+      );
+    }
+
     const uaInfo = parseUserAgentContext(rawUa);
     const visitorFingerprint = buildTrackerVisitorFingerprint(
       ipInfo.resolvedIp,
@@ -185,14 +204,14 @@ export async function GET(req: NextRequest) {
       .trim()
       .toLowerCase();
 
-    let recordedOpenEvent: UniversalTrackerOpenEvent | null = null;
-    let countedAsUniqueClick = false;
+    const catalog = await getPublicCatalogSnapshot();
 
+    // Record open telemetry asynchronously so public pages render immediately without waiting on DB writes
     if (
       eventTypeParam === 'universal_campaign_tracker_open' ||
       eventTypeParam === 'universal_referral_tracker_open'
     ) {
-      const evaluated = await recordServerTrackerOpenEvent({
+      void recordServerTrackerOpenEvent({
         eventType: eventTypeParam as UniversalTrackerOpenEventType,
         ipAddress: ipInfo.resolvedIp,
         userAgent: rawUa,
@@ -201,18 +220,17 @@ export async function GET(req: NextRequest) {
         offerId: offerIdParam,
         device: uaInfo.device,
         os: uaInfo.os,
+      }).catch(() => {
+        // Non-fatal background telemetry
       });
-      recordedOpenEvent = evaluated.event;
-      countedAsUniqueClick = evaluated.countedAsUniqueClick;
     }
 
-    const snapshot = await getBackendStateSnapshot();
     const customReferralLinks: Record<string, CustomReferralShortLinkConfig> =
       {};
     for (const [k, v] of customReferralShortLinkMemoryRegistry.entries()) {
       customReferralLinks[k] = v;
     }
-    for (const trk of snapshot.trackers) {
+    for (const trk of catalog.referralTrackers) {
       const parsed = parseCustomReferralFromTracker(trk);
       if (parsed) {
         customReferralLinks[parsed.shortCode.toLowerCase()] = parsed;
@@ -224,7 +242,7 @@ export async function GET(req: NextRequest) {
       : null;
 
     // Strip raw advertiser trackingUrl from public catalog if request comes from a redirect analyzer or bot
-    const sanitizedCampaigns = snapshot.campaigns.map((camp) =>
+    const sanitizedCampaigns = catalog.campaigns.map((camp) =>
       isBotFiltered
         ? {
             ...camp,
@@ -239,32 +257,32 @@ export async function GET(req: NextRequest) {
         ok: true,
         visitorFingerprint,
         isBotFiltered,
-        recordedOpenEvent,
-        countedAsUniqueClick,
+        recordedOpenEvent: null as UniversalTrackerOpenEvent | null,
+        countedAsUniqueClick: false,
         matchedCustomReferral,
         publicCatalog: {
           campaigns: sanitizedCampaigns,
-          templates: snapshot.templates,
-          exchangeRates: snapshot.settings.exchangeRates,
+          templates: catalog.templates,
+          exchangeRates: catalog.exchangeRates,
           customReferralLinks,
         },
-      clientContext: {
-        resolvedIp: ipInfo.resolvedIp,
-        maskedIp: ipInfo.maskedIp,
-        ipSource: ipInfo.source,
-        trustedProxyActive: ipInfo.trustedProxyActive,
-        os: uaInfo.os,
-        device: uaInfo.device,
-        browser: uaInfo.browser,
-        timestampUtc: new Date().toISOString(),
-        privacyNotice:
-          'Your IP address and device context are resolved server-side from trusted request metadata solely for fraud prevention and attribution verification. Your IP is never shared with other tracker users.',
-      },
+        clientContext: {
+          resolvedIp: ipInfo.resolvedIp,
+          maskedIp: ipInfo.maskedIp,
+          ipSource: ipInfo.source,
+          trustedProxyActive: ipInfo.trustedProxyActive,
+          os: uaInfo.os,
+          device: uaInfo.device,
+          browser: uaInfo.browser,
+          timestampUtc: new Date().toISOString(),
+          privacyNotice:
+            'Your IP address and device context are resolved server-side from trusted request metadata solely for fraud prevention and attribution verification. Your IP is never shared with other tracker users.',
+        },
       },
       {
         headers: {
           'Referrer-Policy': 'no-referrer',
-          'Cache-Control': 'no-store, no-cache, must-revalidate',
+          'Cache-Control': 'public, max-age=15, stale-while-revalidate=60',
         },
       }
     );
@@ -278,10 +296,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json(
       {
         ok: false,
-        error:
-          err instanceof Error
-            ? err.message
-            : 'Failed to resolve tracker context.',
+        error: 'Failed to resolve tracker context.',
       },
       { status: 500 }
     );
@@ -290,7 +305,19 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
+    const ipInfoForLimit = resolveTrustedServerIp(req);
     const rawBody = await req.json();
+    const wafCheck = inspectPayloadForMaliciousPatterns(
+      rawBody,
+      'trackerContextBody'
+    );
+    if (!wafCheck.safe) {
+      return NextResponse.json(
+        { ok: false, error: wafCheck.reason },
+        { status: 403 }
+      );
+    }
+
     const parsed = TrackerContextPostSchema.safeParse(rawBody);
     if (!parsed.success) {
       return NextResponse.json(
@@ -299,6 +326,22 @@ export async function POST(req: NextRequest) {
           error: parsed.error.issues.map((i) => i.message).join(' '),
         },
         { status: 400 }
+      );
+    }
+
+    const rateBucket =
+      parsed.data.mode === 'create_referral_short_link'
+        ? 'tracking_referral'
+        : 'tracker_eval';
+    const rl = await enforceUpstashDistributedRateLimit(
+      ipInfoForLimit.resolvedIp,
+      rateBucket
+    );
+    const rlHeaders = buildRateLimitResponseHeaders(rl);
+    if (!rl.allowed) {
+      return NextResponse.json(
+        { ok: false, error: rl.reason },
+        { status: 429, headers: rlHeaders }
       );
     }
 
@@ -337,14 +380,14 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      const snapshot = await getBackendStateSnapshot();
+      const catalog = await getPublicCatalogSnapshot();
       const targetKey = (campaignId || offerId).toLowerCase();
       const matchedCampaign =
-        snapshot.campaigns.find(
+        catalog.campaigns.find(
           (c) =>
             c.id.toLowerCase() === targetKey ||
             c.offerId.toLowerCase() === targetKey
-        ) || snapshot.campaigns[0];
+        ) || catalog.campaigns[0];
 
       if (!matchedCampaign) {
         return NextResponse.json(
@@ -383,14 +426,14 @@ export async function POST(req: NextRequest) {
     }
 
     if (body.mode === 'create_referral_short_link') {
-      const snapshot = await getBackendStateSnapshot();
+      const catalog = await getPublicCatalogSnapshot();
       const targetKey = (campaignId || offerId).toLowerCase();
       const matchedCampaign =
-        snapshot.campaigns.find(
+        catalog.campaigns.find(
           (c) =>
             c.id.toLowerCase() === targetKey ||
             c.offerId.toLowerCase() === targetKey
-        ) || snapshot.campaigns[0];
+        ) || catalog.campaigns[0];
 
       if (!matchedCampaign) {
         return NextResponse.json(
@@ -475,6 +518,7 @@ export async function POST(req: NextRequest) {
       campaignId: campaignId || undefined,
       offerId: offerId || undefined,
       upiId: upiValidation.normalizedUpi,
+      referrerName: body.referrerName || undefined,
     });
 
     return NextResponse.json({

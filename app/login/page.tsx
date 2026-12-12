@@ -345,7 +345,7 @@ export default function CrosXLoginPage() {
           deviceIdentifier,
           deviceType,
           ipAddress: 'CrosX Edge',
-          location: 'admin.as.crosx.in',
+          location: 'crosmo.crosx.in',
           failureReason: errReason,
         });
 
@@ -377,7 +377,7 @@ export default function CrosXLoginPage() {
         deviceIdentifier,
         deviceType,
         ipAddress: 'CrosX Edge',
-        location: 'admin.as.crosx.in',
+        location: 'crosmo.crosx.in',
         failureReason: null,
       });
 
@@ -446,13 +446,13 @@ export default function CrosXLoginPage() {
         ref={heroShellRef}
         className="crosx-hero-shell w-full pb-20 sm:pb-24 will-change-transform"
       >
-        <header className="mx-auto max-w-[1380px] px-4 sm:px-8 h-20 flex items-center justify-between">
+        <header className="mx-auto max-w-[1380px] px-4 sm:px-8 h-18 sm:h-20 flex items-center justify-between gap-3">
           <CrosXLogo onDarkHero />
 
-          <div className="flex items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-black/20 backdrop-blur-md px-3.5 py-1.5 font-mono text-[11px] font-medium text-white/90">
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-black/20 backdrop-blur-md px-3 sm:px-3.5 py-1.5 font-mono text-[11px] font-medium text-white/90">
               <Globe className="h-3 w-3 text-[#FDBA74]" />
-              admin.as.crosx.in
+              crosmo.crosx.in
             </span>
           </div>
         </header>
@@ -462,7 +462,7 @@ export default function CrosXLoginPage() {
           className="mx-auto max-w-[1380px] px-4 sm:px-8 pt-4 sm:pt-6 text-center"
         >
           <p className="text-xs sm:text-sm text-white/85 font-medium">
-            Track Your Campaigns, Reports &amp; Revenue · admin.as.crosx.in
+            Track Your Campaigns, Reports &amp; Revenue · crosmo.crosx.in
           </p>
           <h1 className="mt-1.5 text-3xl sm:text-5xl font-semibold tracking-tight text-white">
             Welcome Back, CrosX!
@@ -471,7 +471,7 @@ export default function CrosXLoginPage() {
       </div>
 
       {/* Overlapping Crisp White Bento Login Card */}
-      <main className="relative z-30 flex-1 flex items-start justify-center px-4 -mt-12 sm:-mt-16 pb-12">
+      <main className="relative z-30 flex-1 flex items-start justify-center px-3.5 sm:px-4 -mt-12 sm:-mt-16 pb-12">
         <motion.div
           ref={cardRef}
           initial={prefersReducedMotion ? false : 'hidden'}
@@ -479,7 +479,7 @@ export default function CrosXLoginPage() {
           variants={loginFormStaggerVariants}
           whileHover={{ y: -2 }}
           transition={{ duration: 0.2 }}
-          className="crosx-bento-card relative overflow-hidden w-full max-w-md rounded-[28px] border border-black/[0.04] bg-white p-7 sm:p-9 will-change-transform"
+          className="crosx-bento-card relative overflow-hidden w-full max-w-md rounded-[24px] sm:rounded-[28px] border border-black/[0.04] bg-white p-5 sm:p-9 will-change-transform"
         >
           <motion.div
             variants={loginFieldItemVariants}
@@ -496,7 +496,7 @@ export default function CrosXLoginPage() {
               <p className="mt-1 text-xs leading-relaxed text-neutral-500">
                 Authenticate with your administrator email &amp; password on{' '}
                 <span className="font-mono font-medium text-[#111111]">
-                  admin.as.crosx.in
+                  crosmo.crosx.in
                 </span>
                 .
               </p>
@@ -874,7 +874,7 @@ export default function CrosXLoginPage() {
         ref={footerRef}
         className="w-full border-t border-black/[0.05] bg-white/80 backdrop-blur-xs px-4 sm:px-8 py-3.5 flex flex-col sm:flex-row items-center justify-between gap-2 text-[11px] text-neutral-500 will-change-transform"
       >
-        <div>CrosX Internal Panel · admin.as.crosx.in</div>
+        <div>CrosX Internal Panel · crosmo.crosx.in</div>
         <div className="text-neutral-500">
           Authorized Personnel Only
         </div>

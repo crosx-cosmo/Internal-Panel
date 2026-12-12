@@ -87,10 +87,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json(
       {
         ok: false,
-        error:
-          err instanceof Error
-            ? err.message
-            : 'Failed to load payment gateway status.',
+        error: 'Failed to load payment gateway status.',
       },
       { status: 500 }
     );
@@ -369,10 +366,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(
       {
         ok: false,
-        error:
-          err instanceof Error
-            ? err.message
-            : 'Internal server error processing payment request.',
+        error: 'Internal server error processing payment request.',
       },
       { status: 500 }
     );

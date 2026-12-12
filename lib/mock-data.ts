@@ -75,7 +75,7 @@ export interface ConversionRecord {
   revenue: number;
   sourceCurrency: SupportedCurrency;
   exchangeRateToInr: number;
-  status: 'approved' | 'pending' | 'chargeback';
+  status: 'approved' | 'pending' | 'rejected' | 'chargeback';
   postbackFired: boolean;
   trackingMethod?: TrackingMethod;
   trackingStatus: ConversionTrackingStatus;
@@ -141,7 +141,15 @@ export interface TemplateField {
 export interface TemplateRecord {
   id: string;
   name: string;
-  type: 'Lead Capture' | 'Postback Schema' | 'Offer Wall';
+  type:
+    | 'Aurora Glass'
+    | 'Editorial Studio'
+    | 'Cobalt FinTech'
+    | 'Obsidian Neon'
+    | 'Lead Capture'
+    | 'Postback Schema'
+    | 'Offer Wall'
+    | 'Attribution Pixel';
   status: 'active' | 'draft' | 'archived';
   usageCount: number;
   updatedAt: string;
@@ -192,13 +200,13 @@ export const INITIAL_CLICKS: ClickRecord[] = [];
 
 export const INITIAL_CONVERSIONS: ConversionRecord[] = [];
 
-export const DEFAULT_PRODUCTION_DOMAIN = 'https://admin.as.crosx.in';
+export const DEFAULT_PRODUCTION_DOMAIN = 'https://crosmo.crosx.in';
 
 export const INITIAL_POSTBACK_CONFIG: GlobalPostbackConfig = {
   enabled: true,
   endpointId: 'EP-MASTER-V2',
-  canonicalIngestUrl: 'https://admin.as.crosx.in/api/tracking/engine',
-  url: 'https://admin.as.crosx.in/api/tracking/engine?click_id={c}&sub_id={x}&event={event}&payout={payout}&ip={ip}&timestamp={timestamp}',
+  canonicalIngestUrl: 'https://crosmo.crosx.in/api/tracking/engine',
+  url: 'https://crosmo.crosx.in/api/tracking/engine?click_id={c}&sub_id={x}&event={event}&payout={payout}&ip={ip}&timestamp={timestamp}',
   method: 'POST',
   timeoutMs: 3500,
   retryAttempts: 3,
@@ -206,47 +214,47 @@ export const INITIAL_POSTBACK_CONFIG: GlobalPostbackConfig = {
     {
       method: 'S2S',
       enabled: true,
-      endpointPath: 'https://admin.as.crosx.in/api/tracking/engine?protocol=S2S',
+      endpointPath: 'https://crosmo.crosx.in/api/tracking/engine?protocol=S2S',
       httpVerb: 'POST',
       authScheme: 'HMAC-SHA256',
       description:
-        'Authenticated server-to-server postback adapter on admin.as.crosx.in with HMAC-SHA256 signature verification and idempotent tx_id protection.',
+        'Authenticated server-to-server postback adapter on crosmo.crosx.in with HMAC-SHA256 signature verification and idempotent tx_id protection.',
     },
     {
       method: 'GET',
       enabled: true,
-      endpointPath: 'https://admin.as.crosx.in/api/tracking/engine?protocol=GET',
+      endpointPath: 'https://crosmo.crosx.in/api/tracking/engine?protocol=GET',
       httpVerb: 'GET',
       authScheme: 'Signed Query',
       description:
-        'Deterministic HTTP GET query-parameter callback adapter on admin.as.crosx.in with parameter validation and click deduplication.',
+        'Deterministic HTTP GET query-parameter callback adapter on crosmo.crosx.in with parameter validation and click deduplication.',
     },
     {
       method: 'Browser Pixel',
       enabled: true,
-      endpointPath: 'https://admin.as.crosx.in/api/tracking/engine?action=pixel',
+      endpointPath: 'https://crosmo.crosx.in/api/tracking/engine?action=pixel',
       httpVerb: 'GET',
       authScheme: 'Origin CORS + Consent',
       description:
-        'First-party browser conversion pixel adapter on admin.as.crosx.in with CORS allowlist and DPDP consent enforcement (zero client secrets).',
+        'First-party browser conversion pixel adapter on crosmo.crosx.in with CORS allowlist and DPDP consent enforcement (zero client secrets).',
     },
     {
       method: 'CRM',
       enabled: true,
-      endpointPath: 'https://admin.as.crosx.in/api/tracking/engine?protocol=CRM',
+      endpointPath: 'https://crosmo.crosx.in/api/tracking/engine?protocol=CRM',
       httpVerb: 'POST',
       authScheme: 'Bearer Token',
       description:
-        'Downstream CRM stage-transition webhook adapter on admin.as.crosx.in normalizing qualified leads into shared attribution events.',
+        'Downstream CRM stage-transition webhook adapter on crosmo.crosx.in normalizing qualified leads into shared attribution events.',
     },
     {
       method: 'Offer Code',
       enabled: true,
-      endpointPath: 'https://admin.as.crosx.in/api/tracking/engine?protocol=Offer+Code',
+      endpointPath: 'https://crosmo.crosx.in/api/tracking/engine?protocol=Offer+Code',
       httpVerb: 'POST',
       authScheme: 'Promo Code Verification',
       description:
-        'Cookieless promo/offer code adapter on admin.as.crosx.in resolving Offer ID and publisher attribution rules.',
+        'Cookieless promo/offer code adapter on crosmo.crosx.in resolving Offer ID and publisher attribution rules.',
     },
   ],
   parameters: [

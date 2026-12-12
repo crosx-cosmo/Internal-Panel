@@ -446,6 +446,21 @@ export async function updateActiveSessionInRedis(
 }
 
 /**
+ * Fetches metadata for a single active session in Redis (used for ownership checks before revocation).
+ */
+export async function getSessionMetaFromRedis(
+  sessionId: string
+): Promise<ActiveSessionRecord | null> {
+  const cleanId = (sessionId || '').trim();
+  if (!cleanId) return null;
+  const redis = getUpstashRedis();
+  const meta = await redis.get<ActiveSessionRecord>(
+    `${REDIS_SESSION_META_PREFIX}${cleanId}`
+  );
+  return meta ?? null;
+}
+
+/**
  * Revokes a single session in Upstash Redis by sessionId.
  */
 export async function revokeSessionInRedis(

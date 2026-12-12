@@ -260,7 +260,7 @@ export function DataTable<T extends Record<string, unknown>>({
           </div>
 
           {dateKey && (
-            <div className="w-auto min-w-[11.5rem]">
+            <div className="w-full sm:w-auto sm:min-w-[11.25rem]">
               <ThemedSelect
                 ariaLabel="Date range filter"
                 value={datePreset}
@@ -276,7 +276,7 @@ export function DataTable<T extends Record<string, unknown>>({
           )}
 
           {facets.map((facet) => (
-            <div key={String(facet.key)} className="w-auto min-w-[11.25rem]">
+            <div key={String(facet.key)} className="w-full sm:w-auto sm:min-w-[11.25rem]">
               <ThemedSelect
                 ariaLabel={`Filter by ${facet.label}`}
                 prefixLabel={facet.label}
@@ -615,17 +615,17 @@ export function DataTable<T extends Record<string, unknown>>({
               {/* Compact Edge-Border Pill Pagination Controls with Crisp Larger Labels */}
               <div
                 aria-label="Pagination Navigation"
-                className="crosx-pagination-pill-rail inline-flex items-center gap-1 rounded-full bg-white p-1 dark:bg-[#171210]"
+                className="crosx-pagination-pill-rail inline-flex max-w-full overflow-x-auto no-scrollbar items-center gap-1 rounded-full bg-white p-1 dark:bg-[#171210]"
               >
                 <button
                   type="button"
                   aria-label="Previous page"
                   onClick={() => table.previousPage()}
                   disabled={!table.getCanPreviousPage()}
-                  className="inline-flex h-10 items-center justify-center gap-1 rounded-full px-3 text-sm font-semibold text-[#18181B] transition-all hover:bg-[#F5EFEA] disabled:pointer-events-none disabled:opacity-35 dark:text-neutral-200 dark:hover:bg-neutral-800 cursor-pointer"
+                  className="inline-flex h-9 sm:h-10 shrink-0 items-center justify-center gap-1 rounded-full px-2.5 sm:px-3 text-sm font-semibold text-[#18181B] transition-all hover:bg-[#F5EFEA] disabled:pointer-events-none disabled:opacity-35 dark:text-neutral-200 dark:hover:bg-neutral-800 cursor-pointer"
                 >
                   <ChevronLeft className="h-4 w-4" />
-                  <span>Prev</span>
+                  <span className="hidden sm:inline">Prev</span>
                 </button>
 
                 {pageNumberItems.map((item) => {
@@ -633,7 +633,7 @@ export function DataTable<T extends Record<string, unknown>>({
                     return (
                       <span
                         key={item}
-                        className="px-1.5 text-sm font-semibold text-[#71717A] select-none"
+                        className="px-1 sm:px-1.5 text-sm font-semibold text-[#71717A] select-none"
                       >
                         …
                       </span>
@@ -648,7 +648,7 @@ export function DataTable<T extends Record<string, unknown>>({
                       aria-current={isActivePage ? 'page' : undefined}
                       onClick={() => table.setPageIndex(item)}
                       className={cn(
-                        'inline-flex h-10 min-w-10 items-center justify-center rounded-full px-3 text-sm font-bold tabular-nums transition-all cursor-pointer',
+                        'inline-flex h-9 min-w-9 sm:h-10 sm:min-w-10 shrink-0 items-center justify-center rounded-full px-2.5 sm:px-3 text-sm font-bold tabular-nums transition-all cursor-pointer',
                         isActivePage
                           ? 'bg-gradient-to-r from-[#B9160A] via-[#E03609] to-[#F35B1C] text-white shadow-[0_4px_12px_-2px_rgba(217,45,16,0.45)]'
                           : 'text-[#27272A] hover:bg-[#F5EFEA] hover:text-[#111111] dark:text-neutral-200 dark:hover:bg-neutral-800'
@@ -664,9 +664,9 @@ export function DataTable<T extends Record<string, unknown>>({
                   aria-label="Next page"
                   onClick={() => table.nextPage()}
                   disabled={!table.getCanNextPage()}
-                  className="inline-flex h-10 items-center justify-center gap-1 rounded-full px-3 text-sm font-semibold text-[#18181B] transition-all hover:bg-[#F5EFEA] disabled:pointer-events-none disabled:opacity-35 dark:text-neutral-200 dark:hover:bg-neutral-800 cursor-pointer"
+                  className="inline-flex h-9 sm:h-10 shrink-0 items-center justify-center gap-1 rounded-full px-2.5 sm:px-3 text-sm font-semibold text-[#18181B] transition-all hover:bg-[#F5EFEA] disabled:pointer-events-none disabled:opacity-35 dark:text-neutral-200 dark:hover:bg-neutral-800 cursor-pointer"
                 >
-                  <span>Next</span>
+                  <span className="hidden sm:inline">Next</span>
                   <ChevronRight className="h-4 w-4" />
                 </button>
               </div>

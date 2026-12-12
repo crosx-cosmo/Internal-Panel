@@ -45,11 +45,11 @@ import {
   isOfferIdUnique,
   isValidIPv4OrCIDR,
   DEFAULT_ADVANCED_OPTIONS,
-  getSelectOptionsForTemplateField,
   buildDefaultTemplatePreviewValues,
   validateTemplatePreviewSubmission,
   getCurrentLocalTodayIsoDate,
   getCurrentMonthLastDayIsoDate,
+  resolveTemplateUiTheme,
   type TemplateSubmissionValidationResult,
   type SupportedCurrency,
   type TrackingMethod,
@@ -64,8 +64,9 @@ import { Button } from '@/components/ui/button';
 import { Input, Label, Textarea } from '@/components/ui/input';
 import { ThemedSelect } from '@/components/ui/themed-select';
 import { ThemedDatePicker } from '@/components/ui/themed-date-picker';
-import { Switch, Checkbox } from '@/components/ui/controls';
+import { Switch } from '@/components/ui/controls';
 import { StatusIndicator } from '@/components/shared/status-indicator';
+import { TemplateThemePreview } from '@/components/shared/template-theme-preview';
 import { Badge } from '@/components/ui/badge';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
@@ -377,12 +378,15 @@ export function CampaignCreateView() {
   // Step 03: Select Template Dropdown Options & Interactive Live Form Preview State
   const templateOptions = useMemo(
     () =>
-      templates.map((tpl) => ({
-        label: tpl.name,
-        value: tpl.id,
-        badge: `${tpl.id} · ${tpl.type}`,
-        description: `${tpl.fields.length} schema fields · Used by ${tpl.usageCount} campaigns · Updated ${tpl.updatedAt}`,
-      })),
+      templates.map((tpl) => {
+        const theme = resolveTemplateUiTheme(tpl.type);
+        return {
+          label: tpl.name,
+          value: tpl.id,
+          badge: `${tpl.id} · ${theme.label}`,
+          description: `${theme.badge} · ${tpl.fields.length} schema fields · Used by ${tpl.usageCount} campaigns`,
+        };
+      }),
     [templates]
   );
 
@@ -875,7 +879,15 @@ export function CampaignCreateView() {
       conversionCondition:
         watched.conversionCondition.trim() || 'Verified Conversion Event',
       dailyCap: cleanTotalCap,
-      advancedOptions,
+      advancedOptions: {
+        ...advancedOptions,
+        referralFeaturesEnabled:
+          Boolean(advancedOptions.referralFeaturesEnabled) ||
+          Math.max(0, Number(watched.referralPayout) || 0) > 0 ||
+          advancedOptions.customPayoutOverrides.some(
+            (o) => Number(o.referralPayoutInr) > 0
+          ),
+      },
     };
   };
 
@@ -2049,148 +2061,46 @@ export function CampaignCreateView() {
                         {templatePreviewTab === 'live_form' ? (
                           <div
                             className={cn(
-                              'mx-auto transition-all duration-200 rounded-xl border border-slate-200 bg-slate-50/40 p-4 sm:p-5 dark:border-slate-800/90 dark:bg-[#0F1623]/80 space-y-4',
+                              'mx-auto transition-all duration-200 space-y-4',
                               templatePreviewViewport === 'mobile' && 'max-w-[360px]',
                               templatePreviewViewport === 'tablet' && 'max-w-[560px]',
                               templatePreviewViewport === 'desktop' && 'max-w-full'
                             )}
                           >
-                            {/* Simulated Campaign Offer Header inside Form Preview */}
-                            <div className="flex flex-col gap-2 border-b border-slate-200 pb-3 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800">
-                              <div>
-                                <div className="flex items-center gap-2">
-                                  <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#D92D10] dark:text-[#FB7A24]">
-                                    {watched.offerId} · {selectedTemplate.type}
-                                  </span>
-                                </div>
-                                <div className="text-sm font-bold text-slate-900 dark:text-white">
-                                  {watched.name || selectedTemplate.name}
-                                </div>
-                                <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                                  {watched.brand || 'Verified Advertiser'} · User Payout {formatINR(userConversion.amountInInr)} ({watched.payoutType})
-                                </div>
-                              </div>
-                              <Badge variant="default">Interactive Sandbox</Badge>
+                            {/* Live Visual UI Theme Preview matching the selected template design */}
+                            <TemplateThemePreview
+                              templateName={watched.name || selectedTemplate.name}
+                              templateType={selectedTemplate.type}
+                              fields={selectedTemplate.fields}
+                              previewUpi="yourname@okaxis"
+                              fieldValues={templatePreviewValues}
+                              onFieldValueChange={handleUpdatePreviewField}
+                              onSimulateSubmit={handleTestTemplateSubmission}
+                              payoutLabel={formatINR(userConversion.amountInInr).replace('₹', '')}
+                              offerTag={`/l/${encodeCampaignShortCode({ id: watched.offerId || 'preview', offerId: watched.offerId || 'preview' })}`}
+                              submitLabel="Verify & Simulate Lead Submission"
+                              viewport={templatePreviewViewport}
+                            />
+
+                            {/* Interactive Schema Validation Feedback */}
+                            <div className="hidden" aria-hidden="true">
+                              {watched.brand}
                             </div>
 
-                            {/* Dynamic Interactive Form Fields */}
-                            <div
-                              className={cn(
-                                'grid gap-4',
-                                templatePreviewViewport === 'desktop'
-                                  ? 'grid-cols-1 sm:grid-cols-2'
-                                  : 'grid-cols-1'
-                              )}
-                            >
-                              {selectedTemplate.fields.map((field) => {
-                                const fieldVal = templatePreviewValues[field.key];
-                                const selectOpts =
-                                  field.type === 'select'
-                                    ? getSelectOptionsForTemplateField(field)
-                                    : [];
-
-                                if (field.type === 'checkbox') {
-                                  return (
-                                    <div
-                                      key={field.id}
-                                      className="sm:col-span-2 rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-[#090D16]"
-                                    >
-                                      <div className="flex items-start gap-2.5">
-                                        <Checkbox
-                                          id={`tpl-live-${field.id}`}
-                                          checked={Boolean(fieldVal)}
-                                          onCheckedChange={(checked) =>
-                                            handleUpdatePreviewField(field.key, Boolean(checked))
-                                          }
-                                        />
-                                        <div className="min-w-0 flex-1">
-                                          <Label
-                                            htmlFor={`tpl-live-${field.id}`}
-                                            className="text-xs font-medium text-slate-900 dark:text-white cursor-pointer"
-                                          >
-                                            {field.label}{' '}
-                                            {field.required && (
-                                              <span className="text-red-500">*</span>
-                                            )}
-                                          </Label>
-                                          <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
-                                            <span>{field.placeholder}</span>
-                                            <span className="font-mono text-[10px] text-[#D92D10] dark:text-[#FB7A24]">
-                                              key: &quot;{field.key}&quot;
-                                            </span>
-                                          </div>
-                                        </div>
-                                      </div>
-                                    </div>
-                                  );
-                                }
-
-                                return (
-                                  <div key={field.id} className="space-y-1.5">
-                                    <div className="flex items-center justify-between gap-2">
-                                      <Label
-                                        htmlFor={`tpl-live-${field.id}`}
-                                        className="text-xs font-semibold text-slate-800 dark:text-slate-200"
-                                      >
-                                        {field.label}{' '}
-                                        {field.required && (
-                                          <span className="text-red-500">*</span>
-                                        )}
-                                      </Label>
-                                      <span className="font-mono text-[10px] text-[#D92D10] dark:text-[#FB7A24]">
-                                        {field.key} ({field.type})
-                                      </span>
-                                    </div>
-
-                                    {field.type === 'select' ? (
-                                      <ThemedSelect
-                                        id={`tpl-live-${field.id}`}
-                                        ariaLabel={field.label}
-                                        value={typeof fieldVal === 'string' ? fieldVal : ''}
-                                        onValueChange={(val) =>
-                                          handleUpdatePreviewField(field.key, val)
-                                        }
-                                        options={selectOpts}
-                                        placeholder={field.placeholder || `Select ${field.label}...`}
-                                        searchable={false}
-                                      />
-                                    ) : (
-                                      <Input
-                                        id={`tpl-live-${field.id}`}
-                                        type={
-                                          field.type === 'number'
-                                            ? 'number'
-                                            : field.type === 'email'
-                                            ? 'email'
-                                            : field.type === 'phone'
-                                            ? 'tel'
-                                            : 'text'
-                                        }
-                                        placeholder={field.placeholder}
-                                        value={typeof fieldVal === 'string' ? fieldVal : ''}
-                                        onChange={(e) =>
-                                          handleUpdatePreviewField(field.key, e.target.value)
-                                        }
-                                        className={cn(
-                                          field.type === 'number' && 'font-mono tabular-nums'
-                                        )}
-                                      />
-                                    )}
-                                  </div>
-                                );
-                              })}
-                            </div>
-
-                            {/* Interactive Test Submission Action & Validation Feedback */}
-                            <div className="flex flex-col gap-3 border-t border-slate-200 pt-3 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800">
-                              <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                                Test required schema rules and inspect the bound S2S callback payload.
+                            {/* Schema Field Quick Reference & Validation Trigger */}
+                            <div className="flex flex-col gap-3 rounded-xl border border-slate-200/80 bg-slate-50/60 px-4 py-3 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800 dark:bg-[#0F1623]">
+                              <div className="text-[11px] text-slate-600 dark:text-slate-300">
+                                Active Theme:{' '}
+                                <strong className="font-semibold text-slate-900 dark:text-white">
+                                  {resolveTemplateUiTheme(selectedTemplate.type).label}
+                                </strong>{' '}
+                                · Test required schema rules and inspect the bound S2S callback payload.
                               </div>
                               <Button
                                 type="button"
                                 size="sm"
                                 onClick={handleTestTemplateSubmission}
-                                className="w-full sm:w-auto"
+                                className="w-full sm:w-auto shrink-0"
                               >
                                 <CheckCircle2 className="h-3.5 w-3.5" />
                                 <span>Verify & Simulate Lead Submission</span>
@@ -2373,8 +2283,8 @@ export function CampaignCreateView() {
                     </div>
                   </div>
 
-                  {/* Unit Economics: Advertiser Payout & User Payout */}
-                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  {/* Unit Economics: Advertiser Payout, User Payout & Referral Payout */}
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                     <div className="space-y-1.5">
                       <Label htmlFor="cmp-advertiser-payout">
                         Advertiser Payout ({watched.currency}) *
@@ -2406,6 +2316,24 @@ export function CampaignCreateView() {
                       />
                       <p className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
                         INR: {formatINR(userConversion.amountInInr)}
+                      </p>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <Label htmlFor="cmp-referral-payout">
+                        Referral Payout ({watched.currency})
+                      </Label>
+                      <Input
+                        id="cmp-referral-payout"
+                        data-testid="cmp-referral-payout-input"
+                        type="number"
+                        step="0.5"
+                        min={0}
+                        className="font-mono tabular-nums"
+                        {...form.register('referralPayout', { valueAsNumber: true })}
+                      />
+                      <p className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                        INR: {formatINR(refConversion.amountInInr)} · Auto-enables /r/ link when &gt; 0
                       </p>
                     </div>
                   </div>
@@ -2642,7 +2570,7 @@ export function CampaignCreateView() {
                           </div>
                         )}
 
-                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-10">
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-12">
                           <div className="sm:col-span-4">
                             <ThemedSelect
                               ariaLabel="Override Event"
@@ -2668,6 +2596,15 @@ export function CampaignCreateView() {
                               placeholder="User ₹"
                               value={overrideUserInr}
                               onChange={(e) => setOverrideUserInr(Number(e.target.value))}
+                            />
+                          </div>
+                          <div className="sm:col-span-2">
+                            <Input
+                              aria-label="Override Referral INR"
+                              type="number"
+                              placeholder="Ref ₹"
+                              value={overrideRefInr}
+                              onChange={(e) => setOverrideRefInr(Number(e.target.value))}
                             />
                           </div>
                           <div className="sm:col-span-2">
@@ -2777,6 +2714,37 @@ export function CampaignCreateView() {
                         searchable={false}
                       />
                     )}
+                  </div>
+
+                  {/* E. Referral Program & Partner Short Link (/r/code) */}
+                  <div className="rounded-xl border border-emerald-500/25 bg-emerald-50/40 p-4 space-y-2 dark:border-emerald-900/40 dark:bg-emerald-950/20">
+                    <div className="flex items-center justify-between gap-3">
+                      <div>
+                        <div className="text-xs font-semibold text-slate-900 dark:text-white">
+                          E. Referral Program &amp; Partner Short Link (/r/code)
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Automatically activates whenever Referral Payout &gt; ₹0 (currently{' '}
+                          <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-300">
+                            {formatINR(refConversion.amountInInr)}
+                          </span>
+                          ).
+                        </div>
+                      </div>
+                      <Switch
+                        aria-label="Enable Referral Link"
+                        checked={
+                          Boolean(advancedOptions.referralFeaturesEnabled) ||
+                          refConversion.amountInInr > 0
+                        }
+                        onCheckedChange={(val) =>
+                          setAdvancedOptions((prev) => ({
+                            ...prev,
+                            referralFeaturesEnabled: val,
+                          }))
+                        }
+                      />
+                    </div>
                   </div>
                 </CardContent>
               </>
@@ -2980,7 +2948,7 @@ export function CampaignCreateView() {
                     const baseOrigin =
                       typeof window !== 'undefined' && window.location.origin
                         ? window.location.origin
-                        : 'https://admin.as.crosx.in';
+                        : 'https://crosmo.crosx.in';
                     const subUrl = `${baseOrigin}/l/${subShort}`;
                     const refUrl = `${baseOrigin}/r/${refShort}`;
 

@@ -700,7 +700,7 @@ export function getBiometricAuditLogsForAdmin(
         deviceIdentifier: att.deviceIdentifier,
         ipAddress: att.ipAddress,
         location: att.location,
-        rpId: 'admin.as.crosx.in',
+        rpId: 'crosmo.crosx.in',
         failureReason: att.failureReason || null,
         timestamp: att.timestamp,
       };
@@ -848,7 +848,7 @@ export function buildWebAuthnCreationChallenge(input: {
       valid: false,
       error: 'Security key nickname must be at least 3 characters.',
       challengeHex: '',
-      rpId: input.rpId || 'admin.as.crosx.in',
+      rpId: input.rpId || 'crosmo.crosx.in',
       rpName: 'CrosX Internal Panel',
       credentialId: '',
       aaguid: '',
@@ -864,7 +864,7 @@ export function buildWebAuthnCreationChallenge(input: {
       valid: false,
       error: 'A valid administrator email is required for WebAuthn user handle binding.',
       challengeHex: '',
-      rpId: input.rpId || 'admin.as.crosx.in',
+      rpId: input.rpId || 'crosmo.crosx.in',
       rpName: 'CrosX Internal Panel',
       credentialId: '',
       aaguid: '',
@@ -921,7 +921,7 @@ export function buildWebAuthnCreationChallenge(input: {
   return {
     valid: true,
     challengeHex: `cx_webauthn_chal_${hashNum.toString(16)}_${suffix}`,
-    rpId: input.rpId || 'admin.as.crosx.in',
+    rpId: input.rpId || 'crosmo.crosx.in',
     rpName: 'CrosX Internal Panel',
     credentialId: `${credPrefix}_${hashNum}_${suffix}`,
     aaguid,
@@ -1260,7 +1260,7 @@ export function resolveSafePasswordResetRedirectUrl(
   const candidates = [
     (configuredDomain || '').trim(),
     (requestOrigin || '').trim(),
-    'https://admin.as.crosx.in',
+    'https://crosmo.crosx.in',
   ];
 
   for (const raw of candidates) {
@@ -1277,7 +1277,7 @@ export function resolveSafePasswordResetRedirectUrl(
     }
   }
 
-  return 'https://admin.as.crosx.in/reset-password';
+  return 'https://crosmo.crosx.in/reset-password';
 }
 
 export interface ProfileUpdateValidationResult {

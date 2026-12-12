@@ -25,6 +25,8 @@ import {
   FileSpreadsheet,
   CheckCircle2,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Upload,
   Layers,
   Activity,
@@ -154,14 +156,26 @@ export function DashboardView() {
   const [authLogFilter, setAuthLogFilter] = useState<
     'all' | 'success' | 'failed'
   >('all');
+  const [authLogPage, setAuthLogPage] = useState<number>(1);
+  const AUTH_LOG_PAGE_SIZE = 5;
 
-  const recentAuthAttempts = useMemo(
-    () => getRecentAuthActivityLogs(authActivityLogs, authLogFilter, 5),
+  const allFilteredAuthAttempts = useMemo(
+    () => getRecentAuthActivityLogs(authActivityLogs, authLogFilter, 500),
     [authActivityLogs, authLogFilter]
   );
 
+  const authLogTotalPages = Math.max(
+    1,
+    Math.ceil(allFilteredAuthAttempts.length / AUTH_LOG_PAGE_SIZE)
+  );
+  const safeAuthLogPage = Math.min(authLogPage, authLogTotalPages);
+
+  const recentAuthAttempts = useMemo(() => {
+    const start = (safeAuthLogPage - 1) * AUTH_LOG_PAGE_SIZE;
+    return allFilteredAuthAttempts.slice(start, start + AUTH_LOG_PAGE_SIZE);
+  }, [allFilteredAuthAttempts, safeAuthLogPage]);
+
   const authSummaryCounts = useMemo(() => {
-    const lastFiveAll = getRecentAuthActivityLogs(authActivityLogs, 'all', 5);
     const totalSuccess = authActivityLogs.filter(
       (a) => a.status === 'success'
     ).length;
@@ -169,7 +183,7 @@ export function DashboardView() {
       (a) => a.status === 'failed'
     ).length;
     return {
-      lastFiveCount: lastFiveAll.length,
+      totalCount: authActivityLogs.length,
       totalSuccess,
       totalFailed,
     };
@@ -1091,9 +1105,9 @@ export function DashboardView() {
               <h3 className="text-lg sm:text-xl font-bold text-[#111111] dark:text-white">
                 Authentication Activity Log
               </h3>
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-[#FFF3EB] border border-[#EA4310]/20 px-3.5 py-1 text-xs sm:text-[13px] font-semibold text-[#D92D10] dark:bg-[#EA4310]/15 dark:text-[#FB923C]">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-[#FFF3EB] border border-[#EA4310]/20 px-3.5 py-1 text-xs sm:text-[13px] font-semibold text-[#D92D10] dark:bg-[#EA4310]/15 dark:text-[#FB923C] tabular-nums">
                 <ShieldCheck className="h-3.5 w-3.5" />
-                <span>Last 5 Login Attempts</span>
+                <span>{allFilteredAuthAttempts.length} Account Actions</span>
               </span>
               <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 border border-emerald-500/20 px-3 py-1 text-xs font-semibold text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-400 tabular-nums">
                 <span className="h-2 w-2 rounded-full bg-emerald-500" />
@@ -1105,7 +1119,7 @@ export function DashboardView() {
               </span>
             </div>
             <p className="mt-1 text-sm text-neutral-500 dark:text-neutral-400">
-              Real-time administrator sign-in audit trail showing the last 5 successful and failed login attempts with timestamps and hardware/browser device identifiers
+              Real-time administrator sign-in and account security audit trail with timestamps and hardware/browser device identifiers
             </p>
           </div>
 
@@ -1118,7 +1132,7 @@ export function DashboardView() {
             >
               {(
                 [
-                  { id: 'all', label: 'All (Last 5)' },
+                  { id: 'all', label: 'All Events' },
                   { id: 'success', label: 'Successful' },
                   { id: 'failed', label: 'Failed' },
                 ] as const
@@ -1129,7 +1143,10 @@ export function DashboardView() {
                   role="tab"
                   aria-selected={authLogFilter === tab.id}
                   data-testid={`auth-log-filter-${tab.id}`}
-                  onClick={() => setAuthLogFilter(tab.id)}
+                  onClick={() => {
+                    setAuthLogFilter(tab.id);
+                    setAuthLogPage(1);
+                  }}
                   className={cn(
                     'rounded-full px-3.5 py-1.5 text-xs sm:text-[13px] font-semibold transition-all cursor-pointer',
                     authLogFilter === tab.id
@@ -1165,7 +1182,7 @@ export function DashboardView() {
               <p className="mt-1 text-xs text-neutral-500 dark:text-neutral-400">
                 Real sign-in events on{' '}
                 <span className="font-mono font-medium text-[#111111] dark:text-white">
-                  admin.as.crosx.in
+                  crosmo.crosx.in
                 </span>{' '}
                 will appear here automatically.
               </p>
@@ -1296,6 +1313,58 @@ export function DashboardView() {
             );
           })}
         </div>
+
+        {/* Account Actions Pagination */}
+        {allFilteredAuthAttempts.length > 0 && (
+          <div
+            data-testid="dashboard-account-actions-pagination"
+            className="mt-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pt-4 border-t border-black/[0.06] dark:border-white/[0.08]"
+          >
+            <p className="text-xs sm:text-[13px] font-medium text-neutral-500 dark:text-neutral-400 tabular-nums">
+              Showing{' '}
+              <span className="font-semibold text-[#111111] dark:text-white">
+                {(safeAuthLogPage - 1) * AUTH_LOG_PAGE_SIZE + 1}
+              </span>
+              –
+              <span className="font-semibold text-[#111111] dark:text-white">
+                {Math.min(
+                  safeAuthLogPage * AUTH_LOG_PAGE_SIZE,
+                  allFilteredAuthAttempts.length
+                )}
+              </span>{' '}
+              of{' '}
+              <span className="font-semibold text-[#111111] dark:text-white">
+                {allFilteredAuthAttempts.length}
+              </span>{' '}
+              events
+            </p>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={safeAuthLogPage <= 1}
+                onClick={() => setAuthLogPage((p) => Math.max(1, p - 1))}
+                className="inline-flex h-8 items-center gap-1 rounded-full border border-black/[0.08] bg-white px-3 text-xs font-semibold text-[#111111] transition-colors hover:bg-[#F4F3F1] disabled:opacity-40 disabled:cursor-not-allowed dark:border-white/10 dark:bg-neutral-900 dark:text-white dark:hover:bg-neutral-800 cursor-pointer"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+                <span>Previous</span>
+              </button>
+              <span className="px-2 text-xs font-semibold text-neutral-600 dark:text-neutral-300 tabular-nums">
+                Page {safeAuthLogPage} / {authLogTotalPages}
+              </span>
+              <button
+                type="button"
+                disabled={safeAuthLogPage >= authLogTotalPages}
+                onClick={() =>
+                  setAuthLogPage((p) => Math.min(authLogTotalPages, p + 1))
+                }
+                className="inline-flex h-8 items-center gap-1 rounded-full border border-black/[0.08] bg-white px-3 text-xs font-semibold text-[#111111] transition-colors hover:bg-[#F4F3F1] disabled:opacity-40 disabled:cursor-not-allowed dark:border-white/10 dark:bg-neutral-900 dark:text-white dark:hover:bg-neutral-800 cursor-pointer"
+              >
+                <span>Next</span>
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
       </motion.div>
     </div>
   );

@@ -8,6 +8,7 @@ export default function nextConfig(phase: string): NextConfig {
   return {
     distDir: isDevServer ? '.next-dev' : '.next',
     deploymentId: isDevServer ? `dev-${Date.now()}` : undefined,
+    poweredByHeader: false,
     reactStrictMode: true,
     eslint: {
       ignoreDuringBuilds: false,
@@ -61,23 +62,60 @@ export default function nextConfig(phase: string): NextConfig {
       return config;
     },
     async headers() {
+      const scriptSrc = isDevServer
+        ? "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://challenges.cloudflare.com"
+        : "script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com";
+      const cspDirectives = [
+        "default-src 'self'",
+        scriptSrc,
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+        "font-src 'self' https://fonts.gstatic.com data:",
+        "img-src 'self' data: blob: https:",
+        "connect-src 'self' https://*.supabase.co https://challenges.cloudflare.com",
+        "frame-src 'self' https://challenges.cloudflare.com",
+        "object-src 'none'",
+        "base-uri 'self'",
+        "form-action 'self'",
+      ].join('; ');
+
       return [
         {
           source: '/:path*',
           headers: [
-            { key: 'X-Content-Type-Options', value: 'nosniff' },
-            { key: 'X-DNS-Prefetch-Control', value: 'on' },
             {
-              key: 'Referrer-Policy',
-              value: 'strict-origin-when-cross-origin',
+              key: 'X-Robots-Tag',
+              value: 'noindex, nofollow, noarchive, nosnippet, noimageindex',
             },
+            { key: 'X-Content-Type-Options', value: 'nosniff' },
+            { key: 'X-DNS-Prefetch-Control', value: 'off' },
+            { key: 'Referrer-Policy', value: 'no-referrer' },
+            { key: 'X-Permitted-Cross-Domain-Policies', value: 'none' },
+            { key: 'Cross-Origin-Opener-Policy', value: 'same-origin' },
             {
               key: 'Permissions-Policy',
-              value: 'camera=(), microphone=(), geolocation=(), payment=()',
+              value:
+                'camera=(), microphone=(), geolocation=(), payment=(), usb=(), magnetometer=(), gyroscope=(), interest-cohort=()',
             },
             {
               key: 'Strict-Transport-Security',
               value: 'max-age=63072000; includeSubDomains; preload',
+            },
+            {
+              key: 'Content-Security-Policy',
+              value: cspDirectives,
+            },
+          ],
+        },
+        {
+          source: '/api/:path*',
+          headers: [
+            {
+              key: 'Cache-Control',
+              value: 'no-store, no-cache, must-revalidate, private',
+            },
+            {
+              key: 'X-Robots-Tag',
+              value: 'noindex, nofollow, noarchive, nosnippet, noimageindex',
             },
           ],
         },

@@ -23,6 +23,7 @@ import {
   buildVerifiedSession,
   clearBruteForceStateInRedis,
   getBruteForceStateFromRedis,
+  getSessionMetaFromRedis,
   listActiveSessionsFromRedis,
   listRecentServerAuditLogs,
   recordAudit,
@@ -42,6 +43,7 @@ import {
 } from '@/lib/supabase-server';
 import {
   hashAdminPasswordScrypt,
+  inspectPayloadForMaliciousPatterns,
   verifyAdminPasswordScrypt,
 } from '@/lib/security-shield';
 import {
@@ -268,7 +270,7 @@ async function fetchBiometricAuditLogsFromSupabase(
       deviceIdentifier: String(row.device_identifier || 'Enterprise Browser'),
       ipAddress: String(row.ip_address || '0.0.0.0'),
       location: String(row.location || 'CrosX Edge'),
-      rpId: 'admin.as.crosx.in',
+      rpId: 'crosmo.crosx.in',
       failureReason:
         typeof row.failure_reason === 'string' ? row.failure_reason : null,
       timestamp: String(row.created_at || new Date().toISOString()),
@@ -592,10 +594,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json(
       {
         ok: false,
-        error:
-          err instanceof Error
-            ? err.message
-            : 'Failed to load authentication state.',
+        error: 'Failed to load authentication state.',
       },
       { status: 500 }
     );
@@ -629,6 +628,29 @@ export async function POST(req: NextRequest) {
 
   const body = parsedBody.data;
   const action = body.action;
+
+  const wafCandidate = {
+    action: body.action,
+    email: body.email,
+    fullName: body.fullName,
+    roleLabel: body.roleLabel,
+    roleCode: body.roleCode,
+    department: body.department,
+    timezone: body.timezone,
+    keyNickname: body.keyNickname,
+    deviceIdentifier: body.deviceIdentifier,
+    scopeEmail: body.scopeEmail,
+    sessionId: body.sessionId,
+    actorName: body.actorName,
+    avatarUrl: body.avatarUrl,
+  };
+  const wafCheck = inspectPayloadForMaliciousPatterns(wafCandidate, 'authBody');
+  if (!wafCheck.safe) {
+    return NextResponse.json(
+      { ok: false, error: wafCheck.reason },
+      { status: 403 }
+    );
+  }
 
   try {
     // 1. SUPABASE AUTHENTICATION (EMAIL + PASSWORD / HASHED ADMINS TABLE) + CLOUDFLARE TURNSTILE + UPSTASH BRUTE-FORCE PROTECTION
@@ -1029,10 +1051,11 @@ export async function POST(req: NextRequest) {
       const res = NextResponse.json({ ok: true });
       res.cookies.set(CROSX_SESSION_COOKIE, '', {
         httpOnly: true,
-        sameSite: 'strict',
+        sameSite: isSecure ? 'none' : 'lax',
         secure: isSecure,
         path: '/',
         maxAge: 0,
+        partitioned: isSecure,
       });
       return res;
     }
@@ -1076,8 +1099,8 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      // Verify Turnstile token if supplied by the client
-      if (turnstileToken) {
+      // Enforce Turnstile verification whenever secret key is configured or token is provided
+      if (turnstileToken || Boolean(resolveTurnstileSecretKey())) {
         const turnstileCheck = await verifyCloudflareTurnstileToken(
           turnstileToken,
           ipAddress
@@ -1107,18 +1130,16 @@ export async function POST(req: NextRequest) {
         req.nextUrl.origin
       );
 
-      let dispatchedViaSupabase = false;
       if (supabaseAuth) {
         try {
           const { error: resetErr } =
             await supabaseAuth.auth.resetPasswordForEmail(email, {
               redirectTo,
             });
-          if (!resetErr) {
-            dispatchedViaSupabase = true;
-          } else if (
-            resetErr.status === 429 ||
-            /rate limit/i.test(resetErr.message || '')
+          if (
+            resetErr &&
+            (resetErr.status === 429 ||
+              /rate limit/i.test(resetErr.message || ''))
           ) {
             return NextResponse.json(
               {
@@ -1149,7 +1170,6 @@ export async function POST(req: NextRequest) {
           recoveryReference,
           dispatchedTo: email,
           redirectTo,
-          dispatchedViaSupabase,
           expiresInMinutes: 60,
           message: `If an administrator account exists for ${email}, a password reset link (${recoveryReference}) has been dispatched. Open the email link to set a new password.`,
         },
@@ -1880,6 +1900,32 @@ export async function POST(req: NextRequest) {
       }
 
       const sessionId = (body.sessionId || '').trim();
+      const targetMeta = await getSessionMetaFromRedis(sessionId);
+      if (!targetMeta) {
+        return NextResponse.json(
+          { ok: false, error: `Session ${sessionId} not found.` },
+          { status: 404 }
+        );
+      }
+
+      const canManageAllAdmins = roleHasPermission(
+        currentSession.roleCode,
+        'admins:manage'
+      );
+      if (
+        !canManageAllAdmins &&
+        targetMeta.email.toLowerCase() !== currentSession.email.toLowerCase()
+      ) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error:
+              'Forbidden: You may only revoke your own active operator sessions.',
+          },
+          { status: 403 }
+        );
+      }
+
       const revokedMeta = await revokeSessionInRedis(sessionId);
       if (!revokedMeta) {
         return NextResponse.json(
@@ -1913,7 +1959,28 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      const scopeEmail = body.scopeEmail?.trim().toLowerCase();
+      const canManageAllAdmins = roleHasPermission(
+        currentSession.roleCode,
+        'admins:manage'
+      );
+      const requestedScopeEmail = body.scopeEmail?.trim().toLowerCase();
+      if (
+        !canManageAllAdmins &&
+        (!requestedScopeEmail ||
+          requestedScopeEmail !== currentSession.email.toLowerCase())
+      ) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error:
+              'Forbidden: Super Administrator clearance required to revoke other operators’ sessions.',
+          },
+          { status: 403 }
+        );
+      }
+      const scopeEmail = canManageAllAdmins
+        ? requestedScopeEmail
+        : currentSession.email.toLowerCase();
       const revokedCount = await revokeAllSessionsInRedis(scopeEmail);
 
       await recordAudit(
@@ -1934,10 +2001,11 @@ export async function POST(req: NextRequest) {
       if (!scopeEmail || scopeEmail === currentSession.email.toLowerCase()) {
         res.cookies.set(CROSX_SESSION_COOKIE, '', {
           httpOnly: true,
-          sameSite: 'strict',
+          sameSite: isSecure ? 'none' : 'lax',
           secure: isSecure,
           path: '/',
           maxAge: 0,
+          partitioned: isSecure,
         });
       }
 
@@ -1947,13 +2015,14 @@ export async function POST(req: NextRequest) {
     // 7. RECORD BIOMETRIC / PASSKEY / HARDWARE SECURITY KEY AUDIT EVENT IN SUPABASE
     if (action === 'record_biometric_event') {
       const currentSession = await verifyRequestSession(req);
-      const email = (
-        body.email?.trim() ||
-        currentSession?.email ||
-        'admin@as.crosx.in'
-      ).toLowerCase();
-      const actorName =
-        body.actorName?.trim() || currentSession?.fullName || 'Administrator';
+      if (!currentSession) {
+        return NextResponse.json(
+          { ok: false, error: 'Unauthorized session. Please sign in again.' },
+          { status: 401 }
+        );
+      }
+      const email = currentSession.email.toLowerCase();
+      const actorName = currentSession.fullName || 'Administrator';
       const authenticatorAttachment: BiometricAuthenticatorAttachment =
         body.authenticatorAttachment === 'cross-platform'
           ? 'cross-platform'
@@ -2001,7 +2070,7 @@ export async function POST(req: NextRequest) {
           body.deviceIdentifier?.trim() || userAgent.slice(0, 72),
         ipAddress,
         location: 'Cloudflare Edge',
-        rpId: 'admin.as.crosx.in',
+        rpId: 'crosmo.crosx.in',
         failureReason:
           status === 'failed'
             ? body.failureReason ||
@@ -2058,13 +2127,14 @@ export async function POST(req: NextRequest) {
     // 8. REGISTER NEW WEBAUTHN HARDWARE SECURITY KEY IN SUPABASE
     if (action === 'register_security_key') {
       const currentSession = await verifyRequestSession(req);
-      const email = (
-        body.email?.trim() ||
-        currentSession?.email ||
-        'admin@as.crosx.in'
-      ).toLowerCase();
-      const actorName =
-        body.actorName?.trim() || currentSession?.fullName || 'Administrator';
+      if (!currentSession) {
+        return NextResponse.json(
+          { ok: false, error: 'Unauthorized session. Please sign in again.' },
+          { status: 401 }
+        );
+      }
+      const email = currentSession.email.toLowerCase();
+      const actorName = currentSession.fullName || 'Administrator';
       const keyNickname = (body.keyNickname || '').trim();
       const authenticatorAttachment: BiometricAuthenticatorAttachment =
         body.authenticatorAttachment === 'platform'
@@ -2079,7 +2149,7 @@ export async function POST(req: NextRequest) {
         keyNickname,
         credentialType,
         authenticatorAttachment,
-        rpId: 'admin.as.crosx.in',
+        rpId: 'crosmo.crosx.in',
       });
 
       if (!spec.valid) {
@@ -2210,11 +2280,13 @@ export async function POST(req: NextRequest) {
     // 9. UPDATE OPERATOR PROFILE DP AVATAR IN SUPABASE
     if (action === 'update_profile_avatar') {
       const currentSession = await verifyRequestSession(req);
-      const email = (
-        body.email?.trim() ||
-        currentSession?.email ||
-        'admin@as.crosx.in'
-      ).toLowerCase();
+      if (!currentSession) {
+        return NextResponse.json(
+          { ok: false, error: 'Unauthorized session. Please sign in again.' },
+          { status: 401 }
+        );
+      }
+      const email = currentSession.email.toLowerCase();
 
       const supabase = getSupabaseServerClient();
       const rawAvatar = body.avatarUrl;
@@ -2327,10 +2399,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(
       {
         ok: false,
-        error:
-          err instanceof Error
-            ? err.message
-            : 'Internal server error processing authentication request.',
+        error: 'Internal server error processing authentication request.',
       },
       { status: 500 }
     );

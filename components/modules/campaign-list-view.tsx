@@ -225,7 +225,7 @@ export function CampaignListView() {
     const origin =
       typeof window !== 'undefined' && window.location.origin
         ? window.location.origin
-        : 'https://admin.as.crosx.in';
+        : 'https://crosmo.crosx.in';
     const links = buildCampaignPermanentLinks(campaign, {
       templateExists: Boolean(boundTemplate),
       templateName: boundTemplate?.name ?? null,
@@ -345,14 +345,14 @@ export function CampaignListView() {
               data-testid={`campaign-link-row-${key}`}
               className="rounded-lg border border-slate-200 bg-white p-3.5 shadow-2xs transition-shadow hover:shadow-md dark:border-slate-800 dark:bg-[#0F1623]"
             >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+                <div className="flex flex-wrap items-center gap-2 min-w-0">
                   <span className="text-xs font-semibold text-slate-900 dark:text-white">
                     {item.label}
                   </span>
                   <span
                     className={cn(
-                      'inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10px] font-medium',
+                      'inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10px] font-medium shrink-0',
                       item.configured
                         ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
                         : 'bg-amber-500/10 text-amber-700 dark:text-amber-300'
@@ -367,7 +367,7 @@ export function CampaignListView() {
                   </span>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                   {actionButton}
                   <Button
                     type="button"
@@ -386,18 +386,18 @@ export function CampaignListView() {
                 </div>
               </div>
 
-              <div className="mt-2 rounded border border-slate-200/90 bg-slate-50 px-2.5 py-1.5 font-mono text-[11px] text-slate-800 break-all dark:border-slate-800 dark:bg-[#090D16] dark:text-slate-200">
+              <div className="mt-2 min-w-0 overflow-hidden rounded border border-slate-200/90 bg-slate-50 px-2.5 py-1.5 font-mono text-[11px] text-slate-800 break-all dark:border-slate-800 dark:bg-[#090D16] dark:text-slate-200">
                 {item.url}
               </div>
 
               <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
-                <span>
+                <span className="min-w-0 break-words">
                   Identifier:{' '}
                   <strong className="font-mono text-slate-700 dark:text-slate-300">
                     {item.campaignId} / {item.offerId}
                   </strong>
                 </span>
-                <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400 break-words">
                   Params & Macros: {item.requiredParams.join(' · ')}
                 </span>
               </div>
@@ -1411,13 +1411,25 @@ export function CampaignListView() {
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
+                  const nextRefPayout = Math.max(
+                    0,
+                    Number(editingCampaign.referralPayout) || 0
+                  );
                   updateCampaign(editingCampaign.id, {
                     name: editingCampaign.name,
                     brand: editingCampaign.brand,
                     status: editingCampaign.status,
                     payoutAmount: Number(editingCampaign.payoutAmount),
+                    referralPayout: nextRefPayout,
                     totalCap: Number(editingCampaign.totalCap ?? editingCampaign.dailyCap),
                     dailyCap: Number(editingCampaign.totalCap ?? editingCampaign.dailyCap),
+                    advancedOptions: {
+                      ...editingCampaign.advancedOptions,
+                      referralFeaturesEnabled:
+                        nextRefPayout > 0
+                          ? true
+                          : Boolean(editingCampaign.advancedOptions?.referralFeaturesEnabled),
+                    },
                   });
                   toast.success(`Saved changes to ${editingCampaign.id}`);
                   setEditingCampaign(null);
@@ -1434,7 +1446,7 @@ export function CampaignListView() {
                     }
                   />
                 </div>
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                   <div className="space-y-1.5">
                     <Label htmlFor="edit-cmp-status">Status</Label>
                     <ThemedSelect
@@ -1459,11 +1471,30 @@ export function CampaignListView() {
                       id="edit-cmp-payout"
                       type="number"
                       step="0.5"
+                      min={0}
                       value={editingCampaign.payoutAmount}
                       onChange={(e) =>
                         setEditingCampaign({
                           ...editingCampaign,
                           payoutAmount: Number(e.target.value),
+                        })
+                      }
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="edit-cmp-referral-payout">
+                      Referral Payout ({editingCampaign.currency})
+                    </Label>
+                    <Input
+                      id="edit-cmp-referral-payout"
+                      type="number"
+                      step="0.5"
+                      min={0}
+                      value={editingCampaign.referralPayout ?? 0}
+                      onChange={(e) =>
+                        setEditingCampaign({
+                          ...editingCampaign,
+                          referralPayout: Number(e.target.value),
                         })
                       }
                     />

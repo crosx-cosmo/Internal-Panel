@@ -24,6 +24,7 @@ import {
   Award,
 } from 'lucide-react';
 import { useCrosXStore } from '@/lib/store-context';
+import { isSafeExternalRedirectUrl } from '@/lib/edge-security';
 import {
   formatINR,
   validateAndNormalizeUpiId,
@@ -36,6 +37,7 @@ import {
   validateTemplatePreviewSubmission,
   getSelectOptionsForTemplateField,
   resolveCampaignEventDisplayName,
+  resolveTemplateUiTheme,
   type CampaignRecord,
 } from '@/lib/crosx-logic';
 import type { TemplateRecord, TemplateField } from '@/lib/mock-data';
@@ -45,9 +47,10 @@ import { Checkbox } from '@/components/ui/controls';
 import { ThemedSelect } from '@/components/ui/themed-select';
 import { CampaignLogoCircle } from '@/components/shared/campaign-logo-circle';
 import { CampaignProcessGuide } from '@/components/shared/campaign-process-guide';
-import { toast } from 'sonner';
+import { PublicOfferThemedView } from '@/components/shared/public-offer-themed-views';
 
 const LOCAL_REFERRAL_SHORT_LINKS_KEY = 'crosx_short_referral_links_v1';
+const PUBLIC_CATALOG_CACHE_KEY = 'crosx_public_catalog_cache_v1';
 
 const QUICK_UPI_HANDLES = ['@ybl', '@okaxis', '@okicici', '@paytm', '@okhdfcbank'];
 
@@ -56,19 +59,19 @@ const containerStaggerVariants: Variants = {
   visible: {
     opacity: 1,
     transition: {
-      delayChildren: 0.05,
-      staggerChildren: 0.06,
+      delayChildren: 0.02,
+      staggerChildren: 0.04,
     },
   },
 };
 
 const itemFadeUpVariants: Variants = {
-  hidden: { opacity: 0, y: 14 },
+  hidden: { opacity: 0, y: 10 },
   visible: {
     opacity: 1,
     y: 0,
     transition: {
-      duration: 0.38,
+      duration: 0.28,
       ease: [0.16, 1, 0.3, 1],
     },
   },
@@ -84,8 +87,6 @@ export default function ShortCampaignSubmissionPage() {
     templates: storeTemplates,
     settings,
     addSubmission,
-    addReferral,
-    recordTrackedClick,
   } = useCrosXStore();
 
   const [serverCampaigns, setServerCampaigns] = useState<CampaignRecord[]>([]);
@@ -115,6 +116,7 @@ export default function ShortCampaignSubmissionPage() {
   const [submittedSubId, setSubmittedSubId] = useState<string | null>(null);
 
   const didInitFieldsRef = useRef<string | null>(null);
+  const submittingRef = useRef<boolean>(false);
 
   // Enforce strict Zero-Referrer policy at the document level to block redirect-chain extensions from reading Referer
   useEffect(() => {
@@ -136,7 +138,7 @@ export default function ShortCampaignSubmissionPage() {
   ) => {
     if (typeof window === 'undefined') return;
     const decodedUrl = decodeStealthDeepLinkPayload(encodedToken, shortCode);
-    if (!decodedUrl) return;
+    if (!decodedUrl || !isSafeExternalRedirectUrl(decodedUrl, true)) return;
 
     // 1. Wipe current intermediate short-link hop from browser history stack
     try {
@@ -191,16 +193,47 @@ export default function ShortCampaignSubmissionPage() {
     }
   }, [shortCode]);
 
-  // Fetch server-side public catalog & custom referral short code resolution
+  // Hydrate instantly from sessionStorage catalog cache + refresh silently from fast API
   useEffect(() => {
     let active = true;
-    setLoadingCatalog(true);
+    let hydratedFromCache = false;
+    if (typeof window !== 'undefined') {
+      try {
+        const cachedRaw = window.sessionStorage.getItem(PUBLIC_CATALOG_CACHE_KEY);
+        if (cachedRaw) {
+          const cached = JSON.parse(cachedRaw) as {
+            campaigns?: CampaignRecord[];
+            templates?: TemplateRecord[];
+            ts?: number;
+          };
+          if (
+            Array.isArray(cached.campaigns) &&
+            cached.campaigns.length > 0 &&
+            Date.now() - (cached.ts || 0) < 5 * 60 * 1000
+          ) {
+            setServerCampaigns(cached.campaigns);
+            if (Array.isArray(cached.templates)) {
+              setServerTemplates(cached.templates);
+            }
+            setLoadingCatalog(false);
+            hydratedFromCache = true;
+          }
+        }
+      } catch {
+        // ignore cache parse errors
+      }
+    }
+
+    if (!hydratedFromCache) {
+      setLoadingCatalog(true);
+    }
+
     const qs = new URLSearchParams({
       event_type: 'universal_campaign_tracker_open',
       short_code: shortCode,
     });
 
-    fetch(`/api/tracker/context?${qs.toString()}`, { cache: 'no-store' })
+    fetch(`/api/tracker/context?${qs.toString()}`)
       .then((res) => res.json())
       .then((data) => {
         if (!active || !data?.ok) return;
@@ -215,6 +248,18 @@ export default function ShortCampaignSubmissionPage() {
           }
           if (Array.isArray(data.publicCatalog.templates)) {
             setServerTemplates(data.publicCatalog.templates);
+          }
+          try {
+            window.sessionStorage.setItem(
+              PUBLIC_CATALOG_CACHE_KEY,
+              JSON.stringify({
+                campaigns: data.publicCatalog.campaigns || [],
+                templates: data.publicCatalog.templates || [],
+                ts: Date.now(),
+              })
+            );
+          } catch {
+            // ignore storage quota errors
           }
         }
         if (data.matchedCustomReferral) {
@@ -325,6 +370,11 @@ export default function ShortCampaignSubmissionPage() {
     return validateAndNormalizeUpiId(upiInput);
   }, [upiInput]);
 
+  const activeTemplateTheme = useMemo(
+    () => resolveTemplateUiTheme(boundTemplate?.type),
+    [boundTemplate?.type]
+  );
+
   const handleQuickApplyUpiHandle = (handleSuffix: string) => {
     const clean = upiInput.trim();
     const baseName = clean.includes('@') ? clean.split('@')[0] : clean;
@@ -385,6 +435,8 @@ export default function ShortCampaignSubmissionPage() {
       return;
     }
 
+    if (submittingRef.current) return;
+    submittingRef.current = true;
     setIsSubmitting(true);
 
     // CRITICAL ATTRIBUTION MAPPING:
@@ -396,6 +448,7 @@ export default function ShortCampaignSubmissionPage() {
     const userDataPayload: Record<string, string | number | boolean> = {
       ...tplValidation.normalizedValues,
       upi_id: clickIdValue,
+      upi_hash: upiCheck.upiHash,
       short_code: shortCode,
       user_payout_inr: userRewardInr,
     };
@@ -426,24 +479,13 @@ export default function ShortCampaignSubmissionPage() {
       subIdValue
     );
 
-    const fallbackLocalStealthToken = encodeStealthDeepLinkPayload(
+    const instantStealthToken = encodeStealthDeepLinkPayload(
       destinationUrl,
       shortCode
     );
-    let issuedStealthToken = fallbackLocalStealthToken;
 
+    // Update local React store ONLY (skipBackendSync: true) so we NEVER fire duplicate backend submissions
     try {
-      recordTrackedClick({
-        campaignId: resolvedCampaign.id,
-        subId: subIdValue,
-        source: customReferralConfig
-          ? `referral_${customReferralConfig.referralId}`
-          : `shortlink_${shortCode}`,
-        os: clientOs,
-        device: clientDevice,
-        ipAddress: clientIp,
-      });
-
       addSubmission({
         campaignId: resolvedCampaign.id,
         clickId: clickIdValue,
@@ -459,129 +501,89 @@ export default function ShortCampaignSubmissionPage() {
         os: clientOs,
         device: clientDevice,
         ipAddress: clientIp,
+        skipBackendSync: true,
+      });
+    } catch {
+      // Non-blocking
+    }
+
+    // Fire SINGLE authoritative backend write per event with keepalive: true so instant redirect never drops data
+    const sourceTag = customReferralConfig
+      ? `referral_${customReferralConfig.referralId}`
+      : `shortlink_${shortCode}`;
+
+    try {
+      void fetch('/api/backend/state', {
+        method: 'POST',
+        keepalive: true,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'record_click',
+          payload: {
+            campaignId: resolvedCampaign.id,
+            offerId: resolvedCampaign.offerId,
+            clickId: clickIdValue,
+            upiId: clickIdValue,
+            subId: subIdValue,
+            source: sourceTag,
+          },
+        }),
+      });
+
+      void fetch('/api/backend/state', {
+        method: 'POST',
+        keepalive: true,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'submit_lead',
+          payload: {
+            campaignId: resolvedCampaign.id,
+            templateId: boundTemplate?.id || resolvedCampaign.templateId,
+            userName,
+            leadEmail,
+            upiId: clickIdValue,
+            clickId: clickIdValue,
+            subId: subIdValue,
+            referralId: customReferralConfig
+              ? customReferralConfig.referralId
+              : null,
+            userData: userDataPayload,
+          },
+        }),
       });
 
       if (customReferralConfig) {
-        addReferral({
-          campaignId: resolvedCampaign.id,
-          offerId: resolvedCampaign.offerId,
-          campaignName: resolvedCampaign.name,
-          referrerName: customReferralConfig.referrerName,
-          referrerId: customReferralConfig.referralId,
-          referrerEmail: `${customReferralConfig.referrerUpi.split('@')[0]}@partner.crosx.in`,
-          referredUserName: userName,
-          referredUserEmail: leadEmail,
-          referredUpiHash: upiCheck.upiHash,
-          sameUpiFlagged: false,
-          linkedEventIdentifier:
-            resolvedCampaign.conversionEvents[0]?.identifier ||
-            resolvedCampaign.payableEventId ||
-            'conversion_approved',
-          attributionModel: 'first_referrer',
-          conversionCompleted: false,
-          payoutAmount: customReferralConfig.referrerPayoutInr,
-          currency: 'INR',
-          status: 'pending',
-          notes: `Short Link /l/${shortCode} · Click ID (UPI): ${clickIdValue} · Sub ID (Ref): ${subIdValue} · Split: User ₹${userRewardInr} / Referrer ₹${customReferralConfig.referrerPayoutInr}`,
+        void fetch('/api/backend/state', {
+          method: 'POST',
+          keepalive: true,
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'register_referral',
+            payload: {
+              campaignId: resolvedCampaign.id,
+              referrerUpi: customReferralConfig.referrerUpi,
+              referredUpi: clickIdValue,
+              referrerUser: customReferralConfig.referrerName,
+              referredUser: userName,
+              referredEmail: leadEmail,
+              referralCode: customReferralConfig.referralId,
+              userPayoutInr: userRewardInr,
+              referrerPayoutInr: customReferralConfig.referrerPayoutInr,
+            },
+          }),
         });
       }
-
-      const [, , stealthRes] = await Promise.allSettled([
-        fetch('/api/backend/state', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            action: 'record_click',
-            payload: {
-              campaignId: resolvedCampaign.id,
-              offerId: resolvedCampaign.offerId,
-              clickId: clickIdValue,
-              upiId: clickIdValue,
-              subId: subIdValue,
-              source: customReferralConfig
-                ? `referral_${customReferralConfig.referralId}`
-                : `shortlink_${shortCode}`,
-            },
-          }),
-        }),
-        fetch('/api/backend/state', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            action: 'submit_lead',
-            payload: {
-              campaignId: resolvedCampaign.id,
-              templateId: boundTemplate?.id || resolvedCampaign.templateId,
-              userName,
-              leadEmail,
-              upiId: clickIdValue,
-              clickId: clickIdValue,
-              subId: subIdValue,
-              referralId: customReferralConfig
-                ? customReferralConfig.referralId
-                : null,
-              userData: userDataPayload,
-            },
-          }),
-        }),
-        fetch('/api/tracker/context', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            mode: 'issue_stealth_deeplink',
-            campaignId: resolvedCampaign.id,
-            offerId: resolvedCampaign.offerId,
-            upiId: clickIdValue,
-            referralId: subIdValue,
-            shortCode,
-          }),
-        }).then((r) => r.json()),
-        ...(customReferralConfig
-          ? [
-              fetch('/api/backend/state', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  action: 'register_referral',
-                  payload: {
-                    campaignId: resolvedCampaign.id,
-                    referrerUpi: customReferralConfig.referrerUpi,
-                    referredUpi: clickIdValue,
-                    referrerUser: customReferralConfig.referrerName,
-                    referredUser: userName,
-                    referredEmail: leadEmail,
-                    referralCode: customReferralConfig.referralId,
-                    userPayoutInr: userRewardInr,
-                    referrerPayoutInr: customReferralConfig.referrerPayoutInr,
-                  },
-                }),
-              }),
-            ]
-          : []),
-      ]);
-
-      if (
-        stealthRes.status === 'fulfilled' &&
-        stealthRes.value?.ok &&
-        typeof stealthRes.value.stealthPayload === 'string'
-      ) {
-        issuedStealthToken = stealthRes.value.stealthPayload;
-      }
     } catch {
-      // Non-blocking: ensure user still redirects via local stealth deep-link payload
+      // Non-blocking
     }
 
     setSubmittedClickId(clickIdValue);
     setSubmittedSubId(subIdValue);
-    setStealthDeepLinkToken(issuedStealthToken);
+    setStealthDeepLinkToken(instantStealthToken);
     setIsSubmitting(false);
-    toast.success(
-      'Stealth Deep-Link Tunnel Ready! Launching Advertiser Offer...'
-    );
 
-    setTimeout(() => {
-      executeStealthDeepLinkRedirect(issuedStealthToken, false);
-    }, 550);
+    // Instant direct redirect with deep linking (zero artificial delay)
+    executeStealthDeepLinkRedirect(instantStealthToken, true);
   };
 
   if (!resolvedCampaign && !loadingCatalog) {
@@ -618,8 +620,46 @@ export default function ShortCampaignSubmissionPage() {
     );
   }
 
+  // Dispatch Themes 2, 3, and 4 (Editorial Studio, Cobalt FinTech, Obsidian Neon)
+  if (resolvedCampaign && activeTemplateTheme.id !== 'aurora_glass') {
+    return (
+      <PublicOfferThemedView
+        themeId={activeTemplateTheme.id}
+        shortCode={shortCode}
+        resolvedCampaign={resolvedCampaign}
+        boundTemplate={boundTemplate}
+        customReferralConfig={customReferralConfig}
+        userRewardInr={userRewardInr}
+        activeReferralId={activeReferralId}
+        friendlyPayableEventName={friendlyPayableEventName}
+        upiInput={upiInput}
+        setUpiInput={setUpiInput}
+        upiFocused={upiFocused}
+        setUpiFocused={setUpiFocused}
+        focusedFieldKey={focusedFieldKey}
+        setFocusedFieldKey={setFocusedFieldKey}
+        upiError={upiError}
+        setUpiError={setUpiError}
+        liveUpiValid={Boolean(liveUpiValidation?.valid)}
+        leadFormValues={leadFormValues}
+        setLeadFormValues={setLeadFormValues}
+        leadFormErrors={leadFormErrors}
+        isSubmitting={isSubmitting}
+        stealthDeepLinkToken={stealthDeepLinkToken}
+        submittedClickId={submittedClickId}
+        submittedSubId={submittedSubId}
+        handleQuickApplyUpiHandle={handleQuickApplyUpiHandle}
+        handleSubmitAndRedirect={handleSubmitAndRedirect}
+        executeStealthDeepLinkRedirect={executeStealthDeepLinkRedirect}
+      />
+    );
+  }
+
   return (
-    <div className="izanagi-aurora-canvas min-h-screen text-[#111111] flex flex-col justify-between overflow-x-hidden selection:bg-[#FF3B00] selection:text-white">
+    <div
+      data-testid="public-offer-theme-aurora_glass"
+      className="izanagi-aurora-canvas min-h-screen text-[#111111] flex flex-col justify-between overflow-x-hidden selection:bg-[#FF3B00] selection:text-white"
+    >
       {/* Subtle Architectural Perspective Grid Overlay */}
       <div
         aria-hidden="true"
@@ -627,11 +667,11 @@ export default function ShortCampaignSubmissionPage() {
       />
 
       {/* 3-Zone Top Bar Contract (Izanagi Minimalist Header) */}
-      <header className="relative z-20 mx-auto w-full max-w-[1220px] px-4 sm:px-8 pt-5 pb-3 flex items-center justify-between gap-8">
+      <header className="relative z-20 mx-auto w-full max-w-[1220px] px-3.5 sm:px-8 pt-4 sm:pt-5 pb-3 flex items-center justify-between gap-2.5 sm:gap-6 lg:gap-8">
         {/* Zone 1: Brand Wordmark */}
         <Link
           href="/track/campaign"
-          className="inline-flex items-center gap-2.5 font-display text-lg font-extrabold tracking-tight text-[#111111] whitespace-nowrap shrink-0"
+          className="inline-flex items-center gap-2 sm:gap-2.5 font-display text-base sm:text-lg font-extrabold tracking-tight text-[#111111] whitespace-nowrap shrink-0"
         >
           <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-[#FF4D12] to-[#E02800] text-white shadow-[0_6px_16px_-3px_rgba(255,59,0,0.45)]">
             <Sparkles className="h-4 w-4" />
@@ -680,9 +720,9 @@ export default function ShortCampaignSubmissionPage() {
                 ? `/track/campaign?campaign_id=${encodeURIComponent(resolvedCampaign.id)}`
                 : '/track/campaign'
             }
-            className="inline-flex items-center gap-2 rounded-xl border border-neutral-200/90 bg-white/90 hover:bg-white px-4 py-2 text-xs font-semibold text-[#111111] shadow-2xs transition-all hover:-translate-y-0.5 whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 sm:gap-2 rounded-xl border border-neutral-200/90 bg-white/90 hover:bg-white px-3 sm:px-4 py-1.5 sm:py-2 text-[11px] sm:text-xs font-semibold text-[#111111] shadow-2xs transition-all hover:-translate-y-0.5 whitespace-nowrap shrink-0"
           >
-            <span>Track Payout Status</span>
+            <span>Track Payout</span>
             <ArrowRight className="h-3.5 w-3.5 text-[#FF3B00]" />
           </Link>
         </div>
@@ -737,12 +777,11 @@ export default function ShortCampaignSubmissionPage() {
                 />
               </div>
 
-              <div className="inline-flex items-center gap-2 rounded-full border border-black/[0.07] bg-white/85 backdrop-blur-md px-4 py-1.5 text-[11px] font-semibold tracking-wide text-neutral-700 shadow-2xs">
+              <div className="inline-flex max-w-full flex-wrap items-center justify-center gap-1.5 sm:gap-2 rounded-full border border-black/[0.07] bg-white/85 backdrop-blur-md px-3.5 sm:px-4 py-1.5 text-[11px] font-semibold tracking-wide text-neutral-700 shadow-2xs text-center">
                 <span>
-                  {resolvedCampaign.brand} · {resolvedCampaign.category} · Offer{' '}
-                  {resolvedCampaign.offerId || resolvedCampaign.id}
+                  {resolvedCampaign.category} · Instant UPI Cashback
                 </span>
-                <ArrowRight className="h-3 w-3 text-[#FF3B00]" />
+                <ArrowRight className="h-3 w-3 shrink-0 text-[#FF3B00]" />
               </div>
 
               <h1 className="font-display text-3xl sm:text-5xl font-extrabold tracking-tight text-[#111111] leading-[1.1] text-balance">
@@ -750,11 +789,11 @@ export default function ShortCampaignSubmissionPage() {
               </h1>
 
               <p className="mx-auto max-w-xl text-xs sm:text-sm text-neutral-600 leading-relaxed">
-                Register your UPI ID below and complete{' '}
+                Enter your UPI ID below and complete{' '}
                 <strong className="font-semibold text-[#111111]">
                   {friendlyPayableEventName}
                 </strong>{' '}
-                on {resolvedCampaign.brand} to receive{' '}
+                to receive{' '}
                 <strong className="font-mono font-bold text-[#FF3B00]">
                   {formatINR(userRewardInr)}
                 </strong>{' '}
@@ -765,24 +804,24 @@ export default function ShortCampaignSubmissionPage() {
             {/* Floating Frosted-Glass Bento Window */}
             <motion.div
               variants={itemFadeUpVariants}
-              className="izanagi-floating-frame rounded-[30px] sm:rounded-[36px] p-2.5 sm:p-4"
+              className="izanagi-floating-frame rounded-[26px] sm:rounded-[36px] p-2 sm:p-4"
             >
-              <div className="rounded-[24px] sm:rounded-[28px] bg-white/95 border border-black/[0.05] shadow-xl overflow-hidden grid grid-cols-1 lg:grid-cols-12">
+              <div className="rounded-[20px] sm:rounded-[28px] bg-white/95 border border-black/[0.05] shadow-xl overflow-hidden grid grid-cols-1 lg:grid-cols-12">
                 {/* Left 5 Columns: Cashback Spotlight & 3-Step Journey Rail */}
-                <div className="lg:col-span-5 bg-gradient-to-b from-[#FAF7F5] via-[#FFF9F5] to-[#FDF4F8] border-b lg:border-b-0 lg:border-r border-neutral-200/75 p-6 sm:p-8 flex flex-col justify-between gap-6">
+                <div className="lg:col-span-5 min-w-0 bg-gradient-to-b from-[#FAF7F5] via-[#FFF9F5] to-[#FDF4F8] border-b lg:border-b-0 lg:border-r border-neutral-200/75 p-4 sm:p-7 lg:p-8 flex flex-col justify-between gap-6">
                   <div className="space-y-6">
-                    {/* Brand & Short Link Header */}
+                    {/* Offer & Short Link Header */}
                     <div className="flex items-center justify-between gap-3 text-xs text-neutral-500">
                       <div className="flex items-center gap-2.5 min-w-0">
                         <CampaignLogoCircle
                           logoDataUrl={resolvedCampaign.logoAsset?.dataUrl}
-                          brand={resolvedCampaign.brand}
+                          brand={resolvedCampaign.name}
                           name={resolvedCampaign.name}
                           size="sm"
                         />
                         <div className="min-w-0">
                           <span className="block font-semibold text-[#111111] truncate">
-                            {resolvedCampaign.brand} Official Offer
+                            {resolvedCampaign.name}
                           </span>
                           <span className="font-mono text-[11px] text-neutral-500">
                             /l/{shortCode}
@@ -869,7 +908,7 @@ export default function ShortCampaignSubmissionPage() {
                 </div>
 
                 {/* Right 7 Columns: Interactive UPI & Template Form Surface */}
-                <div className="lg:col-span-7 p-6 sm:p-9 bg-white flex flex-col justify-center">
+                <div className="lg:col-span-7 min-w-0 p-4 sm:p-7 lg:p-8 bg-white flex flex-col justify-start">
                   <AnimatePresence mode="wait">
                     {stealthDeepLinkToken ? (
                       <motion.div
@@ -887,15 +926,14 @@ export default function ShortCampaignSubmissionPage() {
                           </div>
                           <div className="space-y-1">
                             <h2 className="font-display text-lg font-bold text-[#111111]">
-                              Details Registered! Launching{' '}
-                              {resolvedCampaign.brand} via Stealth Deep-Link...
+                              Redirecting to Offer via Deep-Link...
                             </h2>
                             <p className="text-xs text-neutral-600 leading-relaxed">
                               Complete{' '}
                               <strong className="text-[#111111]">
                                 {friendlyPayableEventName}
                               </strong>{' '}
-                              on the advertiser page. Once verified,{' '}
+                              on the destination page. Once tracked,{' '}
                               <strong className="font-mono font-bold text-emerald-700">
                                 {formatINR(userRewardInr)}
                               </strong>{' '}
@@ -918,10 +956,10 @@ export default function ShortCampaignSubmissionPage() {
                             </strong>
                           </div>
                           <div className="pt-2 border-t border-neutral-100 flex items-center justify-between text-[11px] text-neutral-500">
-                            <span>Stealth Deep-Link Tunnel:</span>
+                            <span>Deep-Link Redirect:</span>
                             <span className="inline-flex items-center gap-1 font-semibold text-emerald-700">
                               <Lock className="h-3 w-3" />
-                              Zero-Referrer Cloaked Hop Active
+                              Direct Deep-Link Active
                             </span>
                           </div>
                         </div>
@@ -934,14 +972,12 @@ export default function ShortCampaignSubmissionPage() {
                             onClick={() =>
                               executeStealthDeepLinkRedirect(
                                 stealthDeepLinkToken,
-                                false
+                                true
                               )
                             }
                             className="izanagi-primary-btn inline-flex flex-1 items-center justify-center gap-2.5 rounded-xl px-5 py-3.5 text-xs font-bold text-white cursor-pointer"
                           >
-                            <span>
-                              Continue to {resolvedCampaign.brand} Offer Now
-                            </span>
+                            <span>Open Offer Page Now</span>
                             <ExternalLink className="h-4 w-4" />
                           </motion.button>
                         </div>
@@ -958,8 +994,8 @@ export default function ShortCampaignSubmissionPage() {
                               Claim Your Cashback Offer
                             </h2>
                             <p className="text-xs text-neutral-500 mt-0.5">
-                              Fill in your payout VPA and required details to
-                              proceed to {resolvedCampaign.brand}.
+                              Fill in your payout UPI ID and required details to
+                              proceed instantly.
                             </p>
                           </div>
                           <Award className="h-5 w-5 text-[#FF3B00] shrink-0" />
@@ -1230,8 +1266,8 @@ export default function ShortCampaignSubmissionPage() {
                         >
                           <span className="truncate">
                             {isSubmitting
-                              ? 'Verifying & Redirecting to Advertiser Offer...'
-                              : `Submit & Continue to ${resolvedCampaign.brand} Offer`}
+                              ? 'Redirecting Now...'
+                              : 'Submit & Proceed'}
                           </span>
                           <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-white/20 backdrop-blur-xs">
                             {isSubmitting ? (
@@ -1245,7 +1281,7 @@ export default function ShortCampaignSubmissionPage() {
                         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-neutral-500 pt-1">
                           <span className="inline-flex items-center gap-1.5">
                             <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
-                            Instant redirect to verified advertiser destination
+                            Instant direct deep-link redirect
                           </span>
                           <Link
                             href={`/track/campaign?campaign_id=${encodeURIComponent(resolvedCampaign.id)}`}

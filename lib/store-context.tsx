@@ -225,6 +225,7 @@ interface CrosXStoreContextValue {
     os?: string;
     device?: 'Mobile' | 'Desktop' | 'Tablet';
     ipAddress?: string;
+    skipBackendSync?: boolean;
   }) => SubmissionRecord;
   updateSubmissionStatus: (ids: string[], status: SubmissionRecord['status']) => void;
   clicks: ClickRecord[];
@@ -235,9 +236,11 @@ interface CrosXStoreContextValue {
     os?: string;
     device?: 'Mobile' | 'Desktop' | 'Tablet';
     ipAddress?: string;
+    skipBackendSync?: boolean;
   }) => ClickRecord;
   conversions: ConversionRecord[];
   updateConversionStatus: (ids: string[], status: ConversionRecord['status']) => void;
+  deleteConversion: (ids: string[]) => void;
   dispatchUnifiedPostback: (req: UnifiedPostbackRequest) => UnifiedPostbackEvaluationResult;
   postbackConfig: GlobalPostbackConfig;
   updatePostbackConfig: (config: GlobalPostbackConfig) => void;
@@ -382,7 +385,7 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
   const setActiveSection = (section: NavSectionId) => {
     setActiveSectionState(section);
     try {
-      window.localStorage.setItem(ACTIVE_SECTION_STORAGE_KEY, section);
+      window.localStorage.removeItem(ACTIVE_SECTION_STORAGE_KEY);
       const url = new URL(window.location.href);
       if (section === 'dashboard') {
         url.searchParams.delete('section');
@@ -397,15 +400,14 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     try {
+      // Always open Dashboard first on fresh visit; clear any legacy persisted tab
+      window.localStorage.removeItem(ACTIVE_SECTION_STORAGE_KEY);
       const urlParams = new URLSearchParams(window.location.search);
       const urlSection = urlParams.get('section') as NavSectionId | null;
-      const savedSection = window.localStorage.getItem(
-        ACTIVE_SECTION_STORAGE_KEY
-      ) as NavSectionId | null;
       if (urlSection && VALID_NAV_SECTIONS.has(urlSection)) {
         setActiveSectionState(urlSection);
-      } else if (savedSection && VALID_NAV_SECTIONS.has(savedSection)) {
-        setActiveSectionState(savedSection);
+      } else {
+        setActiveSectionState('dashboard');
       }
 
       // Purge any legacy cached mock data from previous pre-production versions
@@ -1152,22 +1154,24 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
     };
 
     setSubmissions((prev) => [newSub, ...prev]);
-    syncBackendAction('submit_lead', {
-      campaignId: newSub.campaignId,
-      templateId: newSub.templateId,
-      clickId: newSub.clickId,
-      subId: newSub.subId,
-      source: newSub.source,
-      leadEmail: newSub.leadEmail,
-      referralId: newSub.referralId,
-      userData: newSub.userData,
-      ipAddress: newSub.ipAddress,
-      device: newSub.device,
-      os: newSub.os,
-    });
+    if (!input.skipBackendSync) {
+      syncBackendAction('submit_lead', {
+        campaignId: newSub.campaignId,
+        templateId: newSub.templateId,
+        clickId: newSub.clickId,
+        subId: newSub.subId,
+        source: newSub.source,
+        leadEmail: newSub.leadEmail,
+        referralId: newSub.referralId,
+        userData: newSub.userData,
+        ipAddress: newSub.ipAddress,
+        device: newSub.device,
+        os: newSub.os,
+      });
+    }
     logActivity(
-      'Recorded validated user submission (awaiting 15d conversion confirmation)',
-      `${newSub.id} · ${newSub.campaignId} (Template ${newSub.templateId})`,
+      'Recorded user submission',
+      `${newSub.id} · ${newSub.campaignId}`,
       'campaign'
     );
     return newSub;
@@ -1191,6 +1195,22 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
       prev.map((c) => (ids.includes(c.id) ? { ...c, status } : c))
     );
     syncBackendAction('update_conversion_status', { ids, status });
+    logActivity(
+      `Conversion status set to ${status}`,
+      ids.join(', '),
+      'postback'
+    );
+  };
+
+  const deleteConversion: CrosXStoreContextValue['deleteConversion'] = (ids) => {
+    if (!Array.isArray(ids) || ids.length === 0) return;
+    setConversions((prev) => prev.filter((c) => !ids.includes(c.id)));
+    syncBackendAction('delete_conversion', { ids });
+    logActivity(
+      `Deleted ${ids.length} conversion record${ids.length > 1 ? 's' : ''}`,
+      ids.join(', '),
+      'postback'
+    );
   };
 
   const dispatchUnifiedPostback: CrosXStoreContextValue['dispatchUnifiedPostback'] = (
@@ -1864,6 +1884,7 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
           recordTrackedClick,
           conversions,
           updateConversionStatus,
+          deleteConversion,
           dispatchUnifiedPostback,
           postbackConfig,
           updatePostbackConfig,

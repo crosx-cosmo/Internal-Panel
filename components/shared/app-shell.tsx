@@ -616,14 +616,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       {/* Signature CrosX Crimson -> Vermilion -> Warm Orange -> Cream Hero Shell */}
       <div className="crosx-hero-shell w-full pb-20 sm:pb-24">
         {/* Top Bar Contract inside Crimson Hero */}
-        <header className="mx-auto max-w-[1520px] px-4 sm:px-8 pt-4 sm:pt-6 flex items-center justify-between gap-4">
+        <header className="mx-auto max-w-[1520px] px-3 sm:px-6 lg:px-8 pt-3.5 sm:pt-5 flex items-center justify-between gap-2.5 sm:gap-4">
           {/* Left: Menu Trigger + Geometric White Brand Logo */}
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 sm:gap-3 shrink-0">
             <button
               type="button"
               aria-label="Open full module drawer"
               onClick={() => setSidebarDrawerOpen(true)}
-              className="inline-flex h-10.5 w-10.5 items-center justify-center rounded-full bg-white/12 hover:bg-white/20 text-white backdrop-blur-md transition-all cursor-pointer"
+              className="inline-flex h-10 w-10 sm:h-10.5 sm:w-10.5 items-center justify-center rounded-full bg-white/12 hover:bg-white/20 text-white backdrop-blur-md transition-all cursor-pointer"
             >
               <Menu className="h-4.5 w-4.5" />
             </button>
@@ -640,7 +640,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           {/* Center: Floating Translucent Pill Navigation Bar */}
           <nav
             aria-label="Top Primary Navigation"
-            className="hidden lg:flex items-center gap-1 rounded-full bg-black/15 p-1.5 backdrop-blur-md border border-white/10"
+            className="hidden lg:flex items-center gap-0.5 xl:gap-1 rounded-full bg-black/15 p-1.5 backdrop-blur-md border border-white/10"
           >
             {NAV_GROUPS.map((group) => {
               const isGroupActive = currentGroup.id === group.id;
@@ -651,7 +651,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   type="button"
                   onClick={() => handleNavigate(targetSection)}
                   className={cn(
-                    'relative rounded-full px-5 py-2 text-[13px] sm:text-sm font-medium transition-colors cursor-pointer whitespace-nowrap',
+                    'relative rounded-full px-3 xl:px-4.5 py-2 text-[13px] xl:text-sm font-medium transition-colors cursor-pointer whitespace-nowrap',
                     isGroupActive
                       ? 'text-white font-semibold'
                       : 'text-white/80 hover:text-white'
@@ -833,8 +833,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
         {/* Sub-Navigation Pill Strip when current group has multiple sub-views */}
         {currentGroup.items.length > 1 && (
-          <div className="mx-auto max-w-[1520px] px-4 sm:px-8 pt-3.5 flex items-center justify-center">
-            <div className="inline-flex items-center gap-1.5 rounded-full bg-black/20 p-1.5 backdrop-blur-md border border-white/15">
+          <div className="mx-auto max-w-[1520px] px-3 sm:px-8 pt-3.5 flex items-center justify-start sm:justify-center">
+            <div className="inline-flex max-w-full overflow-x-auto no-scrollbar items-center gap-1.5 rounded-full bg-black/20 p-1.5 backdrop-blur-md border border-white/15">
               {currentGroup.items.map((sub) => {
                 const Icon = sub.icon;
                 const isSubActive = activeSection === sub.id;
@@ -845,7 +845,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     type="button"
                     onClick={() => handleNavigate(sub.id)}
                     className={cn(
-                      'relative inline-flex items-center gap-2 rounded-full px-4.5 py-2 text-[13px] sm:text-sm font-medium transition-colors cursor-pointer',
+                      'relative inline-flex items-center gap-2 rounded-full px-3.5 sm:px-4.5 py-2 text-[13px] sm:text-sm font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0',
                       isSubActive
                         ? 'text-[#111111] font-semibold'
                         : 'text-white/85 hover:text-white'
@@ -898,13 +898,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
         ) : (
           /* Compact Hero Header for Inner Operational Modules */
-          <div className="mx-auto max-w-[1520px] px-4 sm:px-8 pt-5">
+          <div className="mx-auto max-w-[1520px] px-3 sm:px-8 pt-5">
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-              <div className="inline-flex items-center gap-2 rounded-full bg-black/15 border border-white/12 px-4 py-2 text-xs sm:text-sm text-white/90 backdrop-blur-md self-start">
+              <div className="inline-flex max-w-full overflow-x-auto no-scrollbar items-center gap-2 rounded-full bg-black/15 border border-white/12 px-4 py-2 text-xs sm:text-sm text-white/90 backdrop-blur-md self-start whitespace-nowrap">
                 <span>CrosX</span>
-                <ChevronRight className="h-4 w-4 text-white/60" />
+                <ChevronRight className="h-4 w-4 shrink-0 text-white/60" />
                 <span>{currentNav.breadcrumb[0]}</span>
-                <ChevronRight className="h-4 w-4 text-white/60" />
+                <ChevronRight className="h-4 w-4 shrink-0 text-white/60" />
                 <span className="font-semibold text-white">
                   {currentNav.breadcrumb[1]}
                 </span>

@@ -55,7 +55,7 @@ export function TrackerView() {
 
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [runtimeOrigin, setRuntimeOrigin] = useState<string>(
-    'https://admin.as.crosx.in'
+    'https://crosmo.crosx.in'
   );
 
   // Create Tracker Modal State

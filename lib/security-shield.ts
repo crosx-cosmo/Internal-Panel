@@ -7,6 +7,19 @@ import {
   type UpstashRateLimitBucket,
 } from './upstash-redis';
 
+const globalMasterKeyHolder = globalThis as typeof globalThis & {
+  __CROSX_EPHEMERAL_MASTER_KEY__?: string;
+};
+
+function getEphemeralProcessFallbackSecret(): string {
+  if (!globalMasterKeyHolder.__CROSX_EPHEMERAL_MASTER_KEY__) {
+    globalMasterKeyHolder.__CROSX_EPHEMERAL_MASTER_KEY__ = crypto
+      .randomBytes(32)
+      .toString('hex');
+  }
+  return globalMasterKeyHolder.__CROSX_EPHEMERAL_MASTER_KEY__;
+}
+
 function getServerMasterKey(): Buffer {
   if (typeof window !== 'undefined') {
     throw new Error(
@@ -17,12 +30,24 @@ function getServerMasterKey(): Buffer {
     process.env.CROSX_SESSION_SECRET ||
     process.env.SUPABASE_SERVICE_ROLE_KEY ||
     process.env.TURNSTILE_SECRET_KEY ||
-    'crosx_serverless_default_kdf_domain_v1';
+    getEphemeralProcessFallbackSecret();
 
   return crypto
     .createHash('sha256')
     .update(`crosx_military_kdf_v1:${rawSecret.trim()}`)
     .digest();
+}
+
+/**
+ * Computes a short server-keyed HMAC token for public tracker verification sessions.
+ */
+export function signTrackerSessionHmac(payload: string): string {
+  const digest = crypto
+    .createHmac('sha256', getServerMasterKey())
+    .update(`crosx_tracker_tok_v1:${payload}`)
+    .digest('hex')
+    .slice(0, 16);
+  return `cx_tok_${digest}`;
 }
 
 /**
@@ -219,28 +244,6 @@ export function verifyPostbackHmacSignature(
   const expected = computePostbackHmacSignature(input).toLowerCase();
   return constantTimeCompare(cleanSig, expected);
 }
-
-/**
- * Strict allowlist of Supabase relational table names permitted by /api/supabase/sync.
- */
-export const ALLOWED_SUPABASE_SYNC_TABLES: ReadonlySet<string> = new Set([
-  'campaigns',
-  'submissions',
-  'clicks',
-  'conversions',
-  'referrals',
-  'trackers',
-  'payments',
-  'billing_transactions',
-  'postback_configs',
-  'ip_whitelist',
-  'templates',
-  'api_keys',
-  'admin_profiles',
-  'admin_audit_logs',
-  'admin_login_attempts',
-  'universal_tracker_open_events',
-]);
 
 export type SecurityThreatCategory =
   | 'sqli'
