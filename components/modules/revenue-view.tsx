@@ -3,7 +3,6 @@
 import React, { useState, useMemo } from 'react';
 import { type ColumnDef } from '@tanstack/react-table';
 import {
-  IndianRupee,
   ArrowUpRight,
   ArrowDownRight,
   Wallet,

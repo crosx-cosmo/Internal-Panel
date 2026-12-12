@@ -27,7 +27,7 @@ import {
   Calendar,
   X,
 } from 'lucide-react';
-import { Button } from '@/components/ui/button';
+import { Button, MotionActionButton } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { ThemedSelect } from '@/components/ui/themed-select';
 import {
@@ -246,8 +246,9 @@ export function DataTable<T extends Record<string, unknown>>({
               className="pl-[2.75rem] pr-[2.5rem] h-[2.875rem] w-full rounded-full border border-black/[0.07] bg-[#FAF8F5] text-[0.9375rem] font-medium text-[#111111] placeholder:text-[#6B7280] focus:bg-white focus:border-[#E03609] dark:border-white/[0.14] dark:bg-[#1B1512] dark:text-[#F8FAFC] dark:placeholder:text-[#A1A1AA] dark:focus:bg-[#241C18] dark:focus:border-[#FB7A24]"
             />
             {searchQuery && (
-              <button
+              <MotionActionButton
                 type="button"
+                motionPreset="icon"
                 aria-label="Clear search query"
                 onClick={() => {
                   setSearchQuery('');
@@ -255,7 +256,7 @@ export function DataTable<T extends Record<string, unknown>>({
                 className="absolute right-[0.875rem] top-1/2 -translate-y-1/2 rounded-full p-[0.25rem] text-[#71717A] hover:bg-[#F3EFEA] hover:text-[#111111] dark:hover:text-white cursor-pointer"
               >
                 <X className="h-[1rem] w-[1rem]" />
-              </button>
+              </MotionActionButton>
             )}
           </div>
 
@@ -506,8 +507,9 @@ export function DataTable<T extends Record<string, unknown>>({
                           className="h-[3.75rem] px-[1.15rem] text-[0.8125rem] font-bold uppercase tracking-wider text-[#3F3F46] dark:text-neutral-300 whitespace-nowrap select-none"
                         >
                           {header.isPlaceholder ? null : canSort ? (
-                            <button
+                            <MotionActionButton
                               type="button"
+                              motionPreset="subtle"
                               onClick={header.column.getToggleSortingHandler()}
                               className={cn(
                                 'inline-flex items-center gap-[0.4rem] rounded-full px-[0.75rem] py-[0.4rem] -ml-[0.75rem] transition-colors hover:bg-[#EFEAE2] hover:text-[#111111] dark:hover:bg-neutral-800 dark:hover:text-white cursor-pointer',
@@ -527,7 +529,7 @@ export function DataTable<T extends Record<string, unknown>>({
                               ) : (
                                 <ArrowUpDown className="h-[0.9rem] w-[0.9rem] opacity-55" />
                               )}
-                            </button>
+                            </MotionActionButton>
                           ) : (
                             flexRender(
                               header.column.columnDef.header,
@@ -617,16 +619,17 @@ export function DataTable<T extends Record<string, unknown>>({
                 aria-label="Pagination Navigation"
                 className="crosx-pagination-pill-rail inline-flex max-w-full overflow-x-auto no-scrollbar items-center gap-1 rounded-full bg-white p-1 dark:bg-[#171210]"
               >
-                <button
+                <MotionActionButton
                   type="button"
+                  motionPreset="subtle"
                   aria-label="Previous page"
                   onClick={() => table.previousPage()}
                   disabled={!table.getCanPreviousPage()}
-                  className="inline-flex h-9 sm:h-10 shrink-0 items-center justify-center gap-1 rounded-full px-2.5 sm:px-3 text-sm font-semibold text-[#18181B] transition-all hover:bg-[#F5EFEA] disabled:pointer-events-none disabled:opacity-35 dark:text-neutral-200 dark:hover:bg-neutral-800 cursor-pointer"
+                  className="inline-flex h-9 sm:h-10 shrink-0 items-center justify-center gap-1 rounded-full px-2.5 sm:px-3 text-sm font-semibold text-[#18181B] transition-colors hover:bg-[#F5EFEA] disabled:pointer-events-none disabled:opacity-35 dark:text-neutral-200 dark:hover:bg-neutral-800 cursor-pointer"
                 >
                   <ChevronLeft className="h-4 w-4" />
                   <span className="hidden sm:inline">Prev</span>
-                </button>
+                </MotionActionButton>
 
                 {pageNumberItems.map((item) => {
                   if (item === 'ellipsis-left' || item === 'ellipsis-right') {
@@ -641,34 +644,36 @@ export function DataTable<T extends Record<string, unknown>>({
                   }
                   const isActivePage = item === currentPageIndex;
                   return (
-                    <button
+                    <MotionActionButton
                       key={item}
                       type="button"
+                      motionPreset="icon"
                       aria-label={`Page ${item + 1}`}
                       aria-current={isActivePage ? 'page' : undefined}
                       onClick={() => table.setPageIndex(item)}
                       className={cn(
-                        'inline-flex h-9 min-w-9 sm:h-10 sm:min-w-10 shrink-0 items-center justify-center rounded-full px-2.5 sm:px-3 text-sm font-bold tabular-nums transition-all cursor-pointer',
+                        'inline-flex h-9 min-w-9 sm:h-10 sm:min-w-10 shrink-0 items-center justify-center rounded-full px-2.5 sm:px-3 text-sm font-bold tabular-nums transition-colors cursor-pointer',
                         isActivePage
                           ? 'bg-gradient-to-r from-[#B9160A] via-[#E03609] to-[#F35B1C] text-white shadow-[0_4px_12px_-2px_rgba(217,45,16,0.45)]'
                           : 'text-[#27272A] hover:bg-[#F5EFEA] hover:text-[#111111] dark:text-neutral-200 dark:hover:bg-neutral-800'
                       )}
                     >
                       {item + 1}
-                    </button>
+                    </MotionActionButton>
                   );
                 })}
 
-                <button
+                <MotionActionButton
                   type="button"
+                  motionPreset="subtle"
                   aria-label="Next page"
                   onClick={() => table.nextPage()}
                   disabled={!table.getCanNextPage()}
-                  className="inline-flex h-9 sm:h-10 shrink-0 items-center justify-center gap-1 rounded-full px-2.5 sm:px-3 text-sm font-semibold text-[#18181B] transition-all hover:bg-[#F5EFEA] disabled:pointer-events-none disabled:opacity-35 dark:text-neutral-200 dark:hover:bg-neutral-800 cursor-pointer"
+                  className="inline-flex h-9 sm:h-10 shrink-0 items-center justify-center gap-1 rounded-full px-2.5 sm:px-3 text-sm font-semibold text-[#18181B] transition-colors hover:bg-[#F5EFEA] disabled:pointer-events-none disabled:opacity-35 dark:text-neutral-200 dark:hover:bg-neutral-800 cursor-pointer"
                 >
                   <span className="hidden sm:inline">Next</span>
                   <ChevronRight className="h-4 w-4" />
-                </button>
+                </MotionActionButton>
               </div>
             </div>
           </div>

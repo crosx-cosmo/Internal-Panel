@@ -38,7 +38,7 @@ import {
 } from '@/lib/crosx-logic';
 import type { CustomReferralShortLinkConfig } from '@/app/api/tracker/context/route';
 import { ThemedSelect } from '@/components/ui/themed-select';
-import { Button } from '@/components/ui/button';
+import { Button, MotionActionButton } from '@/components/ui/button';
 import { Input, Label } from '@/components/ui/input';
 import { CampaignLogoCircle } from '@/components/shared/campaign-logo-circle';
 import { CampaignProcessGuide } from '@/components/shared/campaign-process-guide';
@@ -993,8 +993,9 @@ export default function ShortReferralGeneratorPage() {
                               {generatedAlternateGoUrl}
                             </strong>
                           </div>
-                          <button
+                          <MotionActionButton
                             type="button"
+                            motionPreset="subtle"
                             onClick={() => {
                               navigator.clipboard?.writeText(
                                 generatedAlternateGoUrl
@@ -1004,7 +1005,7 @@ export default function ShortReferralGeneratorPage() {
                             className="font-mono text-[11px] font-semibold text-[#FF3B00] hover:underline cursor-pointer"
                           >
                             Copy /go/ Link
-                          </button>
+                          </MotionActionButton>
                         </div>
                       </div>
                     </motion.div>

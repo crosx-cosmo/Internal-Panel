@@ -22,7 +22,7 @@ import {
   CardDescription,
   CardContent,
 } from '@/components/ui/card';
-import { Button } from '@/components/ui/button';
+import { Button, MotionActionButton } from '@/components/ui/button';
 import { Input, Label } from '@/components/ui/input';
 import { ThemedSelect } from '@/components/ui/themed-select';
 import { Switch } from '@/components/ui/controls';
@@ -36,6 +36,7 @@ import {
 } from '@/components/ui/dialog';
 import { DataTable } from '@/components/shared/data-table';
 import { StatusIndicator } from '@/components/shared/status-indicator';
+import { ConfirmActionDialog } from '@/components/shared/confirm-action-dialog';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 
@@ -49,36 +50,78 @@ const IP_ENV_OPTIONS = [
   { label: 'Staging', value: 'Staging' },
 ];
 
-const ACTIVE_POSTBACK_PARAMETERS = [
+interface PostbackParamSpec {
+  key: string;
+  macro: string;
+  aliases?: string;
+  required?: boolean;
+  desc: string;
+}
+
+const ACTIVE_POSTBACK_PARAMETERS: PostbackParamSpec[] = [
   {
     key: 'click_id',
     macro: '{c}',
-    desc: 'User UPI ID (accepts click_id or c)',
+    aliases: 'click_id / c',
+    required: true,
+    desc: 'User Click / UPI ID sent by CrosX in the outbound link',
   },
   {
     key: 'sub_id',
     macro: '{x}',
-    desc: 'Referral UPI / ID (accepts sub_id, x, or sub1)',
+    aliases: 'sub_id / x',
+    required: true,
+    desc: 'Referral / Sub ID sent by CrosX in the outbound link',
+  },
+  {
+    key: 'offer_id',
+    macro: '{offer_id}',
+    desc: "Client's own Offer ID from their offer link (stored separately from our internal Campaign ID)",
   },
   {
     key: 'event',
     macro: '{event}',
-    desc: 'Conversion Event Identifier (defaults to Payable Event)',
+    desc: 'Conversion event identifier fired by the client (defaults to Payable Event)',
   },
   {
     key: 'payout',
     macro: '{payout}',
-    desc: 'Advertiser Payout (auto-defaults to Campaign Payout if omitted)',
+    desc: 'Advertiser payout amount (auto-defaults to Campaign Payout if omitted)',
+  },
+  {
+    key: 'txn_id',
+    macro: '{txn_id}',
+    desc: 'Client transaction / order reference ID for audit & deduplication',
+  },
+  {
+    key: 'sig',
+    macro: '{sig}',
+    desc: 'Client security signature or verification token',
+  },
+  {
+    key: 'source',
+    macro: '{source}',
+    desc: 'Client traffic source / publisher placement label',
+  },
+  {
+    key: 'device_id',
+    macro: '{device_id}',
+    desc: 'Client device identifier reported on conversion',
+  },
+  {
+    key: 'gaid',
+    macro: '{gaid}',
+    desc: 'Google Advertising ID reported by the client',
   },
   {
     key: 'ip',
     macro: '{ip}',
-    desc: 'IPv4 or IPv6 address (auto-defaults to Click/Server IP if omitted)',
+    desc: 'Conversion IPv4/IPv6 address (auto-defaults to Click/Server IP if omitted)',
   },
   {
     key: 'timestamp',
     macro: '{timestamp}',
-    desc: 'Event Timestamp (auto-defaults to Click & Conversion Time)',
+    desc: 'Event timestamp (auto-defaults to Click & Conversion Time)',
   },
 ];
 
@@ -111,13 +154,52 @@ export function PostbackView({ subSection }: PostbackViewProps) {
     });
   }, [postbackConfig]);
 
-  // IP Whitelist Modal State
+  // IP Whitelist Modal & Confirmation Dialog States
   const [addIpOpen, setAddIpOpen] = useState(false);
   const [newIpAddress, setNewIpAddress] = useState('');
   const [newIpDesc, setNewIpDesc] = useState('');
   const [newIpEnv, setNewIpEnv] =
     useState<IpWhitelistRecord['environment']>('Production');
   const [ipError, setIpError] = useState<string | null>(null);
+  const [confirmPausePostback, setConfirmPausePostback] = useState(false);
+  const [confirmDisableIp, setConfirmDisableIp] =
+    useState<IpWhitelistRecord | null>(null);
+  const [confirmDeleteIp, setConfirmDeleteIp] =
+    useState<IpWhitelistRecord | null>(null);
+
+  const enabledParamKeys = useMemo(() => {
+    const map = new Map<string, boolean>();
+    for (const p of configDraft.parameters || []) {
+      map.set(p.key, p.enabled);
+    }
+    return ACTIVE_POSTBACK_PARAMETERS.filter((spec) =>
+      spec.required ? true : map.has(spec.key) ? Boolean(map.get(spec.key)) : true
+    ).map((spec) => spec.key);
+  }, [configDraft.parameters]);
+
+  const toggleOptionalParam = (key: string) => {
+    const spec = ACTIVE_POSTBACK_PARAMETERS.find((p) => p.key === key);
+    if (!spec || spec.required) return;
+    const currentlyEnabled = enabledParamKeys.includes(key);
+    const nextEnabled = !currentlyEnabled;
+    const existingList = configDraft.parameters || [];
+    const merged = ACTIVE_POSTBACK_PARAMETERS.map((item) => {
+      const found = existingList.find((p) => p.key === item.key);
+      if (item.key === key) {
+        return {
+          key: item.key,
+          macro: item.macro,
+          enabled: nextEnabled,
+        };
+      }
+      return {
+        key: item.key,
+        macro: item.macro,
+        enabled: item.required ? true : found ? found.enabled : true,
+      };
+    });
+    setConfigDraft({ ...configDraft, parameters: merged });
+  };
 
   const liveGlobalPostbackUrl = useMemo(() => {
     const base = (
@@ -126,8 +208,13 @@ export function PostbackView({ subSection }: PostbackViewProps) {
     )
       .replace(/admin\.as\.crosx\.in/gi, 'crosmo.crosx.in')
       .replace(/\?.*$/, '');
-    return `${base}?click_id={c}&sub_id={x}&event={event}&payout={payout}&ip={ip}&timestamp={timestamp}`;
-  }, [configDraft.canonicalIngestUrl]);
+    const query = ACTIVE_POSTBACK_PARAMETERS.filter((p) =>
+      enabledParamKeys.includes(p.key)
+    )
+      .map((p) => `${p.key}=${p.macro}`)
+      .join('&');
+    return `${base}?${query}`;
+  }, [configDraft.canonicalIngestUrl, enabledParamKeys]);
 
   const handleSaveGlobalPostback = (e: React.FormEvent) => {
     e.preventDefault();
@@ -222,10 +309,12 @@ export function PostbackView({ subSection }: PostbackViewProps) {
                 variant="outline"
                 size="sm"
                 onClick={() => {
-                  toggleIpStatus(item.id);
-                  toast.success(
-                    `${item.ipAddress} ${item.status === 'active' ? 'disabled' : 'activated'}`
-                  );
+                  if (item.status === 'active') {
+                    setConfirmDisableIp(item);
+                  } else {
+                    toggleIpStatus(item.id);
+                    toast.success(`${item.ipAddress} activated`);
+                  }
                 }}
                 className="h-7 px-2.5 text-xs"
               >
@@ -236,10 +325,7 @@ export function PostbackView({ subSection }: PostbackViewProps) {
                 variant="ghost"
                 size="icon"
                 aria-label={`Remove ${item.ipAddress}`}
-                onClick={() => {
-                  deleteIpWhitelist(item.id);
-                  toast.success(`Removed ${item.ipAddress} from whitelist`);
-                }}
+                onClick={() => setConfirmDeleteIp(item)}
                 className="h-7 w-7 text-red-600 hover:text-red-700 dark:text-red-400"
               >
                 <Trash2 className="h-3.5 w-3.5" />
@@ -249,7 +335,7 @@ export function PostbackView({ subSection }: PostbackViewProps) {
         },
       },
     ],
-    [toggleIpStatus, deleteIpWhitelist]
+    [toggleIpStatus]
   );
 
   return (
@@ -270,8 +356,9 @@ export function PostbackView({ subSection }: PostbackViewProps) {
         </div>
 
         <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-1 dark:border-slate-800 dark:bg-[#090D16]">
-          <button
+          <MotionActionButton
             type="button"
+            motionPreset="subtle"
             onClick={() => setActiveSection('postback-global')}
             className={cn(
               'inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer',
@@ -282,9 +369,10 @@ export function PostbackView({ subSection }: PostbackViewProps) {
           >
             <Globe className="h-3.5 w-3.5" />
             <span>Global Postback</span>
-          </button>
-          <button
+          </MotionActionButton>
+          <MotionActionButton
             type="button"
+            motionPreset="subtle"
             onClick={() => setActiveSection('postback-ip')}
             className={cn(
               'inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer',
@@ -295,7 +383,7 @@ export function PostbackView({ subSection }: PostbackViewProps) {
           >
             <ShieldCheck className="h-3.5 w-3.5" />
             <span>IP Whitelist ({ipWhitelist.length})</span>
-          </button>
+          </MotionActionButton>
         </div>
       </div>
 
@@ -318,9 +406,13 @@ export function PostbackView({ subSection }: PostbackViewProps) {
                   <Switch
                     aria-label="Enable Global Postback"
                     checked={configDraft.enabled}
-                    onCheckedChange={(val) =>
-                      setConfigDraft({ ...configDraft, enabled: val })
-                    }
+                    onCheckedChange={(val) => {
+                      if (!val && configDraft.enabled) {
+                        setConfirmPausePostback(true);
+                      } else {
+                        setConfigDraft({ ...configDraft, enabled: true });
+                      }
+                    }}
                   />
                 </div>
               </CardHeader>
@@ -374,41 +466,100 @@ export function PostbackView({ subSection }: PostbackViewProps) {
                   />
                 </div>
 
-                {/* Working Query Parameters Reference */}
-                <div className="space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <div className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                      Supported Postback Parameters (Click to Copy)
-                    </div>
-                    <span className="text-[11px] text-slate-400">
-                      Only active parameters used by /api/tracking/engine
+                {/* Explicit CrosX Parameter vs Client Macro Mapping Explainer */}
+                <div
+                  data-testid="postback-param-macro-guide"
+                  className="rounded-xl border border-slate-200 bg-slate-50/80 p-3.5 text-xs space-y-2 dark:border-slate-800 dark:bg-[#090D16]"
+                >
+                  <div className="flex flex-wrap items-center gap-2 font-semibold text-slate-900 dark:text-white">
+                    <span>Parameter vs. Macro Mapping Guide</span>
+                    <span className="rounded-full bg-slate-900 px-2 py-0.5 font-mono text-[10px] text-white dark:bg-white dark:text-slate-900">
+                      Left = Our Parameter (CrosX)
+                    </span>
+                    <span className="rounded-full bg-[#FFF3EB] border border-[#EA4310]/30 px-2 py-0.5 font-mono text-[10px] text-[#D92D10] dark:bg-[#EA4310]/15 dark:text-[#FB923C]">
+                      Right {'{...}'} = Client Macro (Advertiser Fills)
                     </span>
                   </div>
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    {ACTIVE_POSTBACK_PARAMETERS.map((param) => (
-                      <button
-                        key={param.key}
-                        type="button"
-                        onClick={() => {
-                          navigator.clipboard?.writeText(`${param.key}=${param.macro}`);
-                          toast.success(`Copied ${param.key}=${param.macro}`);
-                        }}
-                        className="flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50/60 px-3 py-2 text-left transition-colors hover:border-[#E03609]/40 hover:bg-white cursor-pointer dark:border-slate-800 dark:bg-[#090D16] dark:hover:bg-slate-900"
-                      >
-                        <div>
-                          <div className="flex items-center gap-1.5 font-mono text-xs font-semibold text-slate-900 dark:text-white">
-                            <span>{param.key}</span>
-                            <span className="text-[#D92D10] dark:text-[#FB7A24]">
-                              ={param.macro}
-                            </span>
+                  <p className="text-[11px] leading-relaxed text-slate-600 dark:text-slate-400">
+                    Outbound redirect links send <strong className="text-slate-900 dark:text-white">ONLY Click ID (<code className="font-mono">c</code>) and Sub ID (<code className="font-mono">x</code>)</strong> to the client. Both <code className="font-mono">click_id</code>/<code className="font-mono">c</code> and <code className="font-mono">sub_id</code>/<code className="font-mono">x</code> aliases are accepted. <strong className="text-slate-900 dark:text-white">Offer ID (<code className="font-mono">offer_id</code>)</strong> comes from the client&apos;s offer link and is stored separately from CrosX&apos;s internal Campaign ID.
+                  </p>
+                </div>
+
+                {/* Working Query Parameters Reference with Our Parameter vs Client Macro labels */}
+                <div className="space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      Supported Postback Parameters ({enabledParamKeys.length}/{ACTIVE_POSTBACK_PARAMETERS.length} included in URL)
+                    </div>
+                    <span className="text-[11px] text-slate-400">
+                      Toggle optional macros or click to copy pair
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    {ACTIVE_POSTBACK_PARAMETERS.map((param) => {
+                      const isIncluded = enabledParamKeys.includes(param.key);
+                      return (
+                        <div
+                          key={param.key}
+                          data-testid={`postback-param-${param.key}`}
+                          className={cn(
+                            'flex items-start justify-between gap-2.5 rounded-lg border px-3 py-2.5 transition-colors',
+                            isIncluded
+                              ? 'border-slate-200 bg-slate-50/70 dark:border-slate-800 dark:bg-[#090D16]'
+                              : 'border-dashed border-slate-200/70 bg-slate-50/30 opacity-65 dark:border-slate-800/60 dark:bg-[#090D16]/40'
+                          )}
+                        >
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="inline-flex items-center gap-1 rounded bg-slate-900/90 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-white dark:bg-slate-800 dark:text-slate-100">
+                                <span className="text-[9px] uppercase tracking-wider text-slate-300 font-sans">
+                                  Our Param:
+                                </span>
+                                {param.key}
+                              </span>
+                              <span className="font-mono text-xs text-slate-400">=</span>
+                              <span className="inline-flex items-center gap-1 rounded bg-[#FFF3EB] border border-[#EA4310]/25 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-[#D92D10] dark:bg-[#EA4310]/15 dark:text-[#FB923C]">
+                                <span className="text-[9px] uppercase tracking-wider opacity-80 font-sans">
+                                  Client Macro:
+                                </span>
+                                {param.macro}
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                              {param.desc}
+                              {param.aliases ? (
+                                <span className="ml-1 font-mono text-[10px] text-slate-400">
+                                  ({param.aliases})
+                                </span>
+                              ) : null}
+                            </div>
                           </div>
-                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                            {param.desc}
+                          <div className="flex items-center gap-1.5 shrink-0 pt-0.5">
+                            {!param.required && (
+                              <Switch
+                                aria-label={`Include ${param.key} in Postback URL`}
+                                checked={isIncluded}
+                                onCheckedChange={() => toggleOptionalParam(param.key)}
+                              />
+                            )}
+                            <MotionActionButton
+                              type="button"
+                              motionPreset="icon"
+                              aria-label={`Copy ${param.key}=${param.macro}`}
+                              onClick={() => {
+                                navigator.clipboard?.writeText(
+                                  `${param.key}=${param.macro}`
+                                );
+                                toast.success(`Copied ${param.key}=${param.macro}`);
+                              }}
+                              className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-500 hover:border-[#E03609]/40 hover:text-[#D92D10] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400 cursor-pointer"
+                            >
+                              <Copy className="h-3.5 w-3.5" />
+                            </MotionActionButton>
                           </div>
                         </div>
-                        <Copy className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                      </button>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
 
@@ -529,6 +680,63 @@ export function PostbackView({ subSection }: PostbackViewProps) {
           </Dialog>
         </div>
       )}
+
+      {/* Confirm Pause Global Postback */}
+      <ConfirmActionDialog
+        open={confirmPausePostback}
+        onOpenChange={setConfirmPausePostback}
+        variant="warning"
+        title="Pause Global S2S Postback?"
+        description="Pausing the global postback configuration will stop outbound relay dispatch when saved."
+        itemSummary={liveGlobalPostbackUrl}
+        confirmLabel="Pause Postback"
+        onConfirm={() => {
+          setConfigDraft({ ...configDraft, enabled: false });
+          toast.info('Global Postback marked as Paused — click Save Settings to apply');
+        }}
+      />
+
+      {/* Confirm Disable Whitelisted IP */}
+      <ConfirmActionDialog
+        open={!!confirmDisableIp}
+        onOpenChange={(open) => !open && setConfirmDisableIp(null)}
+        variant="warning"
+        title={`Disable whitelisted IP ${confirmDisableIp?.ipAddress ?? ''}?`}
+        description="Incoming S2S postbacks from this IP or CIDR block will be rejected while disabled."
+        itemSummary={
+          confirmDisableIp
+            ? `${confirmDisableIp.ipAddress} · ${confirmDisableIp.description}`
+            : undefined
+        }
+        confirmLabel="Disable IP"
+        onConfirm={() => {
+          if (!confirmDisableIp) return;
+          toggleIpStatus(confirmDisableIp.id);
+          toast.success(`${confirmDisableIp.ipAddress} disabled`);
+          setConfirmDisableIp(null);
+        }}
+      />
+
+      {/* Confirm Delete Whitelisted IP */}
+      <ConfirmActionDialog
+        open={!!confirmDeleteIp}
+        onOpenChange={(open) => !open && setConfirmDeleteIp(null)}
+        variant="danger"
+        title={`Remove ${confirmDeleteIp?.ipAddress ?? ''} from whitelist?`}
+        description="This permanently deletes the IP rule from the postback allowlist."
+        itemSummary={
+          confirmDeleteIp
+            ? `${confirmDeleteIp.ipAddress} · ${confirmDeleteIp.description}`
+            : undefined
+        }
+        confirmLabel="Remove IP"
+        onConfirm={() => {
+          if (!confirmDeleteIp) return;
+          deleteIpWhitelist(confirmDeleteIp.id);
+          toast.success(`Removed ${confirmDeleteIp.ipAddress} from whitelist`);
+          setConfirmDeleteIp(null);
+        }}
+      />
     </div>
   );
 }

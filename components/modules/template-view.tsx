@@ -30,7 +30,7 @@ import {
   CardDescription,
   CardContent,
 } from '@/components/ui/card';
-import { Button } from '@/components/ui/button';
+import { Button, MotionActionButton } from '@/components/ui/button';
 import { Input, Label } from '@/components/ui/input';
 import { ThemedSelect } from '@/components/ui/themed-select';
 import { Switch } from '@/components/ui/controls';
@@ -45,6 +45,7 @@ import {
 import { DataTable } from '@/components/shared/data-table';
 import { StatusIndicator } from '@/components/shared/status-indicator';
 import { TemplateThemePreview } from '@/components/shared/template-theme-preview';
+import { ConfirmActionDialog } from '@/components/shared/confirm-action-dialog';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 
@@ -135,8 +136,12 @@ export function TemplateView({ subSection }: TemplateViewProps) {
   const [fields, setFields] = useState<TemplateField[]>([]);
   const [previewUpi, setPreviewUpi] = useState('yourname@ybl');
 
-  // Modal Preview for All Templates
+  // Modal Preview & Confirmation Dialogs for All Templates
   const [inspectingTemplate, setInspectingTemplate] =
+    useState<TemplateRecord | null>(null);
+  const [deletingTemplate, setDeletingTemplate] =
+    useState<TemplateRecord | null>(null);
+  const [archivingTemplate, setArchivingTemplate] =
     useState<TemplateRecord | null>(null);
 
   const handleAddField = () => {
@@ -331,10 +336,7 @@ export function TemplateView({ subSection }: TemplateViewProps) {
                 variant="ghost"
                 size="icon"
                 aria-label={`Delete ${t.name}`}
-                onClick={() => {
-                  deleteTemplate(t.id);
-                  toast.success(`Deleted template ${t.id}`);
-                }}
+                onClick={() => setDeletingTemplate(t)}
                 className="h-7 w-7 text-red-600 hover:text-red-700 dark:text-red-400"
               >
                 <Trash2 className="h-3.5 w-3.5" />
@@ -344,7 +346,7 @@ export function TemplateView({ subSection }: TemplateViewProps) {
         },
       },
     ],
-    [addTemplate, deleteTemplate]
+    [addTemplate]
   );
 
   return (
@@ -362,8 +364,9 @@ export function TemplateView({ subSection }: TemplateViewProps) {
         </div>
 
         <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-1 dark:border-slate-800 dark:bg-[#090D16]">
-          <button
+          <MotionActionButton
             type="button"
+            motionPreset="subtle"
             onClick={() => setActiveSection('template-create')}
             className={cn(
               'inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0',
@@ -374,9 +377,10 @@ export function TemplateView({ subSection }: TemplateViewProps) {
           >
             <FileCode2 className="h-3.5 w-3.5" />
             <span>Create Template</span>
-          </button>
-          <button
+          </MotionActionButton>
+          <MotionActionButton
             type="button"
+            motionPreset="subtle"
             onClick={() => setActiveSection('template-all')}
             className={cn(
               'inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0',
@@ -387,7 +391,7 @@ export function TemplateView({ subSection }: TemplateViewProps) {
           >
             <FolderKanban className="h-3.5 w-3.5" />
             <span>All Templates ({templates.length})</span>
-          </button>
+          </MotionActionButton>
         </div>
       </div>
 
@@ -558,32 +562,35 @@ export function TemplateView({ subSection }: TemplateViewProps) {
                               />
                             </div>
                             <div className="flex items-center justify-end gap-1 sm:col-span-2">
-                              <button
+                              <MotionActionButton
                                 type="button"
+                                motionPreset="icon"
                                 aria-label="Move field up"
                                 onClick={() => handleMoveField(idx, 'up')}
                                 disabled={idx === 0}
                                 className="rounded p-1.5 text-slate-400 hover:bg-slate-200/60 disabled:opacity-30 dark:hover:bg-slate-800 cursor-pointer"
                               >
                                 <ArrowUp className="h-3.5 w-3.5" />
-                              </button>
-                              <button
+                              </MotionActionButton>
+                              <MotionActionButton
                                 type="button"
+                                motionPreset="icon"
                                 aria-label="Move field down"
                                 onClick={() => handleMoveField(idx, 'down')}
                                 disabled={idx === fields.length - 1}
                                 className="rounded p-1.5 text-slate-400 hover:bg-slate-200/60 disabled:opacity-30 dark:hover:bg-slate-800 cursor-pointer"
                               >
                                 <ArrowDown className="h-3.5 w-3.5" />
-                              </button>
-                              <button
+                              </MotionActionButton>
+                              <MotionActionButton
                                 type="button"
+                                motionPreset="icon"
                                 aria-label={`Remove field ${field.label}`}
                                 onClick={() => handleRemoveField(field.id)}
                                 className="rounded p-1.5 text-red-500 hover:bg-red-500/10 cursor-pointer"
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
-                              </button>
+                              </MotionActionButton>
                             </div>
                           </div>
 
@@ -642,8 +649,9 @@ export function TemplateView({ subSection }: TemplateViewProps) {
                 </CardDescription>
               </div>
               <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 dark:border-slate-800 dark:bg-[#090D16] shrink-0">
-                <button
+                <MotionActionButton
                   type="button"
+                  motionPreset="subtle"
                   onClick={() => setPreviewMode('form')}
                   className={cn(
                     'inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer whitespace-nowrap shrink-0',
@@ -654,9 +662,10 @@ export function TemplateView({ subSection }: TemplateViewProps) {
                 >
                   <Layout className="h-3 w-3 shrink-0" />
                   <span>Form UI</span>
-                </button>
-                <button
+                </MotionActionButton>
+                <MotionActionButton
                   type="button"
+                  motionPreset="subtle"
                   onClick={() => setPreviewMode('json')}
                   className={cn(
                     'inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer whitespace-nowrap shrink-0',
@@ -667,7 +676,7 @@ export function TemplateView({ subSection }: TemplateViewProps) {
                 >
                   <Code className="h-3 w-3 shrink-0" />
                   <span>JSON Schema</span>
-                </button>
+                </MotionActionButton>
               </div>
             </CardHeader>
 
@@ -809,19 +818,22 @@ export function TemplateView({ subSection }: TemplateViewProps) {
                     <Button
                       size="sm"
                       onClick={() => {
-                        updateTemplate(inspectingTemplate.id, {
-                          status:
-                            inspectingTemplate.status === 'active'
-                              ? 'archived'
-                              : 'active',
-                        });
-                        toast.success(
-                          `Updated status for ${inspectingTemplate.id}`
-                        );
-                        setInspectingTemplate(null);
+                        if (inspectingTemplate.status === 'active') {
+                          setArchivingTemplate(inspectingTemplate);
+                        } else {
+                          updateTemplate(inspectingTemplate.id, {
+                            status: 'active',
+                          });
+                          toast.success(
+                            `Activated template ${inspectingTemplate.id}`
+                          );
+                          setInspectingTemplate(null);
+                        }
                       }}
                     >
-                      Toggle Active/Archive
+                      {inspectingTemplate.status === 'active'
+                        ? 'Archive Template'
+                        : 'Activate Template'}
                     </Button>
                   </DialogFooter>
                 </>
@@ -830,6 +842,49 @@ export function TemplateView({ subSection }: TemplateViewProps) {
           </Dialog>
         </>
       )}
+
+      {/* Confirm Delete Template */}
+      <ConfirmActionDialog
+        open={!!deletingTemplate}
+        onOpenChange={(open) => !open && setDeletingTemplate(null)}
+        variant="danger"
+        title={`Delete template ${deletingTemplate?.id ?? ''}?`}
+        description="This permanently removes the template schema. Campaigns bound to this template may need to bind another template."
+        itemSummary={
+          deletingTemplate
+            ? `${deletingTemplate.name} (${deletingTemplate.id})`
+            : undefined
+        }
+        confirmLabel="Delete Template"
+        onConfirm={() => {
+          if (!deletingTemplate) return;
+          deleteTemplate(deletingTemplate.id);
+          toast.success(`Deleted template ${deletingTemplate.id}`);
+          setDeletingTemplate(null);
+        }}
+      />
+
+      {/* Confirm Archive Template */}
+      <ConfirmActionDialog
+        open={!!archivingTemplate}
+        onOpenChange={(open) => !open && setArchivingTemplate(null)}
+        variant="warning"
+        title={`Archive template ${archivingTemplate?.id ?? ''}?`}
+        description="Archiving pauses this template from being selected in new campaigns until reactivated."
+        itemSummary={
+          archivingTemplate
+            ? `${archivingTemplate.name} (${archivingTemplate.id})`
+            : undefined
+        }
+        confirmLabel="Archive Template"
+        onConfirm={() => {
+          if (!archivingTemplate) return;
+          updateTemplate(archivingTemplate.id, { status: 'archived' });
+          toast.success(`Archived template ${archivingTemplate.id}`);
+          setArchivingTemplate(null);
+          setInspectingTemplate(null);
+        }}
+      />
     </div>
   );
 }

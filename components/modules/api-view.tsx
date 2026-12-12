@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import { useCrosXStore } from '@/lib/store-context';
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '@/components/ui/card';
-import { Button } from '@/components/ui/button';
+import { Button, MotionActionButton } from '@/components/ui/button';
 import { Input, Label } from '@/components/ui/input';
 import { ThemedSelect } from '@/components/ui/themed-select';
 import { Checkbox } from '@/components/ui/controls';
@@ -25,6 +25,7 @@ import {
   DialogFooter,
 } from '@/components/ui/dialog';
 import { StatusIndicator } from '@/components/shared/status-indicator';
+import { ConfirmActionDialog } from '@/components/shared/confirm-action-dialog';
 import { toast } from 'sonner';
 
 const AVAILABLE_SCOPES = [
@@ -152,6 +153,11 @@ export function ApiView() {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [liveResponses, setLiveResponses] = useState<Record<string, string>>({});
   const [testingEndpointId, setTestingEndpointId] = useState<string | null>(null);
+  const [revokingKey, setRevokingKey] = useState<{
+    id: string;
+    name: string;
+    prefix: string;
+  } | null>(null);
 
   const handleCopyText = (text: string, label: string, id: string) => {
     if (typeof navigator !== 'undefined' && navigator.clipboard) {
@@ -311,10 +317,13 @@ export function ApiView() {
                         <Button
                           variant="ghost"
                           size="sm"
-                          onClick={() => {
-                            revokeApiKey(k.id);
-                            toast.success(`Revoked API key ${k.prefix}`);
-                          }}
+                          onClick={() =>
+                            setRevokingKey({
+                              id: k.id,
+                              name: k.name,
+                              prefix: k.prefix,
+                            })
+                          }
                           className="h-7 px-2.5 text-xs text-red-600 hover:text-red-700 dark:text-red-400"
                         >
                           <Ban className="h-3.5 w-3.5" />
@@ -387,15 +396,16 @@ export function ApiView() {
                     <span className="inline-flex items-center gap-1">
                       <Terminal className="h-3 w-3" /> cURL Request
                     </span>
-                    <button
+                    <MotionActionButton
                       type="button"
+                      motionPreset="subtle"
                       onClick={() =>
                         handleCopyText(ep.curl, `${ep.method} ${ep.path} snippet`, ep.path)
                       }
                       className="text-[#D92D10] hover:underline dark:text-[#FB7A24] cursor-pointer"
                     >
                       Copy Snippet
-                    </button>
+                    </MotionActionButton>
                   </div>
                   <pre className="overflow-x-auto rounded-lg border border-slate-200 bg-slate-950 p-3 font-mono text-[11px] text-slate-200 dark:border-slate-800">
                     {ep.curl}
@@ -542,6 +552,27 @@ export function ApiView() {
           )}
         </DialogContent>
       </Dialog>
+
+      {/* Confirm Revoke API Key */}
+      <ConfirmActionDialog
+        open={!!revokingKey}
+        onOpenChange={(open) => !open && setRevokingKey(null)}
+        variant="danger"
+        title={`Revoke API key "${revokingKey?.name ?? ''}"?`}
+        description="Any server integration using this bearer token will immediately receive 401 Unauthorized errors. This cannot be undone."
+        itemSummary={
+          revokingKey
+            ? `${revokingKey.name} (${revokingKey.prefix}…)`
+            : undefined
+        }
+        confirmLabel="Revoke Key"
+        onConfirm={() => {
+          if (!revokingKey) return;
+          revokeApiKey(revokingKey.id);
+          toast.success(`Revoked API key ${revokingKey.prefix}`);
+          setRevokingKey(null);
+        }}
+      />
     </div>
   );
 }

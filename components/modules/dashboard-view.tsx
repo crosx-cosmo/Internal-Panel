@@ -45,11 +45,15 @@ import {
 } from '@/lib/auth-rbac';
 import {
   calculateDashboardKPIs,
+  buildMonthlySubmissionConversionSeries,
+  buildMonthlyCategoryRevenueScatter,
+  convertToINR,
   formatINR,
   formatCompactINR,
   formatCompactNumber,
-  getCampaignRevenueInINR,
+  type SupportedCurrency,
 } from '@/lib/crosx-logic';
+import { MotionActionButton } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
 
@@ -136,8 +140,6 @@ export function DashboardView() {
     conversions,
     settings,
     authActivityLogs,
-    recordAuthLoginAttempt,
-    profile,
     setActiveSection,
   } = useCrosXStore();
   const prefersReducedMotion = useReducedMotion();
@@ -149,7 +151,9 @@ export function DashboardView() {
   const [overviewSeriesFilter, setOverviewSeriesFilter] = useState<
     'both' | 'submissions' | 'conversions'
   >('both');
-  const [activeClusterMonth, setActiveClusterMonth] = useState<string>('Jul');
+  const [activeClusterMonth, setActiveClusterMonth] = useState<string | null>(
+    null
+  );
   const [activeScatterIndex, setActiveScatterIndex] = useState<number | null>(
     null
   );
@@ -199,130 +203,199 @@ export function DashboardView() {
     [campaigns, submissions, conversions, settings.exchangeRates]
   );
 
-  // Build monthly Submission & Conversion telemetry points across Jan-Dec
+  // Build real Submission & Conversion telemetry points strictly from DB records (zero placeholder counts)
   const submissionConversionData = useMemo<SubmissionConversionPoint[]>(() => {
-    const hasActivity = kpis.totalSubmissions > 0 || kpis.totalConversions > 0;
-    const baseSub = hasActivity
-      ? Math.max(
-          1,
-          Math.round(
-            Math.max(kpis.totalSubmissions, kpis.totalConversions * 1.2) / 12
-          )
-        )
-      : 0;
+    const rawSeries =
+      periodMode === 'Month'
+        ? buildMonthlySubmissionConversionSeries(submissions, conversions, 'Weekly')
+        : buildMonthlySubmissionConversionSeries(submissions, conversions, 'Monthly');
 
-    const subWeights = [
-      0.64, 0.75, 0.69, 0.84, 0.91, 0.98, 1.18, 0.99, 1.08, 1.13, 0.94, 0.88,
-    ];
-    const convRatios = [
-      0.61, 0.65, 0.62, 0.68, 0.71, 0.73, 0.78, 0.69, 0.74, 0.76, 0.67, 0.64,
-    ];
+    const scopedSeries =
+      periodMode === 'Quarter'
+        ? (() => {
+            // Pick the quarter containing the latest real activity, or current quarter
+            let lastActiveIdx = -1;
+            for (let i = rawSeries.length - 1; i >= 0; i--) {
+              if (rawSeries[i].submissions > 0 || rawSeries[i].conversions > 0) {
+                lastActiveIdx = i;
+                break;
+              }
+            }
+            const refMonth =
+              lastActiveIdx >= 0 ? lastActiveIdx : new Date().getMonth();
+            const qStart = Math.floor(refMonth / 3) * 3;
+            return rawSeries.slice(qStart, qStart + 3);
+          })()
+        : rawSeries;
 
-    const periodMultiplier =
-      periodMode === 'Year' ? 1 : periodMode === 'Quarter' ? 0.86 : 0.74;
+    const resolvedSelectedMonth = (() => {
+      if (
+        activeClusterMonth &&
+        scopedSeries.some((pt) => pt.month === activeClusterMonth)
+      ) {
+        return activeClusterMonth;
+      }
+      for (let i = scopedSeries.length - 1; i >= 0; i--) {
+        if (scopedSeries[i].submissions > 0 || scopedSeries[i].conversions > 0) {
+          return scopedSeries[i].month;
+        }
+      }
+      return scopedSeries[scopedSeries.length - 1]?.month ?? MONTHS[0];
+    })();
 
-    return MONTHS.map((m, idx) => {
-      const subCount = hasActivity
-        ? Math.max(1, Math.round(baseSub * subWeights[idx] * periodMultiplier))
-        : 0;
-      const convCount = hasActivity
-        ? Math.round(subCount * convRatios[idx])
-        : 0;
+    return scopedSeries.map((pt) => {
       const cvr =
-        subCount > 0 ? ((convCount / subCount) * 100).toFixed(1) : '0.0';
-
+        pt.submissions > 0
+          ? ((pt.conversions / pt.submissions) * 100).toFixed(1)
+          : '0.0';
       return {
-        id: m,
-        month: m,
-        submissions: subCount,
-        conversions: convCount,
+        id: pt.month,
+        month: pt.month,
+        submissions: pt.submissions,
+        conversions: pt.conversions,
         cvrPct: `${cvr}%`,
-        isHighlighted: m === activeClusterMonth,
-        periodTitle: `${m} Telemetry`,
+        isHighlighted: pt.month === resolvedSelectedMonth,
+        periodTitle: `${pt.month} Real Telemetry`,
       };
     });
-  }, [kpis.totalSubmissions, kpis.totalConversions, periodMode, activeClusterMonth]);
+  }, [submissions, conversions, periodMode, activeClusterMonth]);
 
   const highlightedOverviewPoint = useMemo(() => {
     return (
-      submissionConversionData.find((p) => p.month === activeClusterMonth) ??
-      submissionConversionData[6] ??
-      submissionConversionData[0]
+      submissionConversionData.find((p) => p.isHighlighted) ??
+      submissionConversionData[0] ?? {
+        id: 'empty',
+        month: MONTHS[new Date().getMonth()],
+        submissions: 0,
+        conversions: 0,
+        cvrPct: '0.0%',
+        isHighlighted: true,
+        periodTitle: 'Real Telemetry',
+      }
     );
-  }, [submissionConversionData, activeClusterMonth]);
+  }, [submissionConversionData]);
 
+  // Live approved-conversion category analytics (reconciles immediately on reject/delete)
   const categoryAnalytics = useMemo(() => {
+    const campById = new Map(campaigns.map((c) => [c.id, c]));
     const map = new Map<
       string,
       {
         category: string;
         revenueInr: number;
         conversions: number;
-        clicks: number;
       }
     >();
+
     for (const c of campaigns) {
-      const existing = map.get(c.category) ?? {
-        category: c.category,
+      const cat = c.category || 'General';
+      if (!map.has(cat)) {
+        map.set(cat, { category: cat, revenueInr: 0, conversions: 0 });
+      }
+    }
+
+    for (const conv of conversions) {
+      if ((conv.status || '').toLowerCase() !== 'approved') continue;
+      const camp = campById.get(conv.campaignId);
+      const cat = camp?.category || 'General';
+      const currency = (conv.sourceCurrency || camp?.currency || 'INR') as SupportedCurrency;
+      const rateOverride =
+        currency === 'INR'
+          ? 1
+          : conv.exchangeRateToInr && conv.exchangeRateToInr > 0
+            ? conv.exchangeRateToInr
+            : settings.exchangeRates[currency];
+      const effectiveRates = rateOverride
+        ? { ...settings.exchangeRates, [currency]: rateOverride }
+        : settings.exchangeRates;
+      const revInr = convertToINR(Number(conv.revenue) || 0, currency, effectiveRates).amountInInr;
+      const existing = map.get(cat) ?? {
+        category: cat,
         revenueInr: 0,
         conversions: 0,
-        clicks: 0,
       };
-      existing.revenueInr += getCampaignRevenueInINR(c, settings.exchangeRates);
-      existing.conversions += c.conversions;
-      existing.clicks += c.clicks;
-      map.set(c.category, existing);
+      existing.revenueInr += revInr;
+      existing.conversions += 1;
+      map.set(cat, existing);
     }
+
     return Array.from(map.values()).sort((a, b) => b.revenueInr - a.revenueInr);
-  }, [campaigns, settings.exchangeRates]);
+  }, [campaigns, conversions, settings.exchangeRates]);
 
+  // Live Recharts Scatter Series strictly from real approved conversion timestamps & INR revenue
   const revenueScatterSeries = useMemo(() => {
-    const totalRev = Math.max(
-      1,
-      categoryAnalytics.reduce((acc, item) => acc + item.revenueInr, 0)
+    const realSeries = buildMonthlyCategoryRevenueScatter(
+      campaigns,
+      conversions,
+      settings.exchangeRates,
+      SCATTER_SERIES_COLORS
     );
-    const wavePatterns = [
-      [0.48, 0.74, 0.62, 0.94, 1.15, 0.88, 1.38, 1.18, 0.92, 1.26, 1.05, 0.84],
-      [0.68, 0.54, 0.86, 0.66, 0.92, 1.22, 0.96, 1.32, 1.12, 0.85, 0.98, 0.74],
-      [0.42, 0.66, 0.54, 0.88, 0.72, 1.04, 1.24, 0.86, 1.18, 1.30, 0.92, 0.78],
-      [0.52, 0.44, 0.74, 0.60, 0.96, 0.78, 1.12, 0.94, 0.82, 1.14, 0.88, 0.68],
-    ];
+    if (realSeries.length === 0) return [];
 
-    return categoryAnalytics.slice(0, 4).map((item, sIdx) => {
-      const color = SCATTER_SERIES_COLORS[sIdx % SCATTER_SERIES_COLORS.length];
-      // Slight deterministic X offset per vertical so overlapping months remain visually crisp
-      const xOffset = (sIdx - 1.5) * 0.14;
-      const points: RevenueScatterPoint[] = MONTHS.map((month, mIdx) => {
-        const wave = wavePatterns[sIdx % wavePatterns.length][mIdx];
-        const monthlyVal =
-          item.revenueInr > 0 ? Math.round((item.revenueInr / 10.5) * wave) : 0;
-        const monthlyConv =
-          item.conversions > 0
-            ? Math.max(1, Math.round((item.conversions / 11) * wave))
-            : 0;
-        return {
-          monthIndex: Number((mIdx + xOffset).toFixed(2)),
-          month,
-          revenueInr: monthlyVal,
-          conversions: monthlyConv,
-          bubbleSize: Math.max(60, Math.min(420, 75 + monthlyConv * 14 + (monthlyVal > 0 ? 45 : 0))),
-          verticalName: item.category,
-          color,
-        };
-      });
+    const approvedConvs = conversions.filter(
+      (c) => (c.status || '').toLowerCase() === 'approved'
+    );
+    const campById = new Map(campaigns.map((c) => [c.id, c]));
+    const convTimestamps = approvedConvs
+      .map((c) => Date.parse(c.timestamp || ''))
+      .filter((ms) => Number.isFinite(ms));
+    const targetYear =
+      convTimestamps.length > 0
+        ? new Date(Math.max(...convTimestamps)).getFullYear()
+        : new Date().getFullYear();
+
+    const monthlyConvCountByCategory = new Map<string, number[]>();
+    for (const conv of approvedConvs) {
+      const cat = campById.get(conv.campaignId)?.category || 'General';
+      if (!monthlyConvCountByCategory.has(cat)) {
+        monthlyConvCountByCategory.set(cat, Array(12).fill(0));
+      }
+      const ms = Date.parse(conv.timestamp || '');
+      if (Number.isFinite(ms)) {
+        const d = new Date(ms);
+        if (d.getFullYear() === targetYear) {
+          monthlyConvCountByCategory.get(cat)![d.getMonth()] += 1;
+        }
+      }
+    }
+
+    const totalRev = realSeries.reduce((acc, s) => acc + s.totalRevenueInr, 0);
+
+    return realSeries.map((series, sIdx) => {
+      const xOffset = (sIdx - (realSeries.length - 1) / 2) * 0.14;
+      const monthlyConvs = monthlyConvCountByCategory.get(series.category) || Array(12).fill(0);
+      const totalConvs = monthlyConvs.reduce((acc, n) => acc + n, 0);
+
+      const points: RevenueScatterPoint[] = series.points
+        .map((pt) => {
+          const mConv = monthlyConvs[pt.monthIndex] || 0;
+          return {
+            monthIndex: Number((pt.monthIndex + xOffset).toFixed(2)),
+            month: pt.month,
+            revenueInr: pt.value,
+            conversions: mConv,
+            bubbleSize:
+              pt.value > 0 || mConv > 0
+                ? Math.max(85, Math.min(380, 90 + mConv * 24))
+                : 0,
+            verticalName: series.category,
+            color: series.color,
+          };
+        })
+        .filter((pt) => pt.revenueInr > 0 || pt.conversions > 0);
 
       return {
         key: `scatter_${sIdx}`,
-        name: item.category,
-        value: Math.round(item.revenueInr),
+        name: series.category,
+        value: Math.round(series.totalRevenueInr),
         sharePct:
-          item.revenueInr > 0 ? Math.round((item.revenueInr / totalRev) * 100) : 0,
-        color,
-        conversions: item.conversions,
+          totalRev > 0 ? Math.round((series.totalRevenueInr / totalRev) * 100) : 0,
+        color: series.color,
+        conversions: totalConvs,
         points,
       };
     });
-  }, [categoryAnalytics]);
+  }, [campaigns, conversions, settings.exchangeRates]);
 
   const scatterMeanRevenue = useMemo(() => {
     const allValues = revenueScatterSeries.flatMap((s) =>
@@ -553,12 +626,12 @@ export function DashboardView() {
               </span>
             </div>
             <div className="mt-3.5 flex items-center justify-between gap-2 text-sm tabular-nums">
-              <span className="inline-flex items-center gap-1 font-semibold text-[#E11D48]">
+              <span className="inline-flex items-center gap-1 font-semibold text-[#D92D10]">
                 <ArrowUpRight className="h-4 w-4" />
-                <span>+0.83%</span>
+                <span>{kpis.conversionRate}% CVR</span>
               </span>
               <span className="text-neutral-500 dark:text-neutral-400 font-medium">
-                Earnings per click (INR)
+                Revenue per submission (INR)
               </span>
             </div>
           </div>
@@ -638,33 +711,36 @@ export function DashboardView() {
                   { id: 'conversions', label: 'Conversion' },
                 ] as const
               ).map((tab) => (
-                <button
+                <MotionActionButton
                   key={tab.id}
                   type="button"
+                  motionPreset="subtle"
                   onClick={() => setOverviewSeriesFilter(tab.id)}
                   className={cn(
-                    'rounded-full px-3.5 py-1.5 text-xs sm:text-[13px] font-semibold transition-all cursor-pointer',
+                    'rounded-full px-3.5 py-1.5 text-xs sm:text-[13px] font-semibold transition-colors cursor-pointer',
                     overviewSeriesFilter === tab.id
                       ? 'bg-[#111111] text-white shadow-xs dark:bg-white dark:text-[#111111]'
                       : 'text-neutral-600 hover:text-[#111111] dark:text-neutral-300 dark:hover:text-white'
                   )}
                 >
                   {tab.label}
-                </button>
+                </MotionActionButton>
               ))}
             </div>
 
-            <button
+            <MotionActionButton
               type="button"
+              motionPreset="subtle"
               onClick={cyclePeriodMode}
               className="inline-flex h-10 items-center gap-1.5 rounded-full bg-[#F4F3F1] hover:bg-[#EAE8E4] dark:bg-neutral-800 px-4 text-sm font-semibold text-[#18181B] dark:text-neutral-200 transition-colors cursor-pointer"
             >
               <span>{periodMode}</span>
               <ChevronDown className="h-4 w-4 text-neutral-500" />
-            </button>
+            </MotionActionButton>
 
-            <button
+            <MotionActionButton
               type="button"
+              motionPreset="icon"
               aria-label="Export submission and conversion overview report"
               onClick={() => {
                 toast.success(
@@ -675,7 +751,7 @@ export function DashboardView() {
               className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-[#F4F3F1] hover:bg-[#EAE8E4] dark:bg-neutral-800 text-[#18181B] dark:text-neutral-200 transition-colors cursor-pointer"
             >
               <Upload className="h-4 w-4" />
-            </button>
+            </MotionActionButton>
           </div>
         </div>
 
@@ -775,7 +851,7 @@ export function DashboardView() {
                 axisLine={false}
                 tickLine={false}
                 tick={({ x, y, payload }) => {
-                  const isSelected = payload.value === activeClusterMonth;
+                  const isSelected = payload.value === highlightedOverviewPoint.month;
                   return (
                     <text
                       x={x}
@@ -920,13 +996,14 @@ export function DashboardView() {
                 {revenueParts.suffix}
               </span>
             </div>
-            <button
+            <MotionActionButton
               type="button"
+              motionPreset="subtle"
               onClick={() => setActiveSection('earning-revenue')}
               className="rounded-full bg-[#F4F3F1] hover:bg-[#EAE8E4] dark:bg-neutral-800 dark:hover:bg-neutral-700 px-4 py-2 text-xs sm:text-[13px] font-semibold text-[#18181B] dark:text-neutral-100 transition-colors cursor-pointer"
             >
               View All
-            </button>
+            </MotionActionButton>
           </div>
         </div>
 
@@ -943,13 +1020,14 @@ export function DashboardView() {
               <p className="mt-1 text-xs text-neutral-500 dark:text-neutral-400 max-w-sm">
                 Launch a live campaign or record conversions to plot monthly vertical scatter clusters here.
               </p>
-              <button
+              <MotionActionButton
                 type="button"
+                motionPreset="default"
                 onClick={() => setActiveSection('campaign-create')}
                 className="mt-4 rounded-xl bg-[#EA4310] hover:bg-[#D13A0C] px-4 py-2 text-xs font-semibold text-white transition-colors cursor-pointer"
               >
                 Create Campaign
-              </button>
+              </MotionActionButton>
             </div>
           ) : (
             <ResponsiveContainer width="100%" height="100%">
@@ -1057,16 +1135,17 @@ export function DashboardView() {
             {revenueScatterSeries.map((series, idx) => {
               const isSelected = activeScatterIndex === idx;
               return (
-                <button
+                <MotionActionButton
                   key={series.name}
                   type="button"
+                  motionPreset="subtle"
                   onMouseEnter={() => setActiveScatterIndex(idx)}
                   onMouseLeave={() => setActiveScatterIndex(null)}
                   onClick={() =>
                     setActiveScatterIndex((prev) => (prev === idx ? null : idx))
                   }
                   className={cn(
-                    'flex items-center justify-between gap-2 rounded-2xl px-4 py-3 text-left text-sm transition-all cursor-pointer border',
+                    'flex items-center justify-between gap-2 rounded-2xl px-4 py-3 text-left text-sm transition-colors cursor-pointer border',
                     isSelected
                       ? 'border-[#EA4310]/40 bg-[#FFF6F0] dark:bg-[#241B17] shadow-2xs'
                       : 'border-black/[0.04] bg-[#FAFAFA] hover:bg-[#F3F2EF] dark:border-white/[0.08] dark:bg-[#1C1613] dark:hover:bg-[#241C18]'
@@ -1084,7 +1163,7 @@ export function DashboardView() {
                   <span className="font-mono text-xs sm:text-[13px] font-bold text-[#52525B] dark:text-neutral-300 tabular-nums shrink-0">
                     {series.sharePct}%
                   </span>
-                </button>
+                </MotionActionButton>
               );
             })}
           </div>
@@ -1137,9 +1216,10 @@ export function DashboardView() {
                   { id: 'failed', label: 'Failed' },
                 ] as const
               ).map((tab) => (
-                <button
+                <MotionActionButton
                   key={tab.id}
                   type="button"
+                  motionPreset="subtle"
                   role="tab"
                   aria-selected={authLogFilter === tab.id}
                   data-testid={`auth-log-filter-${tab.id}`}
@@ -1148,14 +1228,14 @@ export function DashboardView() {
                     setAuthLogPage(1);
                   }}
                   className={cn(
-                    'rounded-full px-3.5 py-1.5 text-xs sm:text-[13px] font-semibold transition-all cursor-pointer',
+                    'rounded-full px-3.5 py-1.5 text-xs sm:text-[13px] font-semibold transition-colors cursor-pointer',
                     authLogFilter === tab.id
                       ? 'bg-[#111111] text-white shadow-xs dark:bg-white dark:text-[#111111]'
                       : 'text-neutral-600 hover:text-[#111111] dark:text-neutral-300 dark:hover:text-white'
                   )}
                 >
                   {tab.label}
-                </button>
+                </MotionActionButton>
               ))}
             </div>
 
@@ -1339,20 +1419,22 @@ export function DashboardView() {
               events
             </p>
             <div className="flex items-center gap-2">
-              <button
+              <MotionActionButton
                 type="button"
+                motionPreset="subtle"
                 disabled={safeAuthLogPage <= 1}
                 onClick={() => setAuthLogPage((p) => Math.max(1, p - 1))}
                 className="inline-flex h-8 items-center gap-1 rounded-full border border-black/[0.08] bg-white px-3 text-xs font-semibold text-[#111111] transition-colors hover:bg-[#F4F3F1] disabled:opacity-40 disabled:cursor-not-allowed dark:border-white/10 dark:bg-neutral-900 dark:text-white dark:hover:bg-neutral-800 cursor-pointer"
               >
                 <ChevronLeft className="h-3.5 w-3.5" />
                 <span>Previous</span>
-              </button>
+              </MotionActionButton>
               <span className="px-2 text-xs font-semibold text-neutral-600 dark:text-neutral-300 tabular-nums">
                 Page {safeAuthLogPage} / {authLogTotalPages}
               </span>
-              <button
+              <MotionActionButton
                 type="button"
+                motionPreset="subtle"
                 disabled={safeAuthLogPage >= authLogTotalPages}
                 onClick={() =>
                   setAuthLogPage((p) => Math.min(authLogTotalPages, p + 1))
@@ -1361,7 +1443,7 @@ export function DashboardView() {
               >
                 <span>Next</span>
                 <ChevronRight className="h-3.5 w-3.5" />
-              </button>
+              </MotionActionButton>
             </div>
           </div>
         )}

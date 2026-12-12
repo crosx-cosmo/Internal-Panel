@@ -470,12 +470,12 @@ test('buildCampaignPermanentLinks generates Main Advertiser URL, compact User Su
   });
   assert.equal(customSplitCode.length, 8);
 
-  // Advertiser Destination Redirect URL: Click ID = User UPI ID, Sub ID = Referral ID
+  // Advertiser Destination Redirect URL: sends ONLY Click ID (c) and Sub ID (x) — never internal offer_id
   const redirectWithMacros = buildAdvertiserRedirectUrl(
     {
       id: 'CMP-8492',
       offerId: 'OFR-8492',
-      trackingUrl: 'https://trk.hiqmobi.com/click?offer_id={offer_id}&c={c}&x={x}',
+      trackingUrl: 'https://trk.hiqmobi.com/click?offer_id=CLIENT-991&c={c}&x={x}',
       trackingMethod: 'S2S',
     },
     'User.Cashback@okaxis',
@@ -483,7 +483,7 @@ test('buildCampaignPermanentLinks generates Main Advertiser URL, compact User Su
   );
   assert.equal(
     redirectWithMacros,
-    `https://trk.hiqmobi.com/click?offer_id=OFR-8492&c=${encodeURIComponent('user.cashback@okaxis')}&x=${customSplitCode}`
+    `https://trk.hiqmobi.com/click?offer_id=CLIENT-991&c=${encodeURIComponent('user.cashback@okaxis')}&x=${customSplitCode}`
   );
 
   const redirectPlainUrl = buildAdvertiserRedirectUrl(
@@ -496,8 +496,9 @@ test('buildCampaignPermanentLinks generates Main Advertiser URL, compact User Su
     'rahul@ybl',
     null
   );
-  assert.equal(redirectPlainUrl.includes('click_id=rahul%40ybl'), true);
-  assert.equal(redirectPlainUrl.includes('sub_id=direct'), true);
+  assert.equal(redirectPlainUrl.includes('c=rahul%40ybl'), true);
+  assert.equal(redirectPlainUrl.includes('x=direct'), true);
+  assert.equal(redirectPlainUrl.includes('OFR-8492'), false);
 
   // Unconfigured template and disabled referral produce clear error messages
   const unconfiguredLinks = buildCampaignPermanentLinks(
@@ -1154,7 +1155,7 @@ test('evaluateUniversalCampaignTracker builds real persisted timeline, computes 
   assert.equal(res1.conversionId, 'conv_u1');
   assert.equal(res1.paymentId, 'PAY-1001');
 
-  // 2. User Two on the same campaign cannot see User One's submission, conversion, or payment
+  // 2. User Two on the same campaign has NO submission and sees ZERO pending-submission tracking
   const res2 = evaluateUniversalCampaignTracker(
     {
       campaignIdOrOfferId: 'OFR-8101',
@@ -1172,15 +1173,9 @@ test('evaluateUniversalCampaignTracker builds real persisted timeline, computes 
   assert.equal(res2.submissionId, null);
   assert.equal(res2.conversionId, null);
   assert.equal(res2.paymentId, null);
-  assert.equal(
-    res2.currentEventStatus,
-    'Tracking Initiated · Awaiting Submission'
-  );
-  assert.equal(Boolean(res2.nextMilestoneGuidance), true);
-  assert.equal(
-    res2.nextMilestoneGuidance?.currentMilestone,
-    'Submission Received'
-  );
+  assert.equal(res2.timeline.length, 0);
+  assert.equal(res2.currentEventStatus, 'No Submission Found');
+  assert.equal(res2.nextMilestoneGuidance, null);
 });
 
 test('evaluateUniversalReferralTracker enforces Same-UPI policy, custom referral payout overrides, and separates attribution, qualification, and payment completion', async () => {
@@ -2538,8 +2533,8 @@ test('Unified Postback auto-resolves campaign without offer_id and defaults miss
   );
   assert.equal(redirectUrl.includes('offer_id=36325'), true);
   assert.equal(redirectUrl.includes('OFR-7701'), false);
-  assert.equal(redirectUrl.includes('click_id=priya%40okaxis'), true);
-  assert.equal(redirectUrl.includes('sub_id=ref_rohan%40ybl'), true);
+  assert.equal(redirectUrl.includes('c=priya%40okaxis'), true);
+  assert.equal(redirectUrl.includes('x=ref_rohan%40ybl'), true);
 
   // Inbound postback carrying advertiser's own external offer_id=36325 MUST STILL resolve our internal campaign & OFR-7701 via click_id
   store.clicks.push({
@@ -3373,3 +3368,250 @@ test('Edge perimeter shield blocks exploit probes, offensive scanners, SEO bots,
   assert.equal(tokA, tokB);
   assert.notEqual(tokA, tokC);
 });
+
+test('Live KPI reconciliation, zero-mock charts, permanent deduplication, 1:1 conversion mapping, and 12-macro postbacks', async () => {
+  const {
+    deduplicateSubmissions,
+    mapConversionsToSubmissionsOneToOne,
+    resolveSubmissionConversionStatus,
+    reconcileCampaignMetricsFromLedger,
+    buildMonthlySubmissionConversionSeries,
+    buildMonthlyCategoryRevenueScatter,
+    calculateDashboardKPIs,
+    evaluateUniversalCampaignTracker,
+    hashUpiId,
+  } = await import('./crosx-logic');
+  const {
+    createEmptyBackendStore,
+    applyBackendStoreAction,
+    processTrackingSubmissionIntake,
+    processTrackingPostbackIngestion,
+  } = await import('./backend-tracking-engine');
+
+  // 1. Deduplication + strict 1:1 conversion-to-submission mapping
+  const rawSubs = [
+    {
+      id: 'SUB-A1',
+      campaignId: 'CMP-101',
+      clickId: 'shyam@okaxis',
+      subId: 'ram_ref',
+      leadEmail: 'shyam@example.com',
+      userData: { upi_hash: hashUpiId('shyam@okaxis'), full_name: 'Shyam Kumar' },
+      ipAddress: '103.21.244.14',
+      timestamp: '2026-10-18T10:00:00Z',
+    },
+    {
+      id: 'SUB-A2',
+      campaignId: 'CMP-101',
+      clickId: 'shyam@okaxis',
+      subId: 'ram_ref',
+      leadEmail: 'shyam@example.com',
+      userData: { upi_hash: hashUpiId('shyam@okaxis'), full_name: 'Shyam Kumar' },
+      ipAddress: '103.21.244.14',
+      timestamp: '2026-10-18T10:05:00Z',
+    },
+    {
+      id: 'SUB-B1',
+      campaignId: 'CMP-101',
+      clickId: 'other@ybl',
+      subId: 'direct',
+      leadEmail: 'other@example.com',
+      userData: { upi_hash: hashUpiId('other@ybl'), full_name: 'Other User' },
+      ipAddress: '103.21.244.15',
+      timestamp: '2026-10-18T11:00:00Z',
+    },
+  ];
+  const deduped = deduplicateSubmissions(rawSubs);
+  assert.equal(deduped.length, 2);
+  assert.equal(deduped[0].id, 'SUB-A1');
+
+  // Even if legacy DB contains 3 submissions sharing a clickId and only 1 conversion arrives,
+  // strict 1:1 mapping verifies AT MOST ONE submission!
+  const oneConv = [
+    {
+      id: 'CNV-1',
+      conversionId: 'conv_single',
+      campaignId: 'CMP-101',
+      clickId: 'shyam@okaxis',
+      status: 'approved' as const,
+      revenue: 60,
+      payout: 45,
+      sourceCurrency: 'USD' as const,
+      exchangeRateToInr: 84,
+      eventType: 'kyc_approved',
+      timestamp: '2026-10-18T12:00:00Z',
+      clientOfferId: 'ADV-OFFER-777',
+      txnId: 'TXN-555',
+      signature: 'sig_abc123',
+      source: 'meta_ads',
+      deviceId: 'dev_99',
+      gaid: 'gaid_77',
+    },
+  ];
+  const oneToOne = mapConversionsToSubmissionsOneToOne(rawSubs, oneConv);
+  assert.equal(oneToOne.size, 1);
+  assert.equal(
+    resolveSubmissionConversionStatus(rawSubs[0], oneConv, oneToOne),
+    'verified'
+  );
+  assert.equal(
+    resolveSubmissionConversionStatus(rawSubs[1], oneConv, oneToOne),
+    'pending'
+  );
+  assert.equal(
+    resolveSubmissionConversionStatus(rawSubs[2], oneConv, oneToOne),
+    'pending'
+  );
+
+  // 2. Zero-mock monthly chart series (empty months must be exact 0, never Math.max(1, ...))
+  const refDate = new Date('2026-10-20T00:00:00Z');
+  const emptyMonthly = buildMonthlySubmissionConversionSeries([], [], 'Monthly', refDate);
+  assert.equal(emptyMonthly.length, 12);
+  assert.equal(
+    emptyMonthly.every((m) => m.submissions === 0 && m.conversions === 0),
+    true
+  );
+  const populatedMonthly = buildMonthlySubmissionConversionSeries(rawSubs, oneConv, 'Monthly', refDate);
+  assert.equal(populatedMonthly[9].month, 'Oct');
+  assert.equal(populatedMonthly[9].submissions, 2); // deduplicated from 3 -> 2
+  assert.equal(populatedMonthly[9].conversions, 1);
+  assert.equal(populatedMonthly[0].submissions, 0);
+
+  const emptyScatter = buildMonthlyCategoryRevenueScatter(sampleCampaigns, [], undefined, undefined, refDate);
+  assert.equal(emptyScatter.every((s) => s.totalRevenueInr === 0), true);
+  const activeScatter = buildMonthlyCategoryRevenueScatter(sampleCampaigns, oneConv, undefined, undefined, refDate);
+  const fintechSeries = activeScatter.find((s) => s.category === 'Fintech');
+  assert.ok(fintechSeries, 'Expected Fintech category revenue series');
+  assert.equal(fintechSeries.totalRevenueInr, 5040); // CMP-101 advertiserPayout 60 USD * 84 = 5040 INR
+  assert.equal(fintechSeries.points[9].value, 5040);
+  assert.equal(fintechSeries.points[0].value, 0);
+
+  // 3. Backend store live reconciliation on ingest, reject, and delete + Offer ID & new macros
+  const store = createEmptyBackendStore();
+  store.campaigns.push({
+    ...sampleCampaigns[0],
+    clicks: 0,
+    conversions: 0,
+    revenue: 0,
+    payoutTotal: 0,
+  });
+
+  // Submitting twice for same user permanently deduplicates to 1 submission
+  const firstSub = await processTrackingSubmissionIntake(
+    {
+      campaignId: 'CMP-101',
+      clickId: 'shyam@okaxis',
+      subId: 'ram_ref',
+      leadEmail: 'shyam@example.com',
+      userData: { upi_hash: hashUpiId('shyam@okaxis'), full_name: 'Shyam' },
+      ipAddress: '103.21.244.14',
+      userAgent: 'Mozilla/5.0 (Linux; Android 15)',
+    },
+    store
+  );
+  const secondSub = await processTrackingSubmissionIntake(
+    {
+      campaignId: 'CMP-101',
+      clickId: 'shyam@okaxis',
+      subId: 'ram_ref',
+      leadEmail: 'shyam@example.com',
+      userData: { upi_hash: hashUpiId('shyam@okaxis'), full_name: 'Shyam' },
+      ipAddress: '103.21.244.14',
+      userAgent: 'Mozilla/5.0 (Linux; Android 15)',
+    },
+    store
+  );
+  assert.equal(firstSub.ok, true);
+  assert.equal(secondSub.ok, true);
+  assert.equal(secondSub.submission?.id, firstSub.submission?.id);
+  assert.equal(store.submissions.length, 1);
+
+  const { computePostbackHmacSignature } = await import('./security-shield');
+  const validSig = computePostbackHmacSignature({
+    clickId: 'shyam@okaxis',
+    campaignId: 'CMP-101',
+    offerId: 'OFR-8101',
+    event: 'kyc_approved',
+    txId: 'TXN-LIVE-1',
+    status: 'approved',
+  });
+
+  // Inbound postback captures clientOfferId + txnId + sig + source + deviceId + gaid
+  const pb = await processTrackingPostbackIngestion(
+    {
+      clickId: 'shyam@okaxis',
+      subId: 'ram_ref',
+      offerId: 'CLIENT-OFR-900',
+      event: 'kyc_approved',
+      txId: 'TXN-LIVE-1',
+      providedSignature: validSig,
+      source: 'telegram',
+      deviceId: 'android-dev-1',
+      gaid: 'gaid-uuid-1',
+      ip: '52.10.20.30',
+    },
+    store
+  );
+  assert.equal(pb.ok, true);
+  assert.equal(store.conversions.length, 1);
+  assert.equal(store.conversions[0].campaignId, 'CMP-101');
+  assert.equal(store.conversions[0].clientOfferId, 'CLIENT-OFR-900');
+  assert.equal(store.conversions[0].txnId, 'TXN-LIVE-1');
+  assert.equal(store.conversions[0].signature, validSig);
+  assert.equal(store.conversions[0].source, 'telegram');
+  assert.equal(store.conversions[0].deviceId, 'android-dev-1');
+  assert.equal(store.conversions[0].gaid, 'gaid-uuid-1');
+  assert.equal(store.conversions[0].submissionId, store.submissions[0].id);
+  assert.equal(store.campaigns[0].conversions, 1);
+  assert.equal(store.campaigns[0].revenue, 60);
+
+  // Tracker surfaces submitted details & conversion details including clientOfferId & macros
+  const tracked = evaluateUniversalCampaignTracker(
+    { campaignIdOrOfferId: 'CMP-101', rawUpiId: 'shyam@okaxis' },
+    {
+      campaigns: store.campaigns,
+      submissions: store.submissions,
+      conversions: store.conversions,
+      payments: [],
+    }
+  );
+  assert.equal(tracked.ok, true);
+  assert.equal(tracked.hasPersistedSubmission, true);
+  assert.equal(tracked.timeline.length, 3);
+  assert.equal(tracked.submittedDetails?.ipAddress, '103.21.244.14');
+  assert.equal(tracked.conversionDetails?.clientOfferId, 'CLIENT-OFR-900');
+  assert.equal(tracked.conversionDetails?.txnId, 'TXN-LIVE-1');
+  assert.equal(tracked.conversionDetails?.gaid, 'gaid-uuid-1');
+
+  // Rejecting conversion immediately zeroes campaign & dashboard KPIs
+  await applyBackendStoreAction(
+    'update_conversion_status',
+    { id: store.conversions[0].id, status: 'rejected' },
+    store
+  );
+  assert.equal(store.campaigns[0].conversions, 0);
+  assert.equal(store.campaigns[0].revenue, 0);
+  const kpisAfterReject = calculateDashboardKPIs(store.campaigns, undefined, {
+    submissions: store.submissions,
+    conversions: store.conversions,
+  });
+  assert.equal(kpisAfterReject.totalConversions, 0);
+  assert.equal(kpisAfterReject.totalRevenue, 0);
+  assert.equal(kpisAfterReject.totalSubmissions, 1);
+
+  // Deleting conversion keeps everything reconciled cleanly
+  await applyBackendStoreAction(
+    'delete_conversion',
+    { id: store.conversions[0].id },
+    store
+  );
+  assert.equal(store.conversions.length, 0);
+  const reconciled = reconcileCampaignMetricsFromLedger(
+    store.campaigns,
+    store.submissions,
+    store.conversions
+  );
+  assert.equal(reconciled[0].conversions, 0);
+  assert.equal(reconciled[0].revenue, 0);
+});
+

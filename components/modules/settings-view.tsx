@@ -16,7 +16,7 @@ import {
 import { useCrosXStore } from '@/lib/store-context';
 import type { SupportedCurrency } from '@/lib/crosx-logic';
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '@/components/ui/card';
-import { Button } from '@/components/ui/button';
+import { Button, MotionActionButton } from '@/components/ui/button';
 import { Input, Label } from '@/components/ui/input';
 import { ThemedSelect } from '@/components/ui/themed-select';
 import { Switch, Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/controls';
@@ -187,11 +187,12 @@ export function SettingsView() {
             </CardHeader>
             <CardContent className="space-y-6 max-w-2xl">
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <button
+                <MotionActionButton
                   type="button"
+                  motionPreset="subtle"
                   onClick={() => setTheme('dark')}
                   className={cn(
-                    'flex flex-col justify-between rounded-[22px] border p-4 text-left transition-all cursor-pointer',
+                    'flex flex-col justify-between rounded-[22px] border p-4 text-left transition-colors cursor-pointer',
                     resolvedTheme === 'dark'
                       ? 'border-[#E03609] bg-[#FFF3EC]/50 dark:border-[#E03609] dark:bg-[#E03609]/15'
                       : 'border-[#E6E0D6] bg-[#FAF8F5] dark:border-neutral-800 dark:bg-neutral-900/40'
@@ -209,13 +210,14 @@ export function SettingsView() {
                   <p className="mt-2 text-xs text-[#71717A] dark:text-neutral-400">
                     Deep obsidian canvas (#0D0908) with crimson-vermilion highlights for extended AdOps monitoring.
                   </p>
-                </button>
+                </MotionActionButton>
 
-                <button
+                <MotionActionButton
                   type="button"
+                  motionPreset="subtle"
                   onClick={() => setTheme('light')}
                   className={cn(
-                    'flex flex-col justify-between rounded-[22px] border p-4 text-left transition-all cursor-pointer',
+                    'flex flex-col justify-between rounded-[22px] border p-4 text-left transition-colors cursor-pointer',
                     resolvedTheme === 'light'
                       ? 'border-[#E03609] bg-[#FFF3EC]/70 dark:border-[#E03609]'
                       : 'border-[#E6E0D6] bg-[#FAF8F5] dark:border-neutral-800 dark:bg-neutral-900/40'
@@ -233,7 +235,7 @@ export function SettingsView() {
                   <p className="mt-2 text-xs text-[#71717A] dark:text-neutral-400">
                     Warm cream canvas (#F5F1EC) with crisp white Bento cards and Geist split-contrast typography.
                   </p>
-                </button>
+                </MotionActionButton>
               </div>
 
               <div className="flex items-center justify-between rounded-[20px] border border-[#EDE8E0] bg-[#FAF7F2] p-4 dark:border-neutral-800 dark:bg-neutral-900/50">

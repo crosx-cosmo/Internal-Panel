@@ -39,7 +39,7 @@ import {
   type RegisteredHardwareSecurityKey,
 } from '@/lib/auth-rbac';
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '@/components/ui/card';
-import { Button } from '@/components/ui/button';
+import { Button, MotionActionButton } from '@/components/ui/button';
 import { Input, Label } from '@/components/ui/input';
 import { ThemedSelect } from '@/components/ui/themed-select';
 import { Switch } from '@/components/ui/controls';
@@ -1157,20 +1157,21 @@ export function ProfileView() {
                 },
               ] as const
             ).map((tab) => (
-              <button
+              <MotionActionButton
                 key={tab.id}
                 type="button"
+                motionPreset="subtle"
                 data-testid={`biometric-filter-${tab.id}`}
                 onClick={() => setBiometricFilter(tab.id)}
                 className={cn(
-                  'rounded-full px-3.5 py-1.5 text-xs font-semibold transition-all cursor-pointer',
+                  'rounded-full px-3.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer',
                   biometricFilter === tab.id
                     ? 'bg-[#12100E] text-white shadow-xs dark:bg-white dark:text-neutral-900'
                     : 'text-slate-600 hover:text-slate-900 dark:text-neutral-400 dark:hover:text-white'
                 )}
               >
                 {tab.label}
-              </button>
+              </MotionActionButton>
             ))}
           </div>
 
@@ -1396,8 +1397,9 @@ export function ProfileView() {
                       actions
                     </p>
                     <div className="flex items-center gap-2">
-                      <button
+                      <MotionActionButton
                         type="button"
+                        motionPreset="subtle"
                         disabled={safeActivityPage <= 1}
                         onClick={() =>
                           setActivityPage((p) => Math.max(1, p - 1))
@@ -1406,12 +1408,13 @@ export function ProfileView() {
                       >
                         <ChevronLeft className="h-3.5 w-3.5" />
                         <span>Previous</span>
-                      </button>
+                      </MotionActionButton>
                       <span className="px-2 text-xs font-semibold text-neutral-600 dark:text-neutral-300 tabular-nums">
                         Page {safeActivityPage} / {totalActivityPages}
                       </span>
-                      <button
+                      <MotionActionButton
                         type="button"
+                        motionPreset="subtle"
                         disabled={safeActivityPage >= totalActivityPages}
                         onClick={() =>
                           setActivityPage((p) =>
@@ -1422,7 +1425,7 @@ export function ProfileView() {
                       >
                         <span>Next</span>
                         <ChevronRight className="h-3.5 w-3.5" />
-                      </button>
+                      </MotionActionButton>
                     </div>
                   </div>
                 </>

@@ -23,6 +23,7 @@ import {
   Globe,
 } from 'lucide-react';
 import { CrosXLogo } from '@/components/shared/crosx-logo';
+import { MotionActionButton } from '@/components/ui/button';
 import {
   appendStoredAuthLoginAttempt,
   deriveDeviceIdentifier,
@@ -660,8 +661,9 @@ export default function CrosXLoginPage() {
                   onChange={(e) => setPassword(e.target.value)}
                   className="flex h-11 w-full bg-transparent pl-10 pr-10 py-2 font-mono text-xs text-[#111111] placeholder:text-neutral-400 focus:outline-none"
                 />
-                <button
+                <MotionActionButton
                   type="button"
+                  motionPreset="icon"
                   aria-label={showPassword ? 'Hide password' : 'Show password'}
                   onClick={() => setShowPassword((prev) => !prev)}
                   className="absolute right-3 top-1/2 -translate-y-1/2 inline-flex h-7 w-7 items-center justify-center rounded-full text-neutral-400 hover:bg-neutral-100 hover:text-[#111111] cursor-pointer transition-colors"
@@ -671,7 +673,7 @@ export default function CrosXLoginPage() {
                   ) : (
                     <Eye className="h-3.5 w-3.5" />
                   )}
-                </button>
+                </MotionActionButton>
                 <motion.span
                   data-testid="password-focus-underline"
                   initial={false}
@@ -691,8 +693,9 @@ export default function CrosXLoginPage() {
                 <span className="text-[11px] text-[#9CA3AF]">
                   CrosX Auth · TLS 1.3
                 </span>
-                <button
+                <MotionActionButton
                   type="button"
+                  motionPreset="subtle"
                   data-testid="forgot-password-link"
                   onClick={() => {
                     setRecoveryOpen((prev) => !prev);
@@ -701,7 +704,7 @@ export default function CrosXLoginPage() {
                   className="text-[11px] font-medium text-[#71717A] hover:text-[#D92D10] underline-offset-4 hover:underline transition-colors cursor-pointer"
                 >
                   {recoveryOpen ? 'Close recovery' : 'Forgot Password?'}
-                </button>
+                </MotionActionButton>
               </div>
 
               {/* Expandable Password Recovery Workflow Drawer */}
@@ -746,11 +749,12 @@ export default function CrosXLoginPage() {
                         </div>
                       ) : (
                         <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                          <button
+                          <MotionActionButton
                             type="button"
+                            motionPreset="default"
                             disabled={recoverySending}
                             onClick={handleForgotPassword}
-                            className="inline-flex h-8 items-center justify-center gap-1.5 rounded-full bg-gradient-to-r from-[#B9160A] via-[#DF2D0C] to-[#F35B1C] px-3.5 text-[11px] font-semibold text-white shadow-2xs hover:brightness-105 transition-all disabled:opacity-50 cursor-pointer"
+                            className="inline-flex h-8 items-center justify-center gap-1.5 rounded-full bg-gradient-to-r from-[#B9160A] via-[#DF2D0C] to-[#F35B1C] px-3.5 text-[11px] font-semibold text-white shadow-2xs hover:brightness-105 transition-[filter,opacity] disabled:opacity-50 cursor-pointer"
                           >
                             {recoverySending ? (
                               <>
@@ -763,7 +767,7 @@ export default function CrosXLoginPage() {
                                 <ArrowRight className="h-3 w-3" />
                               </>
                             )}
-                          </button>
+                          </MotionActionButton>
                           <Link
                             href={
                               email.trim()

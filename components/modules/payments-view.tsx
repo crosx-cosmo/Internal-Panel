@@ -13,7 +13,6 @@ import {
   Play,
   ShieldCheck,
   FileCheck2,
-  ArrowUpRight,
   Lock,
 } from 'lucide-react';
 import { toast } from 'sonner';

@@ -75,6 +75,9 @@ const TrackingPostBodySchema = z
     enforceIpWhitelist: z.boolean().optional(),
     signature: z.string().trim().max(256).optional(),
     sig: z.string().trim().max(256).optional(),
+    deviceId: z.string().trim().max(128).optional(),
+    device_id: z.string().trim().max(128).optional(),
+    gaid: z.string().trim().max(128).optional(),
     templateId: z.string().trim().max(128).optional(),
     userName: z.string().trim().max(160).optional(),
     leadEmail: z.string().trim().max(254).optional(),
@@ -220,6 +223,9 @@ export async function GET(req: NextRequest) {
         txnId,
         upiId,
         subId,
+        source: sp.get('source') || undefined,
+        deviceId: sp.get('device_id') || sp.get('deviceId') || undefined,
+        gaid: sp.get('gaid') || undefined,
         ip: meta.ip,
         clientIp: sp.get('ip') || sp.get('client_ip') || undefined,
         timestamp: sp.get('timestamp') || sp.get('ts') || undefined,
@@ -316,6 +322,9 @@ export async function GET(req: NextRequest) {
         sp.get('x') ||
         sp.get('sub1') ||
         undefined,
+      source: sp.get('source') || undefined,
+      deviceId: sp.get('device_id') || sp.get('deviceId') || undefined,
+      gaid: sp.get('gaid') || undefined,
       offerCode: sp.get('offer_code') || sp.get('offerCode') || undefined,
       callbackUrl: sp.get('callback_url') || sp.get('callbackUrl') || undefined,
       ip: meta.ip,
@@ -537,6 +546,12 @@ export async function POST(req: NextRequest) {
         body.subId || body.sub_id || body.x || body.sub1
           ? String(body.subId || body.sub_id || body.x || body.sub1)
           : undefined,
+      source: body.source ? String(body.source) : undefined,
+      deviceId:
+        body.deviceId || body.device_id
+          ? String(body.deviceId || body.device_id)
+          : undefined,
+      gaid: body.gaid ? String(body.gaid) : undefined,
       offerCode:
         body.offerCode || body.offer_code
           ? String(body.offerCode || body.offer_code)

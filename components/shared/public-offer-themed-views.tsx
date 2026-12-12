@@ -29,6 +29,7 @@ import {
 import type { TemplateRecord, TemplateField } from '@/lib/mock-data';
 import type { CustomReferralShortLinkConfig } from '@/app/api/tracker/context/route';
 import { Input, Label } from '@/components/ui/input';
+import { MotionActionButton } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/controls';
 import { ThemedSelect } from '@/components/ui/themed-select';
 import { CampaignLogoCircle } from '@/components/shared/campaign-logo-circle';
@@ -235,13 +236,14 @@ export function PublicOfferThemedView({
               </div>
             </div>
 
-            <button
+            <MotionActionButton
               type="button"
+              motionPreset="default"
               onClick={() =>
                 executeStealthDeepLinkRedirect(stealthDeepLinkToken, true)
               }
               className={cn(
-                'inline-flex w-full items-center justify-center gap-2.5 rounded-full px-5 py-3.5 text-xs font-bold text-white cursor-pointer transition-all',
+                'inline-flex w-full items-center justify-center gap-2.5 rounded-full px-5 py-3.5 text-xs font-bold text-white cursor-pointer transition-colors',
                 isDark
                   ? 'crosx-obsidian-pill-cta'
                   : isCobalt
@@ -251,7 +253,7 @@ export function PublicOfferThemedView({
             >
               <span>Open Offer Page Now</span>
               <ExternalLink className="h-4 w-4" />
-            </button>
+            </MotionActionButton>
           </motion.div>
         ) : (
           <motion.form
@@ -353,9 +355,10 @@ export function PublicOfferThemedView({
                   Quick tap handle:
                 </span>
                 {QUICK_UPI_HANDLES.map((handle) => (
-                  <button
+                  <MotionActionButton
                     key={handle}
                     type="button"
+                    motionPreset="subtle"
                     onClick={() => handleQuickApplyUpiHandle(handle)}
                     className={cn(
                       'rounded-lg border px-2 py-0.5 font-mono text-[10.5px] font-medium transition-colors cursor-pointer whitespace-nowrap',
@@ -367,7 +370,7 @@ export function PublicOfferThemedView({
                     )}
                   >
                     {handle}
-                  </button>
+                  </MotionActionButton>
                 ))}
               </div>
 

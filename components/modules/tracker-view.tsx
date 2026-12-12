@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo } from 'react';
 import {
   Radar,
   MousePointerClick,
@@ -54,9 +54,7 @@ export function TrackerView() {
   } = useCrosXStore();
 
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [runtimeOrigin, setRuntimeOrigin] = useState<string>(
-    'https://crosmo.crosx.in'
-  );
+  const canonicalOrigin = 'https://crosmo.crosx.in';
 
   // Create Tracker Modal State
   const [createModalOpen, setCreateModalOpen] = useState(false);
@@ -68,8 +66,8 @@ export function TrackerView() {
   const [trackingMethod, setTrackingMethod] = useState<TrackingMethod>('S2S');
 
   const shareableLinks = useMemo(
-    () => buildUniversalShareableTrackerLinks(runtimeOrigin),
-    [runtimeOrigin]
+    () => buildUniversalShareableTrackerLinks(canonicalOrigin),
+    [canonicalOrigin]
   );
 
   const universalKpis = useMemo(
@@ -110,6 +108,10 @@ export function TrackerView() {
     }
     if (!partnerSource.trim()) {
       toast.error('Enter a partner or referral source identifier');
+      return;
+    }
+    if (!selectedCampaign) {
+      toast.error('Create an active campaign before provisioning a tracker');
       return;
     }
 

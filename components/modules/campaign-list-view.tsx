@@ -12,7 +12,6 @@ import {
   Pause,
   Play,
   Trash2,
-  Sliders,
   Link2,
   ExternalLink,
   CheckCircle2,
@@ -22,7 +21,6 @@ import {
   Users,
   Send,
   ArrowLeft,
-  Sparkles,
 } from 'lucide-react';
 import { useCrosXStore } from '@/lib/store-context';
 import {
@@ -37,11 +35,13 @@ import {
   buildDefaultTemplatePreviewValues,
   validateTemplatePreviewSubmission,
   getSelectOptionsForTemplateField,
+  deduplicateSubmissions,
   type CampaignRecord,
 } from '@/lib/crosx-logic';
 import { DataTable } from '@/components/shared/data-table';
 import { StatusIndicator } from '@/components/shared/status-indicator';
-import { Button } from '@/components/ui/button';
+import { ConfirmActionDialog } from '@/components/shared/confirm-action-dialog';
+import { Button, MotionActionButton } from '@/components/ui/button';
 import { Input, Label } from '@/components/ui/input';
 import { ThemedSelect } from '@/components/ui/themed-select';
 import { Badge } from '@/components/ui/badge';
@@ -82,7 +82,6 @@ export function CampaignListView() {
     referrals,
     settings,
     updateCampaign,
-    duplicateCampaign,
     deleteCampaign,
     recordTrackedClick,
     addSubmission,
@@ -95,9 +94,18 @@ export function CampaignListView() {
   const [fullPageCampaignId, setFullPageCampaignId] = useState<string | null>(null);
   const [editingCampaign, setEditingCampaign] = useState<CampaignRecord | null>(null);
   const [deletingCampaign, setDeletingCampaign] = useState<CampaignRecord | null>(null);
+  const [pausingCampaign, setPausingCampaign] = useState<CampaignRecord | null>(null);
+  const [bulkPausePending, setBulkPausePending] = useState<{
+    ids: string[];
+    clear: () => void;
+  } | null>(null);
 
-  // Referrer Identity input for Referral Link generation
-  const [authorizedReferrerId, setAuthorizedReferrerId] = useState('PRT-204');
+  const deduplicatedSubmissions = useMemo(
+    () => deduplicateSubmissions(submissions, conversions),
+    [submissions, conversions]
+  );
+
+  const defaultAuthorizedReferrerId = 'PRT-204';
 
   // End-to-End Tracking & Live User Submission Modal State
   const [submissionModalCampaignId, setSubmissionModalCampaignId] = useState<string | null>(null);
@@ -229,7 +237,7 @@ export function CampaignListView() {
     const links = buildCampaignPermanentLinks(campaign, {
       templateExists: Boolean(boundTemplate),
       templateName: boundTemplate?.name ?? null,
-      referrerId: authorizedReferrerId,
+      referrerId: defaultAuthorizedReferrerId,
       rates: settings.exchangeRates,
       origin,
     });
@@ -463,13 +471,14 @@ export function CampaignListView() {
                 </div>
               )}
               <div>
-                <button
+                <MotionActionButton
                   type="button"
+                  motionPreset="subtle"
                   onClick={() => setFullPageCampaignId(c.id)}
                   className="font-semibold text-left text-slate-900 hover:text-[#D92D10] dark:text-white dark:hover:text-blue-400 cursor-pointer"
                 >
                   {c.name}
-                </button>
+                </MotionActionButton>
                 <div className="font-mono text-[11px] text-slate-400">
                   {c.offerId || c.id} · {c.trackingMethod || 'S2S'} · {c.templateId || 'No TPL'}
                 </div>
@@ -493,27 +502,41 @@ export function CampaignListView() {
         cell: ({ row }) => <StatusIndicator status={row.original.status} />,
       },
       {
-        accessorKey: 'clicks',
+        id: 'submissionCount',
         header: 'Submission',
+        accessorFn: (row) =>
+          deduplicatedSubmissions.filter((s) => s.campaignId === row.id).length,
         cell: ({ row }) => {
           const c = row.original;
-          const subCount = submissions.filter((s) => s.campaignId === c.id).length;
-          const displaySubmissionCount = subCount > 0 ? subCount : c.clicks;
+          const subCount = deduplicatedSubmissions.filter(
+            (s) => s.campaignId === c.id
+          ).length;
           return (
             <span className="font-mono font-medium tabular-nums text-slate-800 dark:text-slate-200">
-              {formatCompactNumber(displaySubmissionCount)}
+              {formatCompactNumber(subCount)}
             </span>
           );
         },
       },
       {
-        accessorKey: 'conversions',
+        id: 'conversionCount',
         header: 'Conversion',
+        accessorFn: (row) =>
+          conversions.filter(
+            (cv) =>
+              cv.campaignId === row.id &&
+              (cv.status || '').toLowerCase() === 'approved'
+          ).length,
         cell: ({ row }) => {
           const c = row.original;
+          const approvedCount = conversions.filter(
+            (cv) =>
+              cv.campaignId === c.id &&
+              (cv.status || '').toLowerCase() === 'approved'
+          ).length;
           return (
             <span className="font-mono font-semibold tabular-nums text-slate-800 dark:text-slate-200">
-              {formatCompactNumber(c.conversions)}
+              {formatCompactNumber(approvedCount)}
             </span>
           );
         },
@@ -588,15 +611,16 @@ export function CampaignListView() {
           const isActive = c.status === 'active';
           return (
             <div className="flex items-center gap-1.5">
-              <button
+              <MotionActionButton
                 type="button"
+                motionPreset="icon"
                 aria-label={`View ${c.name}`}
                 title={`View ${c.name}`}
                 onClick={() => setViewingCampaignId(c.id)}
-                className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-[#FFF3EB] text-[#D92D10] shadow-2xs transition-all duration-150 hover:bg-[#E03609] hover:text-white hover:shadow-[0_6px_14px_-3px_rgba(217,45,16,0.45)] dark:bg-[#EA4310]/15 dark:text-[#FB923C] dark:hover:bg-[#E03609] dark:hover:text-white cursor-pointer"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-[#FFF3EB] text-[#D92D10] shadow-2xs transition-colors duration-150 hover:bg-[#E03609] hover:text-white hover:shadow-[0_6px_14px_-3px_rgba(217,45,16,0.45)] dark:bg-[#EA4310]/15 dark:text-[#FB923C] dark:hover:bg-[#E03609] dark:hover:text-white cursor-pointer"
               >
                 <Eye className="h-4 w-4" />
-              </button>
+              </MotionActionButton>
 
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
@@ -609,65 +633,35 @@ export function CampaignListView() {
                     <MoreHorizontal className="h-4 w-4" />
                   </Button>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
-                  <DropdownMenuItem onClick={() => setViewingCampaignId(c.id)}>
-                    <Link2 className="h-3.5 w-3.5" />
-                    <span>Permanent Links Modal</span>
-                  </DropdownMenuItem>
-                  <DropdownMenuItem onClick={() => setFullPageCampaignId(c.id)}>
-                    <Eye className="h-3.5 w-3.5" />
-                    <span>Full Campaign Attribution View</span>
-                  </DropdownMenuItem>
-                  <DropdownMenuItem onClick={() => openLiveSubmissionModal(c)}>
-                    <ExternalLink className="h-3.5 w-3.5" />
-                    <span>Open User Submission Form</span>
-                  </DropdownMenuItem>
+                <DropdownMenuContent
+                  align="end"
+                  data-testid={`campaign-menu-${c.id}`}
+                >
                   <DropdownMenuItem
                     onClick={() => {
-                      setEditingWizardCampaignId(c.id);
-                      setActiveSection('campaign-create');
-                    }}
-                  >
-                    <Sliders className="h-3.5 w-3.5" />
-                    <span>Open in 6-Step Wizard V2</span>
-                  </DropdownMenuItem>
-                  <DropdownMenuItem onClick={() => setEditingCampaign(c)}>
-                    <Pencil className="h-3.5 w-3.5" />
-                    <span>Quick Edit</span>
-                  </DropdownMenuItem>
-                  <DropdownMenuItem
-                    onClick={() => {
-                      const copy = duplicateCampaign(c.id);
-                      if (copy) {
-                        toast.success(
-                          `Duplicated as ${copy.id} (Offer ID: ${copy.offerId})`
-                        );
+                      if (isActive) {
+                        setPausingCampaign(c);
+                      } else {
+                        updateCampaign(c.id, { status: 'active' });
+                        toast.success(`Campaign ${c.id} resumed`);
                       }
-                    }}
-                  >
-                    <Copy className="h-3.5 w-3.5" />
-                    <span>Duplicate</span>
-                  </DropdownMenuItem>
-                  <DropdownMenuItem
-                    onClick={() => {
-                      const nextStatus = isActive ? 'paused' : 'active';
-                      updateCampaign(c.id, { status: nextStatus });
-                      toast.success(
-                        `Campaign ${c.id} ${nextStatus === 'active' ? 'resumed' : 'paused'}`
-                      );
                     }}
                   >
                     {isActive ? (
                       <>
                         <Pause className="h-3.5 w-3.5" />
-                        <span>Pause Campaign</span>
+                        <span>Pause</span>
                       </>
                     ) : (
                       <>
                         <Play className="h-3.5 w-3.5" />
-                        <span>Resume Campaign</span>
+                        <span>Resume</span>
                       </>
                     )}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => setEditingCampaign(c)}>
+                    <Pencil className="h-3.5 w-3.5" />
+                    <span>Edit</span>
                   </DropdownMenuItem>
                   <DropdownMenuSeparator />
                   <DropdownMenuItem
@@ -685,13 +679,10 @@ export function CampaignListView() {
       },
     ],
     [
-      submissions,
-      duplicateCampaign,
+      deduplicatedSubmissions,
+      conversions,
       updateCampaign,
       settings.exchangeRates,
-      setEditingWizardCampaignId,
-      setActiveSection,
-      openLiveSubmissionModal,
     ]
   );
 
@@ -860,7 +851,7 @@ export function CampaignListView() {
 
   // Full Campaign Details & End-to-End Attribution View
   if (fullPageCampaign) {
-    const campaignSubmissions = submissions.filter(
+    const campaignSubmissions = deduplicatedSubmissions.filter(
       (s) => s.campaignId === fullPageCampaign.id
     );
     const campaignConversions = conversions.filter(
@@ -868,9 +859,6 @@ export function CampaignListView() {
     );
     const campaignClicks = clicks.filter(
       (clk) => clk.campaignId === fullPageCampaign.id
-    );
-    const campaignReferrals = referrals.filter(
-      (r) => r.campaignId === fullPageCampaign.id
     );
 
     return (
@@ -1147,8 +1135,14 @@ export function CampaignListView() {
           const unitInr = getCampaignUnitPayoutInINR(c, settings.exchangeRates);
           const refInr = getCampaignReferralPayoutInINR(c, settings.exchangeRates);
           const margins = calculateProfitMargins(advInr, unitInr, refInr);
-          const subCount = submissions.filter((s) => s.campaignId === c.id).length;
-          const displaySubmissionCount = subCount > 0 ? subCount : c.clicks;
+          const subCount = deduplicatedSubmissions.filter(
+            (s) => s.campaignId === c.id
+          ).length;
+          const approvedConvCount = conversions.filter(
+            (cv) =>
+              cv.campaignId === c.id &&
+              (cv.status || '').toLowerCase() === 'approved'
+          ).length;
 
           return (
             <motion.div
@@ -1181,13 +1175,14 @@ export function CampaignListView() {
                       </div>
                     )}
                     <div className="min-w-0">
-                      <button
+                      <MotionActionButton
                         type="button"
+                        motionPreset="subtle"
                         onClick={() => setFullPageCampaignId(c.id)}
                         className="truncate block text-left text-sm font-bold text-slate-900 group-hover:text-[#D92D10] dark:text-white dark:group-hover:text-[#FB7A24] transition-colors cursor-pointer"
                       >
                         {c.name}
-                      </button>
+                      </MotionActionButton>
                       <div className="mt-0.5 flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-slate-500 dark:text-slate-400">
                         <span>{c.offerId || c.id}</span>
                         <span>·</span>
@@ -1212,7 +1207,7 @@ export function CampaignListView() {
                       Conv / Sub
                     </div>
                     <div className="mt-0.5 font-mono font-bold text-slate-900 dark:text-white tabular-nums">
-                      {formatCompactNumber(c.conversions)} / {formatCompactNumber(displaySubmissionCount)}
+                      {formatCompactNumber(approvedConvCount)} / {formatCompactNumber(subCount)}
                     </div>
                   </div>
                   <div>
@@ -1306,11 +1301,10 @@ export function CampaignListView() {
             label: 'Pause Selected',
             variant: 'outline',
             onExecute: (rows, clear) => {
-              rows.forEach((r) =>
-                updateCampaign(String(r.id), { status: 'paused' })
-              );
-              toast.success(`Paused ${rows.length} campaign(s)`);
-              clear();
+              setBulkPausePending({
+                ids: rows.map((r) => String(r.id)),
+                clear,
+              });
             },
           },
           {
@@ -1519,44 +1513,71 @@ export function CampaignListView() {
         </DialogContent>
       </Dialog>
 
-      {/* Delete Confirmation Modal */}
-      <Dialog
+      {/* Pause Single Campaign Confirmation Modal */}
+      <ConfirmActionDialog
+        open={!!pausingCampaign}
+        onOpenChange={(open) => !open && setPausingCampaign(null)}
+        variant="warning"
+        title={`Pause campaign ${pausingCampaign?.id ?? ''}?`}
+        description="Pausing stops new submissions and pauses live tracking intake for this campaign until resumed."
+        itemSummary={
+          pausingCampaign
+            ? `${pausingCampaign.name} (${pausingCampaign.offerId || pausingCampaign.id})`
+            : undefined
+        }
+        confirmLabel="Pause Campaign"
+        onConfirm={() => {
+          if (!pausingCampaign) return;
+          updateCampaign(pausingCampaign.id, { status: 'paused' });
+          toast.success(`Campaign ${pausingCampaign.id} paused`);
+          setPausingCampaign(null);
+        }}
+      />
+
+      {/* Bulk Pause Confirmation Modal */}
+      <ConfirmActionDialog
+        open={!!bulkPausePending}
+        onOpenChange={(open) => !open && setBulkPausePending(null)}
+        variant="warning"
+        title={`Pause ${bulkPausePending?.ids.length ?? 0} selected campaign(s)?`}
+        description="Selected campaigns will immediately stop accepting new user submissions until resumed."
+        itemSummary={
+          bulkPausePending
+            ? `Campaign IDs: ${bulkPausePending.ids.join(', ')}`
+            : undefined
+        }
+        confirmLabel="Pause Selected"
+        onConfirm={() => {
+          if (!bulkPausePending) return;
+          bulkPausePending.ids.forEach((id) =>
+            updateCampaign(id, { status: 'paused' })
+          );
+          toast.success(`Paused ${bulkPausePending.ids.length} campaign(s)`);
+          bulkPausePending.clear();
+          setBulkPausePending(null);
+        }}
+      />
+
+      {/* Delete Campaign Confirmation Modal */}
+      <ConfirmActionDialog
         open={!!deletingCampaign}
         onOpenChange={(open) => !open && setDeletingCampaign(null)}
-      >
-        <DialogContent>
-          {deletingCampaign && (
-            <>
-              <DialogHeader>
-                <DialogTitle>Delete Campaign {deletingCampaign.id}?</DialogTitle>
-                <DialogDescription>
-                  This will permanently remove &ldquo;{deletingCampaign.name}&rdquo; ({deletingCampaign.offerId}) and halt any active tracking redirects.
-                </DialogDescription>
-              </DialogHeader>
-              <DialogFooter>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setDeletingCampaign(null)}
-                >
-                  Cancel
-                </Button>
-                <Button
-                  variant="destructive"
-                  size="sm"
-                  onClick={() => {
-                    deleteCampaign(deletingCampaign.id);
-                    toast.success(`Deleted campaign ${deletingCampaign.id}`);
-                    setDeletingCampaign(null);
-                  }}
-                >
-                  Confirm Delete
-                </Button>
-              </DialogFooter>
-            </>
-          )}
-        </DialogContent>
-      </Dialog>
+        variant="danger"
+        title={`Delete campaign ${deletingCampaign?.id ?? ''}?`}
+        description="This permanently removes the campaign and halts all associated tracking links. This action cannot be undone."
+        itemSummary={
+          deletingCampaign
+            ? `${deletingCampaign.name} (${deletingCampaign.offerId || deletingCampaign.id})`
+            : undefined
+        }
+        confirmLabel="Delete Campaign"
+        onConfirm={() => {
+          if (!deletingCampaign) return;
+          deleteCampaign(deletingCampaign.id);
+          toast.success(`Deleted campaign ${deletingCampaign.id}`);
+          setDeletingCampaign(null);
+        }}
+      />
     </div>
   );
 }

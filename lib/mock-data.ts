@@ -62,12 +62,19 @@ export interface ClickRecord {
 export interface ConversionRecord {
   id: string;
   conversionId: string;
+  submissionId?: string;
   clickId: string;
   campaignId: string;
   offerId: string;
+  /** Client-provided Offer ID received from advertiser postback (&offer_id={offer_id}), distinct from internal campaignId */
+  clientOfferId?: string;
   campaignName: string;
   source: string;
   subId?: string;
+  txnId?: string;
+  signature?: string;
+  deviceId?: string;
+  gaid?: string;
   eventType: string;
   /** Payout amount in sourceCurrency (or INR when sourceCurrency === 'INR') */
   payout: number;
@@ -206,7 +213,7 @@ export const INITIAL_POSTBACK_CONFIG: GlobalPostbackConfig = {
   enabled: true,
   endpointId: 'EP-MASTER-V2',
   canonicalIngestUrl: 'https://crosmo.crosx.in/api/tracking/engine',
-  url: 'https://crosmo.crosx.in/api/tracking/engine?click_id={c}&sub_id={x}&event={event}&payout={payout}&ip={ip}&timestamp={timestamp}',
+  url: 'https://crosmo.crosx.in/api/tracking/engine?click_id={c}&sub_id={x}&offer_id={offer_id}&event={event}&payout={payout}&txn_id={txn_id}&sig={sig}&source={source}&device_id={device_id}&gaid={gaid}&ip={ip}&timestamp={timestamp}',
   method: 'POST',
   timeoutMs: 3500,
   retryAttempts: 3,
@@ -260,8 +267,14 @@ export const INITIAL_POSTBACK_CONFIG: GlobalPostbackConfig = {
   parameters: [
     { key: 'click_id', macro: '{c}', enabled: true },
     { key: 'sub_id', macro: '{x}', enabled: true },
+    { key: 'offer_id', macro: '{offer_id}', enabled: true },
     { key: 'event', macro: '{event}', enabled: true },
     { key: 'payout', macro: '{payout}', enabled: true },
+    { key: 'txn_id', macro: '{txn_id}', enabled: true },
+    { key: 'sig', macro: '{sig}', enabled: true },
+    { key: 'source', macro: '{source}', enabled: true },
+    { key: 'device_id', macro: '{device_id}', enabled: true },
+    { key: 'gaid', macro: '{gaid}', enabled: true },
     { key: 'ip', macro: '{ip}', enabled: true },
     { key: 'timestamp', macro: '{timestamp}', enabled: true },
   ],

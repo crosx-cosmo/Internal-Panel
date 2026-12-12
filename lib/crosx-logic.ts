@@ -568,19 +568,532 @@ export function isCampaignScheduleActive(
   return true;
 }
 
+export interface DeduplicatableSubmissionLike {
+  id: string;
+  campaignId?: string;
+  clickId?: string | null;
+  leadEmail?: string | null;
+  userData?: Record<string, string | number | boolean>;
+  status?: string;
+  timestamp?: string;
+}
+
+export interface LedgerConversionLike {
+  id?: string;
+  conversionId?: string;
+  submissionId?: string;
+  campaignId: string;
+  clickId: string;
+  status: string;
+  revenue?: number;
+  payout?: number;
+  sourceCurrency?: string;
+  exchangeRateToInr?: number;
+  timestamp?: string;
+}
+
+/**
+ * Extracts a stable, normalized user key for submission deduplication within a campaign.
+ * Priority: UPI ID -> UPI Hash -> Click ID -> Email -> Phone/Mobile -> Submission ID.
+ */
+export function buildSubmissionDeduplicationKey(
+  submission: DeduplicatableSubmissionLike
+): string {
+  const campKey = (submission.campaignId || '').trim().toLowerCase() || '_global';
+  const rawUpi = String(submission.userData?.upi_id || '')
+    .trim()
+    .toLowerCase();
+  const rawHash = String(submission.userData?.upi_hash || '')
+    .trim()
+    .toLowerCase();
+  const rawClick = (submission.clickId || '').trim().toLowerCase();
+  const rawEmail = (submission.leadEmail || '').trim().toLowerCase();
+  const rawPhone = String(
+    submission.userData?.mobile ||
+      submission.userData?.phone ||
+      submission.userData?.mobile_number ||
+      ''
+  )
+    .replace(/\D/g, '')
+    .trim();
+
+  const userIdentity =
+    (rawUpi && rawUpi !== '—' ? `upi:${rawUpi}` : '') ||
+    (rawHash && rawHash !== '—' ? `hash:${rawHash}` : '') ||
+    (rawClick && rawClick !== '—' ? `clk:${rawClick}` : '') ||
+    (rawEmail && rawEmail !== '—' && rawEmail !== 'unknown@lead.local'
+      ? `email:${rawEmail}`
+      : '') ||
+    (rawPhone.length >= 7 ? `phone:${rawPhone}` : '') ||
+    `id:${submission.id}`;
+
+  return `${campKey}::${userIdentity}`;
+}
+
+/**
+ * Deduplicates repeat submissions from the same user on the same campaign.
+ * If multiple submissions exist for the same (campaignId, user), keeps the
+ * earliest recorded submission (or the one explicitly linked to a conversion).
+ */
+export function deduplicateSubmissions<T extends DeduplicatableSubmissionLike>(
+  submissions: T[],
+  conversions?: LedgerConversionLike[]
+): T[] {
+  if (!Array.isArray(submissions) || submissions.length === 0) return [];
+
+  const linkedSubIds = new Set<string>();
+  if (Array.isArray(conversions)) {
+    for (const conv of conversions) {
+      if (
+        (conv.status || '').toLowerCase() === 'approved' &&
+        conv.submissionId
+      ) {
+        linkedSubIds.add(conv.submissionId);
+      }
+    }
+  }
+
+  const chosenByKey = new Map<string, T>();
+  const orderKeys: string[] = [];
+
+  for (const sub of submissions) {
+    const key = buildSubmissionDeduplicationKey(sub);
+    const existing = chosenByKey.get(key);
+    if (!existing) {
+      chosenByKey.set(key, sub);
+      orderKeys.push(key);
+      continue;
+    }
+
+    // Prefer explicitly conversion-linked submission, otherwise keep earliest timestamp
+    const existingLinked = linkedSubIds.has(existing.id);
+    const candidateLinked = linkedSubIds.has(sub.id);
+    if (candidateLinked && !existingLinked) {
+      chosenByKey.set(key, sub);
+      continue;
+    }
+    if (existingLinked && !candidateLinked) {
+      continue;
+    }
+
+    const existingMs = Date.parse(existing.timestamp || '');
+    const candidateMs = Date.parse(sub.timestamp || '');
+    if (
+      Number.isFinite(candidateMs) &&
+      (!Number.isFinite(existingMs) || candidateMs < existingMs)
+    ) {
+      chosenByKey.set(key, sub);
+    }
+  }
+
+  return orderKeys
+    .map((key) => chosenByKey.get(key))
+    .filter((item): item is T => Boolean(item));
+}
+
+/**
+ * Strict 1:1 mapping from approved conversions to submissions.
+ * Guarantees that a single conversion event can NEVER mark more than one
+ * submission as verified — even if duplicate submissions exist in historical data.
+ */
+export function mapConversionsToSubmissionsOneToOne<
+  TSub extends DeduplicatableSubmissionLike,
+  TConv extends LedgerConversionLike
+>(submissions: TSub[], conversions: TConv[]): Map<string, TConv> {
+  const result = new Map<string, TConv>();
+  if (!Array.isArray(submissions) || !Array.isArray(conversions)) {
+    return result;
+  }
+
+  const approvedConversions = conversions.filter(
+    (c) => (c.status || '').toLowerCase() === 'approved'
+  );
+  if (approvedConversions.length === 0 || submissions.length === 0) {
+    return result;
+  }
+
+  const usedConvKeys = new Set<string>();
+  const getConvKey = (conv: TConv, idx: number): string =>
+    conv.id || conv.conversionId || `conv_idx_${idx}`;
+
+  // Sort submissions chronologically (earliest first) so first valid submission claims conversion
+  const sortedSubs = [...submissions].sort((a, b) => {
+    const aMs = Date.parse(a.timestamp || '');
+    const bMs = Date.parse(b.timestamp || '');
+    if (Number.isFinite(aMs) && Number.isFinite(bMs)) return aMs - bMs;
+    return 0;
+  });
+
+  // Pass 1: Exact explicit submissionId link
+  for (let i = 0; i < approvedConversions.length; i++) {
+    const conv = approvedConversions[i];
+    if (!conv.submissionId) continue;
+    const convKey = getConvKey(conv, i);
+    if (usedConvKeys.has(convKey)) continue;
+    const matchedSub = sortedSubs.find(
+      (s) => s.id === conv.submissionId && !result.has(s.id)
+    );
+    if (matchedSub) {
+      result.set(matchedSub.id, conv);
+      usedConvKeys.add(convKey);
+    }
+  }
+
+  // Pass 2: Match remaining approved conversions 1:1 by (campaignId, clickId / UPI)
+  for (let i = 0; i < approvedConversions.length; i++) {
+    const conv = approvedConversions[i];
+    const convKey = getConvKey(conv, i);
+    if (usedConvKeys.has(convKey)) continue;
+    const convClick = (conv.clickId || '').trim().toLowerCase();
+    if (!convClick || convClick === '—') continue;
+
+    const matchedSub = sortedSubs.find((s) => {
+      if (result.has(s.id)) return false;
+      if (s.campaignId !== conv.campaignId) return false;
+      const subClick = (s.clickId || '').trim().toLowerCase();
+      const subUpi = String(s.userData?.upi_id || '')
+        .trim()
+        .toLowerCase();
+      return (
+        (Boolean(subClick) && subClick !== '—' && convClick === subClick) ||
+        (Boolean(subUpi) && convClick === subUpi)
+      );
+    });
+
+    if (matchedSub) {
+      result.set(matchedSub.id, conv);
+      usedConvKeys.add(convKey);
+    }
+  }
+
+  return result;
+}
+
+/**
+ * Reconciles every campaign's live aggregate counters (conversions, revenue, payoutTotal, clicks)
+ * directly from the deduplicated submission ledger and approved conversion ledger.
+ */
+export function reconcileCampaignMetricsFromLedger(
+  campaigns: CampaignRecord[],
+  submissions: DeduplicatableSubmissionLike[],
+  conversions: LedgerConversionLike[],
+  rates: Record<string, number | undefined> = DEFAULT_EXCHANGE_RATES_TO_INR
+): CampaignRecord[] {
+  const dedupSubs = deduplicateSubmissions(submissions, conversions);
+  const subsByCampaign = new Map<string, number>();
+  for (const sub of dedupSubs) {
+    if (!sub.campaignId) continue;
+    subsByCampaign.set(
+      sub.campaignId,
+      (subsByCampaign.get(sub.campaignId) || 0) + 1
+    );
+  }
+
+  const convStatsByCampaign = new Map<
+    string,
+    { count: number; revenueInr: number; payoutInr: number }
+  >();
+  for (const conv of conversions) {
+    if ((conv.status || '').toLowerCase() !== 'approved') continue;
+    const entry = convStatsByCampaign.get(conv.campaignId) || {
+      count: 0,
+      revenueInr: 0,
+      payoutInr: 0,
+    };
+    const currency = (conv.sourceCurrency || 'INR') as SupportedCurrency;
+    const rateOverride =
+      currency === 'INR'
+        ? 1
+        : conv.exchangeRateToInr && conv.exchangeRateToInr > 0
+          ? conv.exchangeRateToInr
+          : rates[currency];
+    const effectiveRates = rateOverride
+      ? { ...rates, [currency]: rateOverride }
+      : rates;
+    const revInr = convertToINR(Number(conv.revenue) || 0, currency, effectiveRates).amountInInr;
+    const payInr = convertToINR(Number(conv.payout) || 0, currency, effectiveRates).amountInInr;
+    entry.count += 1;
+    entry.revenueInr = roundPaise(entry.revenueInr + revInr);
+    entry.payoutInr = roundPaise(entry.payoutInr + payInr);
+    convStatsByCampaign.set(conv.campaignId, entry);
+  }
+
+  return campaigns.map((camp) => {
+    const subCount = subsByCampaign.get(camp.id) || 0;
+    const convStats = convStatsByCampaign.get(camp.id) || {
+      count: 0,
+      revenueInr: 0,
+      payoutInr: 0,
+    };
+    const campRate =
+      camp.currency === 'INR'
+        ? 1
+        : rates[camp.currency] || camp.exchangeRateToInr || 1;
+    const reconciledRevenue =
+      campRate > 0 ? roundPaise(convStats.revenueInr / campRate) : 0;
+    const reconciledPayout =
+      campRate > 0 ? roundPaise(convStats.payoutInr / campRate) : 0;
+
+    return {
+      ...camp,
+      clicks: subCount,
+      conversions: convStats.count,
+      revenue: reconciledRevenue,
+      payoutTotal: reconciledPayout,
+    };
+  });
+}
+
+const MONTH_LABELS = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+] as const;
+
+const DAY_LABELS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
+
+export interface RealSubmissionConversionPoint {
+  month: string;
+  submissions: number;
+  conversions: number;
+  total: number;
+}
+
+/**
+ * Aggregates real deduplicated submissions and real approved conversions into
+ * chart buckets based solely on actual record timestamps. Returns exact 0 when
+ * a bucket has no records — zero placeholder or synthetic counts.
+ */
+export function buildMonthlySubmissionConversionSeries(
+  submissions: DeduplicatableSubmissionLike[],
+  conversions: LedgerConversionLike[],
+  periodMode: 'Monthly' | 'Weekly' | 'Yearly' = 'Monthly',
+  referenceDate: Date = new Date()
+): RealSubmissionConversionPoint[] {
+  const dedupSubs = deduplicateSubmissions(submissions, conversions);
+  const approvedConvs = conversions.filter(
+    (c) => (c.status || '').toLowerCase() === 'approved'
+  );
+
+  if (periodMode === 'Weekly') {
+    const buckets: { key: string; label: string; submissions: number; conversions: number }[] = [];
+    const base = new Date(referenceDate);
+    base.setHours(0, 0, 0, 0);
+    for (let offset = 6; offset >= 0; offset--) {
+      const d = new Date(base);
+      d.setDate(base.getDate() - offset);
+      const key = `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+      buckets.push({
+        key,
+        label: `${DAY_LABELS[d.getDay()]} ${d.getDate()}`,
+        submissions: 0,
+        conversions: 0,
+      });
+    }
+    const map = new Map(buckets.map((b) => [b.key, b]));
+    for (const s of dedupSubs) {
+      const ms = Date.parse(s.timestamp || '');
+      if (!Number.isFinite(ms)) continue;
+      const d = new Date(ms);
+      const b = map.get(`${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`);
+      if (b) b.submissions += 1;
+    }
+    for (const c of approvedConvs) {
+      const ms = Date.parse(c.timestamp || '');
+      if (!Number.isFinite(ms)) continue;
+      const d = new Date(ms);
+      const b = map.get(`${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`);
+      if (b) b.conversions += 1;
+    }
+    return buckets.map((b) => ({
+      month: b.label,
+      submissions: b.submissions,
+      conversions: b.conversions,
+      total: b.submissions + b.conversions,
+    }));
+  }
+
+  if (periodMode === 'Yearly') {
+    const yearsSet = new Set<number>();
+    const currentYear = referenceDate.getFullYear();
+    for (let y = currentYear - 3; y <= currentYear; y++) {
+      yearsSet.add(y);
+    }
+    for (const s of dedupSubs) {
+      const ms = Date.parse(s.timestamp || '');
+      if (Number.isFinite(ms)) yearsSet.add(new Date(ms).getFullYear());
+    }
+    for (const c of approvedConvs) {
+      const ms = Date.parse(c.timestamp || '');
+      if (Number.isFinite(ms)) yearsSet.add(new Date(ms).getFullYear());
+    }
+    const years = Array.from(yearsSet).sort((a, b) => a - b);
+    const map = new Map(
+      years.map((y) => [y, { submissions: 0, conversions: 0 }])
+    );
+    for (const s of dedupSubs) {
+      const ms = Date.parse(s.timestamp || '');
+      if (!Number.isFinite(ms)) continue;
+      const entry = map.get(new Date(ms).getFullYear());
+      if (entry) entry.submissions += 1;
+    }
+    for (const c of approvedConvs) {
+      const ms = Date.parse(c.timestamp || '');
+      if (!Number.isFinite(ms)) continue;
+      const entry = map.get(new Date(ms).getFullYear());
+      if (entry) entry.conversions += 1;
+    }
+    return years.map((y) => {
+      const e = map.get(y)!;
+      return {
+        month: String(y),
+        submissions: e.submissions,
+        conversions: e.conversions,
+        total: e.submissions + e.conversions,
+      };
+    });
+  }
+
+  // Monthly (Jan–Dec of latest active year or current year)
+  let targetYear = referenceDate.getFullYear();
+  const timestamps = [
+    ...dedupSubs.map((s) => Date.parse(s.timestamp || '')),
+    ...approvedConvs.map((c) => Date.parse(c.timestamp || '')),
+  ].filter((ms) => Number.isFinite(ms));
+  if (timestamps.length > 0) {
+    const latestYear = new Date(Math.max(...timestamps)).getFullYear();
+    targetYear = latestYear;
+  }
+
+  const monthly = MONTH_LABELS.map((month) => ({
+    month,
+    submissions: 0,
+    conversions: 0,
+    total: 0,
+  }));
+
+  for (const s of dedupSubs) {
+    const ms = Date.parse(s.timestamp || '');
+    if (!Number.isFinite(ms)) continue;
+    const d = new Date(ms);
+    if (d.getFullYear() !== targetYear) continue;
+    monthly[d.getMonth()].submissions += 1;
+  }
+
+  for (const c of approvedConvs) {
+    const ms = Date.parse(c.timestamp || '');
+    if (!Number.isFinite(ms)) continue;
+    const d = new Date(ms);
+    if (d.getFullYear() !== targetYear) continue;
+    monthly[d.getMonth()].conversions += 1;
+  }
+
+  return monthly.map((m) => ({
+    ...m,
+    total: m.submissions + m.conversions,
+  }));
+}
+
+export interface CategoryMonthlyRevenueSeries {
+  category: string;
+  color: string;
+  totalRevenueInr: number;
+  points: { monthIndex: number; month: string; value: number }[];
+}
+
+/**
+ * Aggregates real approved conversion revenue (in INR) by campaign category and month.
+ * Zero synthetic wave distributions — only actual conversion timestamps and amounts.
+ */
+export function buildMonthlyCategoryRevenueScatter(
+  campaigns: CampaignRecord[],
+  conversions: LedgerConversionLike[],
+  rates: Record<string, number | undefined> = DEFAULT_EXCHANGE_RATES_TO_INR,
+  palette: string[] = ['#7C6BFF', '#2DD4BF', '#FB923C'],
+  referenceDate: Date = new Date()
+): CategoryMonthlyRevenueSeries[] {
+  const approvedConvs = conversions.filter(
+    (c) => (c.status || '').toLowerCase() === 'approved'
+  );
+  const campById = new Map(campaigns.map((c) => [c.id, c]));
+
+  let targetYear = referenceDate.getFullYear();
+  const convTimestamps = approvedConvs
+    .map((c) => Date.parse(c.timestamp || ''))
+    .filter((ms) => Number.isFinite(ms));
+  if (convTimestamps.length > 0) {
+    targetYear = new Date(Math.max(...convTimestamps)).getFullYear();
+  }
+
+  const byCategory = new Map<string, number[]>();
+  const totalsByCategory = new Map<string, number>();
+
+  for (const conv of approvedConvs) {
+    const camp = campById.get(conv.campaignId);
+    const category = camp?.category || 'General';
+    const currency = (conv.sourceCurrency || camp?.currency || 'INR') as SupportedCurrency;
+    const rateOverride =
+      currency === 'INR'
+        ? 1
+        : conv.exchangeRateToInr && conv.exchangeRateToInr > 0
+          ? conv.exchangeRateToInr
+          : rates[currency];
+    const effectiveRates = rateOverride
+      ? { ...rates, [currency]: rateOverride }
+      : rates;
+    const revInr = convertToINR(Number(conv.revenue) || 0, currency, effectiveRates).amountInInr;
+
+    if (!byCategory.has(category)) {
+      byCategory.set(category, Array(12).fill(0));
+    }
+    const ms = Date.parse(conv.timestamp || '');
+    if (Number.isFinite(ms)) {
+      const d = new Date(ms);
+      if (d.getFullYear() === targetYear) {
+        const arr = byCategory.get(category)!;
+        arr[d.getMonth()] = roundPaise(arr[d.getMonth()] + revInr);
+      }
+    }
+    totalsByCategory.set(
+      category,
+      roundPaise((totalsByCategory.get(category) || 0) + revInr)
+    );
+  }
+
+  const ranked = Array.from(totalsByCategory.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 3);
+
+  return ranked.map(([category, totalRevenueInr], idx) => {
+    const monthlyArr = byCategory.get(category) || Array(12).fill(0);
+    return {
+      category,
+      color: palette[idx % palette.length],
+      totalRevenueInr,
+      points: MONTH_LABELS.map((month, monthIndex) => ({
+        monthIndex,
+        month,
+        value: Math.round(monthlyArr[monthIndex] || 0),
+      })),
+    };
+  });
+}
+
 export function calculateDashboardKPIs(
   campaigns: CampaignRecord[],
   rates: Record<string, number | undefined> = DEFAULT_EXCHANGE_RATES_TO_INR,
   options?: {
-    submissions?: { id: string; campaignId?: string }[];
-    conversions?: {
-      id?: string;
-      conversionId?: string;
-      status: string;
-      payout?: number;
-      sourceCurrency?: string;
-      exchangeRateToInr?: number;
-    }[];
+    submissions?: DeduplicatableSubmissionLike[];
+    conversions?: LedgerConversionLike[];
     referenceDate?: Date;
   }
 ): DashboardKPIs {
@@ -594,25 +1107,58 @@ export function calculateDashboardKPIs(
   let totalConversions = 0;
   let totalPayoutInr = 0;
 
-  for (const c of campaigns) {
-    totalRevenueInr = roundPaise(totalRevenueInr + getCampaignRevenueInINR(c, rates));
-    totalPayoutInr = roundPaise(totalPayoutInr + getCampaignPayoutTotalInINR(c, rates));
-    totalClicks += c.clicks;
-    totalConversions += c.conversions;
+  // When live conversion ledger is passed, compute conversions, revenue, and payout
+  // directly from approved conversions so rejecting or deleting a conversion updates
+  // every KPI immediately.
+  if (Array.isArray(options?.conversions)) {
+    for (const conv of options.conversions) {
+      if ((conv.status || '').toLowerCase() !== 'approved') continue;
+      const currency = (conv.sourceCurrency || 'INR') as SupportedCurrency;
+      const rateOverride =
+        currency === 'INR'
+          ? 1
+          : conv.exchangeRateToInr && conv.exchangeRateToInr > 0
+            ? conv.exchangeRateToInr
+            : rates[currency];
+      const effectiveRates = rateOverride
+        ? { ...rates, [currency]: rateOverride }
+        : rates;
+      totalRevenueInr = roundPaise(
+        totalRevenueInr +
+          convertToINR(Number(conv.revenue) || 0, currency, effectiveRates).amountInInr
+      );
+      totalPayoutInr = roundPaise(
+        totalPayoutInr +
+          convertToINR(Number(conv.payout) || 0, currency, effectiveRates).amountInInr
+      );
+      totalConversions += 1;
+    }
+  } else {
+    for (const c of campaigns) {
+      totalRevenueInr = roundPaise(totalRevenueInr + getCampaignRevenueInINR(c, rates));
+      totalPayoutInr = roundPaise(totalPayoutInr + getCampaignPayoutTotalInINR(c, rates));
+      totalClicks += c.clicks;
+      totalConversions += c.conversions;
+    }
   }
 
-  // Deduplicate submissions by submission ID
-  const uniqueSubmissionCount = options?.submissions
-    ? new Set(options.submissions.map((s) => s.id)).size
+  // Deduplicate submissions per (campaignId, user) so duplicate submissions are never double-counted
+  const uniqueSubmissionCount = Array.isArray(options?.submissions)
+    ? deduplicateSubmissions(options.submissions, options.conversions).length
     : 0;
 
+  // Denominator: use deduplicated submissions when submissions ledger is supplied; fallback to clicks for legacy callers
+  const denominator = Array.isArray(options?.submissions)
+    ? uniqueSubmissionCount
+    : totalClicks;
+
   const conversionRate =
-    totalClicks > 0 ? roundPaise((totalConversions / totalClicks) * 100) : 0;
+    denominator > 0 ? roundPaise((totalConversions / denominator) * 100) : 0;
   const netMargin =
     totalRevenueInr > 0
       ? Number((((totalRevenueInr - totalPayoutInr) / totalRevenueInr) * 100).toFixed(1))
       : 0;
-  const epc = totalClicks > 0 ? roundPaise(totalRevenueInr / totalClicks) : 0;
+  const epc = denominator > 0 ? roundPaise(totalRevenueInr / denominator) : 0;
 
   return {
     totalCampaigns,
@@ -621,7 +1167,9 @@ export function calculateDashboardKPIs(
     totalPayout: totalPayoutInr,
     totalPayment: totalPayoutInr,
     totalSubmissions: uniqueSubmissionCount,
-    totalClicks,
+    totalClicks: Array.isArray(options?.submissions)
+      ? uniqueSubmissionCount
+      : totalClicks,
     totalConversions,
     conversionRate,
     netMargin,
@@ -1468,8 +2016,8 @@ export function buildTrackingLookupIndex<
 /**
  * Builds the final Advertiser Destination Redirect URL upon User Campaign Form Submission.
  * High-speed single-pass macro engine:
- * - Click ID ({c} / {click_id} / click_id) = User's normalized UPI ID
- * - Sub ID ({x} / {sub_id} / sub_id) = Referral ID (or 'direct' when unreferred)
+ * - Sends ONLY Click ID (c / click_id = User's normalized UPI ID) and Sub ID (x / sub_id = Referral ID or 'direct').
+ * - NEVER injects internal campaign_id, offer_id, event, or extra parameters; preserves all client URL params untouched.
  */
 export function buildAdvertiserRedirectUrl(
   campaign: Pick<
@@ -1494,9 +2042,6 @@ export function buildAdvertiserRedirectUrl(
 
   const encodedUpi = encodeURIComponent(cleanUpi);
   const encodedRef = encodeURIComponent(cleanRefId);
-  const encodedOffer = encodeURIComponent(offerId);
-  const encodedCampaignId = encodeURIComponent(campaign.id);
-  const tsStr = String(Date.now());
 
   let hadClickMacro = false;
   let hadSubMacro = false;
@@ -1517,15 +2062,8 @@ export function buildAdvertiserRedirectUrl(
         case 'referrer_id':
           hadSubMacro = true;
           return encodedRef;
-        case 'offer_id':
-          return encodedOffer;
-        case 'campaign_id':
-          return encodedCampaignId;
-        case 'event':
-          return 'click';
-        case 'timestamp':
-          return tsStr;
         default:
+          // Never overwrite client-side tokens or inject CrosX internal IDs
           return _match;
       }
     }
@@ -1538,17 +2076,17 @@ export function buildAdvertiserRedirectUrl(
   try {
     const parsed = new URL(resolved);
     if (!hadClickMacro) {
-      if (parsed.searchParams.has('c')) {
-        parsed.searchParams.set('c', cleanUpi);
-      } else {
+      if (parsed.searchParams.has('click_id')) {
         parsed.searchParams.set('click_id', cleanUpi);
+      } else {
+        parsed.searchParams.set('c', cleanUpi);
       }
     }
     if (!hadSubMacro) {
-      if (parsed.searchParams.has('x')) {
-        parsed.searchParams.set('x', cleanRefId);
-      } else {
+      if (parsed.searchParams.has('sub_id')) {
         parsed.searchParams.set('sub_id', cleanRefId);
+      } else {
+        parsed.searchParams.set('x', cleanRefId);
       }
     }
     return parsed.toString();
@@ -1556,10 +2094,10 @@ export function buildAdvertiserRedirectUrl(
     const sep = resolved.includes('?') ? '&' : '?';
     const extra: string[] = [];
     if (!hadClickMacro) {
-      extra.push(`click_id=${encodedUpi}`);
+      extra.push(`c=${encodedUpi}`);
     }
     if (!hadSubMacro) {
-      extra.push(`sub_id=${encodedRef}`);
+      extra.push(`x=${encodedRef}`);
     }
     return extra.length > 0 ? `${resolved}${sep}${extra.join('&')}` : resolved;
   }
@@ -2342,21 +2880,29 @@ export function filterConfirmedConversionLedger<
 
 /**
  * Derives the Submission display status strictly from recorded conversions:
- * - 'verified' (Green dot) ONLY when an approved conversion matches this submission.
+ * - 'verified' (Green dot) ONLY when an approved conversion maps 1:1 to this submission.
  * - 'pending' (Yellow dot) when no conversion exists yet or when its conversion was rejected/chargebacked.
  */
 export function resolveSubmissionConversionStatus(
   submission: {
+    id?: string;
     campaignId: string;
     clickId?: string | null;
     userData?: Record<string, string | number | boolean>;
   },
   conversions: {
+    id?: string;
+    conversionId?: string;
+    submissionId?: string;
     campaignId: string;
     clickId: string;
     status: string;
-  }[]
+  }[],
+  oneToOneConversionMap?: Map<string, unknown>
 ): 'verified' | 'pending' {
+  if (oneToOneConversionMap && submission.id) {
+    return oneToOneConversionMap.has(submission.id) ? 'verified' : 'pending';
+  }
   const subClick = (submission.clickId || '').trim().toLowerCase();
   const subUpi = String(submission.userData?.upi_id || '')
     .trim()
@@ -2364,6 +2910,9 @@ export function resolveSubmissionConversionStatus(
   const hasApprovedConversion = conversions.some((conv) => {
     if (conv.campaignId !== submission.campaignId) return false;
     if ((conv.status || '').toLowerCase() !== 'approved') return false;
+    if (conv.submissionId && submission.id) {
+      return conv.submissionId === submission.id;
+    }
     const convClick = (conv.clickId || '').trim().toLowerCase();
     if (!convClick || convClick === '—') return false;
     return (
@@ -3229,6 +3778,28 @@ export interface NextMilestoneGuidance {
   lastUpdated: string;
 }
 
+export interface TrackerSubmittedDetails {
+  fullName: string;
+  email: string;
+  maskedUpi: string;
+  ipAddress: string;
+  submittedAt: string;
+  fields: Record<string, string | number | boolean>;
+}
+
+export interface TrackerConversionDetails {
+  conversionId: string;
+  eventName: string;
+  status: 'approved' | 'rejected' | 'chargeback';
+  timestamp: string;
+  clientOfferId?: string;
+  txnId?: string;
+  signature?: string;
+  source?: string;
+  deviceId?: string;
+  gaid?: string;
+}
+
 export interface UniversalCampaignTrackerEvaluation {
   ok: boolean;
   error: string | null;
@@ -3262,6 +3833,8 @@ export interface UniversalCampaignTrackerEvaluation {
   submissionId: string | null;
   conversionId: string | null;
   paymentId: string | null;
+  submittedDetails?: TrackerSubmittedDetails | null;
+  conversionDetails?: TrackerConversionDetails | null;
 }
 
 /**
@@ -3315,9 +3888,9 @@ export function resolveCampaignEventDisplayName(
 }
 
 /**
- * Evaluates a user's campaign tracking state from real persisted campaign events,
- * submissions, conversions, and payment ledger records.
- * Never fabricates intermediate achievements or marks future events as completed.
+ * Evaluates a user's campaign tracking state strictly from real persisted submissions,
+ * conversions, and payment records. Zero pending-submission or click-only tracking:
+ * nothing is tracked or counted until the user has actually submitted the form.
  */
 export function evaluateUniversalCampaignTracker(
   input: {
@@ -3335,6 +3908,7 @@ export function evaluateUniversalCampaignTracker(
       clickId: string;
       subId: string;
       leadEmail: string;
+      ipAddress?: string;
       userData?: Record<string, string | number | boolean>;
       status: 'verified' | 'pending' | 'rejected';
       timestamp: string;
@@ -3342,8 +3916,15 @@ export function evaluateUniversalCampaignTracker(
     conversions: {
       id: string;
       conversionId: string;
+      submissionId?: string;
       clickId: string;
       campaignId: string;
+      clientOfferId?: string;
+      txnId?: string;
+      signature?: string;
+      source?: string;
+      deviceId?: string;
+      gaid?: string;
       eventType: string;
       payout: number;
       sourceCurrency: SupportedCurrency;
@@ -3384,6 +3965,8 @@ export function evaluateUniversalCampaignTracker(
       submissionId: null,
       conversionId: null,
       paymentId: null,
+      submittedDetails: null,
+      conversionDetails: null,
     };
   }
 
@@ -3427,6 +4010,8 @@ export function evaluateUniversalCampaignTracker(
       submissionId: null,
       conversionId: null,
       paymentId: null,
+      submittedDetails: null,
+      conversionDetails: null,
     };
   }
 
@@ -3434,8 +4019,9 @@ export function evaluateUniversalCampaignTracker(
   const shortRef = upiHash.replace('upi_sha256_', '').slice(0, 8).toUpperCase();
   const trackingReference = `TRK-USR-${campaign.offerId}-${shortRef}`;
 
-  // Resolve ONLY records belonging to this user's UPI (via upi_hash, clickId, or userData.upi_id) on this campaign
-  const userSubmission = context.submissions.find((s) => {
+  // Deduplicate first, then resolve the single persisted submission for this user's UPI on this campaign
+  const dedupSubs = deduplicateSubmissions(context.submissions, context.conversions);
+  const userSubmission = dedupSubs.find((s) => {
     if (s.campaignId !== campaign.id) return false;
     const storedHash = String(s.userData?.upi_hash || '');
     const storedUpi = String(s.userData?.upi_id || '')
@@ -3449,34 +4035,75 @@ export function evaluateUniversalCampaignTracker(
     );
   });
 
-  const resolvedClickId =
-    userSubmission?.clickId && userSubmission.clickId !== '—'
-      ? userSubmission.clickId
-      : input.clickId?.trim() || `cx_clk_${shortRef.toLowerCase()}`;
-  const resolvedSubId =
-    userSubmission?.subId || input.subId?.trim() || 'direct_tracker';
+  const contractualUserPayoutInr = getCampaignUnitPayoutInINR(campaign, rates);
 
-  // Match conversion strictly through the user's submission clickId or normalized UPI
-  const userConversions = userSubmission
-    ? context.conversions.filter((c) => {
+  // Zero pending-submission tracking: if the user has not submitted yet, return clean empty state
+  if (!userSubmission) {
+    return {
+      ok: true,
+      error: null,
+      campaign: {
+        id: campaign.id,
+        offerId: campaign.offerId,
+        name: campaign.name,
+        brand: campaign.brand,
+        category: campaign.category,
+        description: campaign.description,
+        status: campaign.status,
+        trackingMethod: campaign.trackingMethod,
+        templateId: campaign.templateId,
+        payableEventId: friendlyPayableEventName,
+        conversionCondition: campaign.conversionCondition,
+        eligible: campaign.status === 'active',
+      },
+      trackingReference,
+      maskedUpi,
+      upiHash,
+      clickId: '—',
+      subId: '—',
+      currentEventStatus: 'No Submission Found',
+      latestEventTimestamp: '—',
+      applicablePayoutInr: contractualUserPayoutInr,
+      payoutStatusLabel: 'Not Submitted',
+      overallProgressPercent: 0,
+      timeline: [],
+      nextMilestoneGuidance: null,
+      hasPersistedSubmission: false,
+      submissionId: null,
+      conversionId: null,
+      paymentId: null,
+      submittedDetails: null,
+      conversionDetails: null,
+    };
+  }
+
+  const resolvedClickId =
+    userSubmission.clickId && userSubmission.clickId !== '—'
+      ? userSubmission.clickId
+      : normalizedUpi;
+  const resolvedSubId = userSubmission.subId || 'direct';
+
+  // Strict 1:1 approved conversion mapping for this submission
+  const oneToOneMap = mapConversionsToSubmissionsOneToOne(
+    dedupSubs,
+    context.conversions
+  );
+  const approvedConversion = oneToOneMap.get(userSubmission.id);
+  const rejectedConversion = !approvedConversion
+    ? context.conversions.find((c) => {
         if (c.campaignId !== campaign.id) return false;
+        const st = (c.status || '').toLowerCase();
+        if (st !== 'rejected' && st !== 'chargeback') return false;
+        if (c.submissionId && c.submissionId === userSubmission.id) return true;
         const convClick = (c.clickId || '').trim().toLowerCase();
         return (
           convClick === userSubmission.clickId.trim().toLowerCase() ||
           convClick === normalizedUpi
         );
       })
-    : [];
-
-  const approvedConversion = userConversions.find(
-    (c) => (c.status || '').toLowerCase() === 'approved'
-  );
-  const rejectedConversion = !approvedConversion
-    ? userConversions.find((c) => {
-        const st = (c.status || '').toLowerCase();
-        return st === 'rejected' || st === 'chargeback';
-      })
     : undefined;
+
+  const activeConversion = approvedConversion || rejectedConversion || null;
 
   // Match payment strictly through the user's approved conversion or normalizedUpi
   const userPayment = context.payments.find((p) => {
@@ -3491,135 +4118,59 @@ export function evaluateUniversalCampaignTracker(
     return p.recipientIdentifier.toLowerCase().includes(normalizedUpi);
   });
 
-  const contractualUserPayoutInr = getCampaignUnitPayoutInINR(campaign, rates);
-  const configuredEvents =
-    campaign.conversionEvents.length > 0
-      ? campaign.conversionEvents
-      : [
-          {
-            id: 'evt_default',
-            name: friendlyPayableEventName,
-            identifier: campaign.payableEventId || 'conversion_approved',
-            description:
-              campaign.conversionCondition || 'Campaign qualification completed',
-            active: true,
-            payoutMappingInr: contractualUserPayoutInr,
-          },
-        ];
+  const cleanSubmittedFields: Record<string, string | number | boolean> = {};
+  if (userSubmission.userData) {
+    for (const [k, v] of Object.entries(userSubmission.userData)) {
+      if (k === 'upi_hash' || k === 'upi_id') continue;
+      if (v !== undefined && v !== null && String(v).trim() !== '') {
+        cleanSubmittedFields[k] = v;
+      }
+    }
+  }
 
-  const initiatedAt =
-    userSubmission?.timestamp ||
-    input.sessionInitiatedAt ||
-    new Date().toISOString();
+  const submittedDetails: TrackerSubmittedDetails = {
+    fullName: String(
+      userSubmission.userData?.full_name ||
+        userSubmission.userData?.name ||
+        'Submitted User'
+    ).trim(),
+    email:
+      userSubmission.leadEmail &&
+      userSubmission.leadEmail !== 'unknown@lead.local'
+        ? userSubmission.leadEmail
+        : '—',
+    maskedUpi,
+    ipAddress: userSubmission.ipAddress || '—',
+    submittedAt: userSubmission.timestamp,
+    fields: cleanSubmittedFields,
+  };
 
-  // Build crisp waterfall timeline directly from persisted state (no intermediate unverified clutter)
-  const timeline: CampaignTrackerTimelineStep[] = [];
+  const conversionDetails: TrackerConversionDetails | null = activeConversion
+    ? {
+        conversionId: activeConversion.conversionId,
+        eventName: resolveCampaignEventDisplayName(
+          campaign,
+          activeConversion.eventType || friendlyPayableEventName
+        ),
+        status: activeConversion.status as 'approved' | 'rejected' | 'chargeback',
+        timestamp: activeConversion.timestamp,
+        clientOfferId: activeConversion.clientOfferId,
+        txnId: activeConversion.txnId,
+        signature: activeConversion.signature,
+        source: activeConversion.source,
+        deviceId: activeConversion.deviceId,
+        gaid: activeConversion.gaid,
+      }
+    : null;
 
-  // 1. Tracking Initiated
-  timeline.push({
-    id: 'step_tracking_initiated',
-    eventName: 'Tracking Initiated',
-    eventIdentifier: 'tracking_initiated',
-    status: 'completed',
-    statusLabel: 'Completed',
-    timestamp: initiatedAt,
-    progressionInfo: `Campaign tracking active for ${campaign.name} under masked UPI ${maskedUpi}.`,
-    eligiblePayoutInr: null,
-    nextExpectedMilestone: 'Submission Received',
-  });
-
-  // 2. Submission Received / Done
-  const hasSub = Boolean(userSubmission);
-  timeline.push({
-    id: 'step_submission_received',
-    eventName: 'Submission Received',
-    eventIdentifier: 'submission_received',
-    status: hasSub ? 'completed' : 'current',
-    statusLabel: hasSub ? `Submission Done (${userSubmission!.id})` : 'Awaiting Submission',
-    timestamp: userSubmission?.timestamp ?? null,
-    progressionInfo: hasSub
-      ? `Your submission (${userSubmission!.id}) is recorded for ${campaign.name}.`
-      : `Submit the campaign form to start tracking your reward.`,
-    eligiblePayoutInr: null,
-    nextExpectedMilestone: configuredEvents[0]?.name ?? 'Conversion Event',
-  });
-
-  // 3. Configured Campaign Conversion Events (direct waterfall from Submission -> Conversion Event)
-  configuredEvents.forEach((evt, idx) => {
-    const nextName =
-      configuredEvents[idx + 1]?.name ?? 'Conversion Confirmed & Payment Eligible';
-    const isCompleted = Boolean(approvedConversion);
-    const isRejectedEvt = Boolean(rejectedConversion);
-    const isCurrent = !isCompleted && !isRejectedEvt && hasSub && idx === 0;
-    const evtPayout =
-      typeof evt.payoutMappingInr === 'number' && evt.payoutMappingInr > 0
-        ? evt.payoutMappingInr
-        : contractualUserPayoutInr;
-
-    const cleanEventDisplayName = resolveCampaignEventDisplayName(
-      campaign,
-      evt.name || evt.identifier
-    );
-
-    timeline.push({
-      id: `step_milestone_${evt.identifier}`,
-      eventName: cleanEventDisplayName,
-      eventIdentifier: evt.identifier,
-      status: isCompleted
-        ? 'completed'
-        : isRejectedEvt
-          ? 'failed'
-          : isCurrent
-            ? 'current'
-            : 'upcoming',
-      statusLabel: isCompleted
-        ? 'Conversion Tracked'
-        : isRejectedEvt
-          ? 'Rejected by Advertiser'
-          : isCurrent
-            ? 'Awaiting Conversion Event'
-            : 'Upcoming Event',
-      timestamp: isCompleted
-        ? approvedConversion!.timestamp
-        : isRejectedEvt
-          ? rejectedConversion!.timestamp
-          : null,
-      progressionInfo: isRejectedEvt
-        ? `Advertiser rejected or refused this conversion (${rejectedConversion!.conversionId}).`
-        : `${evt.description || campaign.conversionCondition || cleanEventDisplayName}.`,
-      eligiblePayoutInr: evtPayout,
-      nextExpectedMilestone: nextName,
-    });
-  });
-
-  // 4. Conversion Confirmed & Payment Eligible
   const isConvConfirmed = Boolean(approvedConversion);
   const isConvRejected = Boolean(rejectedConversion);
-  timeline.push({
-    id: 'step_payment_eligible',
-    eventName: 'Conversion Confirmed & Payment Eligible',
-    eventIdentifier: 'payment_eligible',
-    status: isConvConfirmed ? 'completed' : isConvRejected ? 'failed' : 'upcoming',
-    statusLabel: isConvConfirmed
-      ? `Confirmed (${approvedConversion!.conversionId})`
-      : isConvRejected
-        ? `Rejected (${rejectedConversion!.conversionId})`
-        : 'Awaiting Conversion',
-    timestamp: approvedConversion?.timestamp ?? rejectedConversion?.timestamp ?? null,
-    progressionInfo: isConvConfirmed
-      ? `Conversion ${approvedConversion!.conversionId} confirmed for ${formatINR(contractualUserPayoutInr)} payout.`
-      : isConvRejected
-        ? `Conversion ${rejectedConversion!.conversionId} was rejected by the advertiser and is not eligible for payout.`
-        : `Payout unlocks automatically when the advertiser confirms "${friendlyPayableEventName}".`,
-    eligiblePayoutInr: contractualUserPayoutInr,
-    nextExpectedMilestone: 'Payment Completed',
-  });
 
-  // 5. Payment Completed
+  // Payment status evaluation
   let paymentStepStatus: TrackerTimelineMilestoneStatus = 'upcoming';
   let paymentStepLabel = 'Not Yet Settled';
   let paymentInfo =
-    'Cashback payout will be processed once conversion is confirmed.';
+    'Payout will be processed once conversion is confirmed.';
 
   if (isConvRejected) {
     paymentStepStatus = 'failed';
@@ -3627,19 +4178,31 @@ export function evaluateUniversalCampaignTracker(
     paymentInfo =
       'Payout is ineligible because the advertiser rejected this conversion.';
   } else if (userPayment) {
-    if (userPayment.status === 'Paid' && userPayment.executionMode === 'live_reconciled') {
+    if (
+      userPayment.status === 'Paid' &&
+      userPayment.executionMode === 'live_reconciled'
+    ) {
       paymentStepStatus = 'completed';
       paymentStepLabel = `Paid (${userPayment.gatewayReference})`;
       paymentInfo = `Settled ${formatINR(userPayment.amountInr)} via ${userPayment.paymentMethod} (Ref: ${userPayment.gatewayReference}).`;
-    } else if (userPayment.status === 'Paid' && userPayment.executionMode === 'sandbox_mock') {
+    } else if (
+      userPayment.status === 'Paid' &&
+      userPayment.executionMode === 'sandbox_mock'
+    ) {
       paymentStepStatus = 'sandbox_mock';
       paymentStepLabel = `Sandbox Mock (${userPayment.gatewayReference})`;
       paymentInfo = `Sandbox test executed (${userPayment.gatewayReference}). No live bank transfer occurred.`;
-    } else if (userPayment.status === 'Pending' || userPayment.status === 'Processing') {
+    } else if (
+      userPayment.status === 'Pending' ||
+      userPayment.status === 'Processing'
+    ) {
       paymentStepStatus = 'current';
       paymentStepLabel = `${userPayment.status} (${userPayment.id})`;
       paymentInfo = `Payout ${userPayment.id} (${formatINR(userPayment.amountInr)}) is ${userPayment.status.toLowerCase()} in the settlement queue.`;
-    } else if (userPayment.status === 'Failed' || userPayment.status === 'Reversed') {
+    } else if (
+      userPayment.status === 'Failed' ||
+      userPayment.status === 'Reversed'
+    ) {
       paymentStepStatus = 'failed';
       paymentStepLabel = `${userPayment.status} (${userPayment.gatewayReference})`;
       paymentInfo =
@@ -3648,41 +4211,75 @@ export function evaluateUniversalCampaignTracker(
     }
   } else if (isConvConfirmed) {
     paymentStepStatus = 'current';
-    paymentStepLabel = 'Eligible — Awaiting Settlement Batch';
+    paymentStepLabel = 'Eligible — Awaiting Settlement';
     paymentInfo = `Conversion ${approvedConversion!.conversionId} is eligible for ${formatINR(contractualUserPayoutInr)} settlement.`;
   }
 
-  timeline.push({
-    id: 'step_payment_completed',
-    eventName: 'Payment Completed',
-    eventIdentifier: 'payment_completed',
-    status: paymentStepStatus,
-    statusLabel: paymentStepLabel,
-    timestamp: userPayment?.paidDate || userPayment?.createdDate || null,
-    progressionInfo: paymentInfo,
-    eligiblePayoutInr: userPayment?.amountInr ?? contractualUserPayoutInr,
-    nextExpectedMilestone: null,
-  });
+  // Strictly 3 post-submission stages: Submission Event -> Conversion Event -> Payment Status
+  const timeline: CampaignTrackerTimelineStep[] = [
+    {
+      id: 'step_submission_received',
+      eventName: 'Submission Event',
+      eventIdentifier: 'submission_received',
+      status: 'completed',
+      statusLabel: `Submitted (${userSubmission.id})`,
+      timestamp: userSubmission.timestamp,
+      progressionInfo: `Submission ${userSubmission.id} recorded from IP ${userSubmission.ipAddress || '—'}.`,
+      eligiblePayoutInr: null,
+      nextExpectedMilestone: friendlyPayableEventName,
+    },
+    {
+      id: 'step_conversion_event',
+      eventName: `Conversion Event · ${friendlyPayableEventName}`,
+      eventIdentifier: campaign.payableEventId || 'conversion_event',
+      status: isConvConfirmed
+        ? 'completed'
+        : isConvRejected
+          ? 'failed'
+          : 'current',
+      statusLabel: isConvConfirmed
+        ? `Conversion Tracked (${approvedConversion!.conversionId})`
+        : isConvRejected
+          ? `Rejected (${rejectedConversion!.conversionId})`
+          : 'Awaiting Conversion Event',
+      timestamp:
+        approvedConversion?.timestamp ?? rejectedConversion?.timestamp ?? null,
+      progressionInfo: isConvConfirmed
+        ? `Advertiser confirmed "${friendlyPayableEventName}" (${approvedConversion!.conversionId}).`
+        : isConvRejected
+          ? `Advertiser rejected this conversion (${rejectedConversion!.conversionId}).`
+          : `Awaiting advertiser confirmation for "${friendlyPayableEventName}".`,
+      eligiblePayoutInr: contractualUserPayoutInr,
+      nextExpectedMilestone: 'Payment Status',
+    },
+    {
+      id: 'step_payment_completed',
+      eventName: 'Payment Status',
+      eventIdentifier: 'payment_completed',
+      status: paymentStepStatus,
+      statusLabel: paymentStepLabel,
+      timestamp: userPayment?.paidDate || userPayment?.createdDate || null,
+      progressionInfo: paymentInfo,
+      eligiblePayoutInr: userPayment?.amountInr ?? contractualUserPayoutInr,
+      nextExpectedMilestone: null,
+    },
+  ];
 
-  // Compute progress percentage strictly from completed steps
   const completedCount = timeline.filter((t) => t.status === 'completed').length;
   const overallProgressPercent = Math.round(
     (completedCount / timeline.length) * 100
   );
 
-  // Determine current status & latest timestamp
   const completedStepsWithTime = timeline.filter(
-    (t) => t.timestamp !== null && (t.status === 'completed' || t.status === 'current' || t.status === 'failed' || t.status === 'sandbox_mock')
+    (t) =>
+      t.timestamp !== null &&
+      (t.status === 'completed' ||
+        t.status === 'current' ||
+        t.status === 'failed' ||
+        t.status === 'sandbox_mock')
   );
   const latestStep =
     completedStepsWithTime[completedStepsWithTime.length - 1] || timeline[0];
-  const activeStep =
-    timeline.find(
-      (t) =>
-        t.status === 'current' ||
-        t.status === 'failed' ||
-        t.status === 'sandbox_mock'
-    ) || timeline[timeline.length - 1];
 
   const currentEventStatus =
     paymentStepStatus === 'completed'
@@ -3694,29 +4291,26 @@ export function evaluateUniversalCampaignTracker(
           : paymentStepStatus === 'failed'
             ? 'Payment Settlement Failed (Retryable)'
             : isConvConfirmed
-              ? `Conversion Confirmed · Payment ${userPayment?.status || 'Eligible'}`
-              : hasSub
-                ? `Submission Done · Awaiting ${friendlyPayableEventName}`
-                : 'Tracking Initiated · Awaiting Submission';
+              ? `Conversion Tracked · Payment ${userPayment?.status || 'Eligible'}`
+              : `Submitted · Awaiting ${friendlyPayableEventName}`;
 
   const nextMilestoneGuidance: NextMilestoneGuidance | null =
     paymentStepStatus === 'completed'
       ? null
       : {
-          currentMilestone: activeStep.eventName,
-          nextExpectedEvent:
-            activeStep.nextExpectedMilestone ||
-            configuredEvents[0]?.name ||
-            'Payment Settlement',
-          instructions: !hasSub
-            ? `Complete and submit the campaign form for ${campaign.name} to register your participation.`
-            : isConvRejected
-              ? `This conversion was declined by the advertiser. Contact support if you believe this rejection was an error.`
-              : !isConvConfirmed
-                ? `Complete the campaign goal: "${campaign.conversionCondition || friendlyPayableEventName}" (Milestone: ${friendlyPayableEventName}). Confirmation updates automatically when the advertiser reports your conversion.`
-              : `Your conversion (${approvedConversion?.conversionId}) is confirmed. Payout of ${formatINR(contractualUserPayoutInr)} is processed by CrosX Finance upon verified gateway settlement.`,
+          currentMilestone: isConvConfirmed
+            ? 'Payment Status'
+            : `Conversion Event · ${friendlyPayableEventName}`,
+          nextExpectedEvent: isConvConfirmed
+            ? 'Payment Completed'
+            : friendlyPayableEventName,
+          instructions: isConvRejected
+            ? 'This conversion was declined by the advertiser and is not eligible for payout.'
+            : !isConvConfirmed
+              ? `Complete the campaign goal: "${campaign.conversionCondition || friendlyPayableEventName}". Status updates automatically once the advertiser confirms the conversion.`
+              : `Conversion ${approvedConversion?.conversionId} is confirmed. Payout of ${formatINR(contractualUserPayoutInr)} is queued for settlement.`,
           currentStatus: currentEventStatus,
-          lastUpdated: latestStep?.timestamp || initiatedAt,
+          lastUpdated: latestStep?.timestamp || userSubmission.timestamp,
         };
 
   return {
@@ -3742,23 +4336,27 @@ export function evaluateUniversalCampaignTracker(
     clickId: resolvedClickId,
     subId: resolvedSubId,
     currentEventStatus,
-    latestEventTimestamp: latestStep?.timestamp || initiatedAt,
+    latestEventTimestamp: latestStep?.timestamp || userSubmission.timestamp,
     applicablePayoutInr: userPayment?.amountInr ?? contractualUserPayoutInr,
     payoutStatusLabel:
       paymentStepStatus === 'completed'
         ? `Paid (${userPayment?.gatewayReference})`
-        : paymentStepStatus === 'sandbox_mock'
-          ? 'Sandbox Mock (No Live Transfer)'
-          : isConvConfirmed
-            ? `Eligible (${userPayment?.status || 'Pending Settlement'})`
-            : 'Subject to Milestone Completion',
+        : isConvRejected
+          ? 'Declined (Rejected)'
+          : paymentStepStatus === 'sandbox_mock'
+            ? 'Sandbox Mock (No Live Transfer)'
+            : isConvConfirmed
+              ? `Eligible (${userPayment?.status || 'Pending Settlement'})`
+              : 'Pending Conversion',
     overallProgressPercent,
     timeline,
     nextMilestoneGuidance,
-    hasPersistedSubmission: hasSub,
-    submissionId: userSubmission?.id ?? null,
+    hasPersistedSubmission: true,
+    submissionId: userSubmission.id,
     conversionId: approvedConversion?.conversionId ?? null,
     paymentId: userPayment?.id ?? null,
+    submittedDetails,
+    conversionDetails,
   };
 }
 
@@ -3786,6 +4384,11 @@ export interface AuthorizedReferralTrackerRecordView {
   referrerId: string;
   referredUserName: string;
   referredUserMaskedUpi: string;
+  submissionId?: string | null;
+  submittedIpAddress?: string;
+  submittedAt?: string | null;
+  submittedDetails?: TrackerSubmittedDetails | null;
+  conversionDetails?: TrackerConversionDetails | null;
   currentReferralStatus:
     | 'Attributed (Pending Qualification)'
     | 'Attributed (Pending Conversion)'
@@ -3832,7 +4435,7 @@ export interface UniversalReferralTrackerEvaluation {
 /**
  * Evaluates Universal Referral Tracker state with strict record-level access control,
  * Same-UPI collision detection, custom campaign referral payout resolution, and
- * explicit separation between Referral Attribution, Qualification, Payout Eligibility, and Payment Completion.
+ * zero pending-submission tracking (only real submitted referrals are displayed).
  */
 export function evaluateUniversalReferralTracker(
   input: {
@@ -3850,6 +4453,8 @@ export function evaluateUniversalReferralTracker(
       campaignId: string;
       clickId?: string;
       subId?: string;
+      leadEmail?: string;
+      ipAddress?: string;
       referralId?: string | null;
       userData?: Record<string, string | number | boolean>;
       status: string;
@@ -3858,8 +4463,15 @@ export function evaluateUniversalReferralTracker(
     conversions?: {
       id?: string;
       conversionId: string;
+      submissionId?: string;
       clickId: string;
       campaignId: string;
+      clientOfferId?: string;
+      txnId?: string;
+      signature?: string;
+      source?: string;
+      deviceId?: string;
+      gaid?: string;
       eventType?: string;
       status: string;
       timestamp: string;
@@ -3980,7 +4592,6 @@ export function evaluateUniversalReferralTracker(
     }
   }
 
-  // Record-level authorization: match referral records owned by this referrer (UPI, hash, email, notes, or Name)
   const cleanReferrerName = input.referrerName.trim().toLowerCase();
   const normalizedRefUpi = referrerUpiVal.normalizedUpi;
   const refUpiHandle = normalizedRefUpi.split('@')[0] || '';
@@ -4014,309 +4625,311 @@ export function evaluateUniversalReferralTracker(
     );
   });
 
-  const configuredEvents =
-    campaign.conversionEvents.length > 0
-      ? campaign.conversionEvents
-      : [
-          {
-            id: 'evt_default',
-            name: friendlyCampaignPayableEvent,
-            identifier: campaign.payableEventId || 'conversion_approved',
-            description:
-              campaign.conversionCondition || 'Campaign qualification completed',
-            active: true,
-            payoutMappingInr: effectiveRefPayout.amountInr,
-          },
-        ];
+  const dedupSubs = deduplicateSubmissions(
+    context.submissions,
+    context.conversions
+  );
+  const oneToOneConvMap = mapConversionsToSubmissionsOneToOne(
+    dedupSubs,
+    context.conversions || []
+  );
 
-  const authorizedRecords: AuthorizedReferralTrackerRecordView[] =
-    matchingReferrals.map((ref) => {
-      const recordPayoutInr =
-        ref.payoutAmount > 0
-          ? getReferralPayoutInINR(ref, rates)
-          : effectiveRefPayout.amountInr;
+  const authorizedRecords: AuthorizedReferralTrackerRecordView[] = [];
 
-      const friendlyRecordEventName = resolveCampaignEventDisplayName(
-        campaign,
-        ref.linkedEventIdentifier || effectiveRefPayout.eventIdentifier
-      );
+  for (const ref of matchingReferrals) {
+    const recordPayoutInr =
+      ref.payoutAmount > 0
+        ? getReferralPayoutInINR(ref, rates)
+        : effectiveRefPayout.amountInr;
 
-      // Extract referred user's raw UPI from linked submission or notes to show `ex****@ptsbi`
-      const notesClickMatch = (ref.notes || '').match(
-        /Click ID \(UPI\):\s*([^\s·|,;]+@[^\s·|,;]+)/i
-      );
-      const notesRawUpi = notesClickMatch?.[1]?.trim().toLowerCase() || '';
+    const friendlyRecordEventName = resolveCampaignEventDisplayName(
+      campaign,
+      ref.linkedEventIdentifier || effectiveRefPayout.eventIdentifier
+    );
 
-      const linkedSub = context.submissions.find((s) => {
-        if (s.campaignId !== campaign.id) return false;
-        if (s.referralId && s.referralId === ref.id) return true;
-        if (s.referralId && s.referralId === ref.referrerId) {
-          const subHash = String(s.userData?.upi_hash || '');
-          if (subHash && subHash === ref.referredUpiHash) return true;
-          const subClick = (s.clickId || '').trim().toLowerCase();
-          if (notesRawUpi && subClick === notesRawUpi) return true;
-        }
+    const notesClickMatch = (ref.notes || '').match(
+      /Click ID \(UPI\):\s*([^\s·|,;]+@[^\s·|,;]+)/i
+    );
+    const notesRawUpi = notesClickMatch?.[1]?.trim().toLowerCase() || '';
+
+    const linkedSub = dedupSubs.find((s) => {
+      if (s.campaignId !== campaign.id) return false;
+      if (s.referralId && s.referralId === ref.id) return true;
+      if (s.referralId && s.referralId === ref.referrerId) {
         const subHash = String(s.userData?.upi_hash || '');
-        if (subHash && ref.referredUpiHash && subHash === ref.referredUpiHash) {
-          return true;
-        }
-        return false;
-      });
+        if (subHash && subHash === ref.referredUpiHash) return true;
+        const subClick = (s.clickId || '').trim().toLowerCase();
+        if (notesRawUpi && subClick === notesRawUpi) return true;
+      }
+      const subHash = String(s.userData?.upi_hash || '');
+      if (subHash && ref.referredUpiHash && subHash === ref.referredUpiHash) {
+        return true;
+      }
+      return false;
+    });
 
-      const resolvedReferredRawUpi =
-        String(linkedSub?.userData?.upi_id || '').trim() ||
-        (linkedSub?.clickId && linkedSub.clickId.includes('@')
-          ? linkedSub.clickId.trim()
-          : '') ||
-        notesRawUpi;
+    // Zero pending-submission tracking: skip any unsubmitted referral record unless a confirmed conversion exists
+    if (!linkedSub && !ref.conversionCompleted) {
+      continue;
+    }
 
-      const referredUserMaskedUpi = resolvedReferredRawUpi
-        ? formatMaskedReferralUpi(resolvedReferredRawUpi)
-        : formatMaskedReferralUpi(
-            `${(ref.referredUserName || 'us').replace(/[^a-zA-Z0-9]/g, '').slice(0, 2) || 'us'}xxxx@upi`
-          );
+    const resolvedReferredRawUpi =
+      String(linkedSub?.userData?.upi_id || '').trim() ||
+      (linkedSub?.clickId && linkedSub.clickId.includes('@')
+        ? linkedSub.clickId.trim()
+        : '') ||
+      notesRawUpi;
 
-      // Match conversions for this referred user if conversions list was supplied
-      const refConversions = (context.conversions || []).filter((c) => {
-        if (c.campaignId !== campaign.id) return false;
-        const convClick = (c.clickId || '').trim().toLowerCase();
-        if (!convClick || convClick === '—') return false;
-        if (
-          linkedSub?.clickId &&
-          convClick === linkedSub.clickId.trim().toLowerCase()
-        ) {
-          return true;
-        }
-        if (resolvedReferredRawUpi && convClick === resolvedReferredRawUpi) {
-          return true;
-        }
-        return false;
-      });
+    const referredUserMaskedUpi = resolvedReferredRawUpi
+      ? formatMaskedReferralUpi(resolvedReferredRawUpi)
+      : formatMaskedReferralUpi(
+          `${(ref.referredUserName || 'us').replace(/[^a-zA-Z0-9]/g, '').slice(0, 2) || 'us'}xxxx@upi`
+        );
 
-      const approvedConv = refConversions.find(
-        (c) => (c.status || '').toLowerCase() === 'approved'
-      );
-      const rejectedConv = !approvedConv
-        ? refConversions.find((c) => {
-            const st = (c.status || '').toLowerCase();
-            return st === 'rejected' || st === 'chargeback';
+    // 1:1 approved conversion matching
+    const approvedConv =
+      (linkedSub ? oneToOneConvMap.get(linkedSub.id) : undefined) ||
+      (!linkedSub
+        ? (context.conversions || []).find((c) => {
+            if (c.campaignId !== campaign.id) return false;
+            if ((c.status || '').toLowerCase() !== 'approved') return false;
+            const convClick = (c.clickId || '').trim().toLowerCase();
+            return Boolean(resolvedReferredRawUpi && convClick === resolvedReferredRawUpi);
           })
-        : undefined;
+        : undefined);
 
-      const refPayment = context.payments.find(
-        (p) =>
-          p.recipientType === 'Referral' &&
-          p.relatedConversionId.toLowerCase() === ref.id.toLowerCase()
-      );
+    const rejectedConv = !approvedConv
+      ? (context.conversions || []).find((c) => {
+          if (c.campaignId !== campaign.id) return false;
+          const st = (c.status || '').toLowerCase();
+          if (st !== 'rejected' && st !== 'chargeback') return false;
+          if (linkedSub && c.submissionId === linkedSub.id) return true;
+          const convClick = (c.clickId || '').trim().toLowerCase();
+          if (!convClick || convClick === '—') return false;
+          return (
+            (Boolean(linkedSub?.clickId) &&
+              convClick === linkedSub!.clickId!.trim().toLowerCase()) ||
+            Boolean(resolvedReferredRawUpi && convClick === resolvedReferredRawUpi)
+          );
+        })
+      : undefined;
 
-      const isAttributed = true;
-      const isRejected =
-        ref.status === 'rejected' ||
-        ref.sameUpiFlagged ||
-        Boolean(rejectedConv);
-      const isQualified =
-        !isRejected &&
-        (Boolean(approvedConv) ||
-          (ref.conversionCompleted && ref.status === 'approved'));
-      const isPayoutEligible = isQualified;
+    const activeConv = approvedConv || rejectedConv || null;
 
-      let paymentStatus: AuthorizedReferralTrackerRecordView['paymentStatus'] =
-        'Not Queued';
-      let paymentRef = '—';
-      let isPaymentCompleted = false;
+    const refPayment = context.payments.find(
+      (p) =>
+        p.recipientType === 'Referral' &&
+        p.relatedConversionId.toLowerCase() === ref.id.toLowerCase()
+    );
 
-      if (refPayment) {
-        paymentRef = refPayment.gatewayReference || '—';
-        if (
-          refPayment.status === 'Paid' &&
-          refPayment.executionMode === 'live_reconciled'
-        ) {
-          paymentStatus = 'Paid';
-          isPaymentCompleted = true;
-        } else if (
-          refPayment.status === 'Paid' &&
-          refPayment.executionMode === 'sandbox_mock'
-        ) {
-          paymentStatus = 'Sandbox Mock (Unsettled)';
-        } else {
-          paymentStatus = refPayment.status;
+    const isRejected =
+      ref.status === 'rejected' ||
+      ref.sameUpiFlagged ||
+      Boolean(rejectedConv);
+    const isQualified =
+      !isRejected &&
+      (Boolean(approvedConv) ||
+        (ref.conversionCompleted && ref.status === 'approved'));
+    const isPayoutEligible = isQualified;
+
+    let paymentStatus: AuthorizedReferralTrackerRecordView['paymentStatus'] =
+      'Not Queued';
+    let paymentRef = '—';
+    let isPaymentCompleted = false;
+
+    if (refPayment) {
+      paymentRef = refPayment.gatewayReference || '—';
+      if (
+        refPayment.status === 'Paid' &&
+        refPayment.executionMode === 'live_reconciled'
+      ) {
+        paymentStatus = 'Paid';
+        isPaymentCompleted = true;
+      } else if (
+        refPayment.status === 'Paid' &&
+        refPayment.executionMode === 'sandbox_mock'
+      ) {
+        paymentStatus = 'Sandbox Mock (Unsettled)';
+      } else {
+        paymentStatus = refPayment.status;
+      }
+    }
+
+    const cleanSubFields: Record<string, string | number | boolean> = {};
+    if (linkedSub?.userData) {
+      for (const [k, v] of Object.entries(linkedSub.userData)) {
+        if (k === 'upi_hash' || k === 'upi_id') continue;
+        if (v !== undefined && v !== null && String(v).trim() !== '') {
+          cleanSubFields[k] = v;
         }
       }
+    }
 
-      const timeline: ReferralTrackerTimelineStep[] = [
-        {
-          id: `${ref.id}_attributed`,
-          stageCategory: 'Referral Attribution',
-          eventName: 'Referral Attributed',
-          status: isRejected ? 'failed' : isAttributed ? 'completed' : 'upcoming',
-          statusLabel: isRejected
-            ? 'Rejected'
-            : `Attributed (${ref.attributionModel === 'last_referrer' ? 'Last Referrer' : 'First Referrer'})`,
-          timestamp: ref.createdAt,
-          detail: isRejected
-            ? ref.notes || 'Referral rejected due to compliance or advertiser refusal.'
-            : `Referred user ${referredUserMaskedUpi} attributed under ${campaign.name}.`,
-        },
-        {
-          id: `${ref.id}_submission`,
-          stageCategory: 'Qualification',
-          eventName: 'Submission Received',
-          status: isRejected
-            ? 'failed'
-            : linkedSub || ref.conversionCompleted || Boolean(approvedConv)
-              ? 'completed'
-              : 'current',
-          statusLabel: linkedSub
-            ? `Submission Done (${linkedSub.id})`
-            : ref.conversionCompleted || Boolean(approvedConv)
-              ? 'Submission Done'
-              : 'Awaiting Referred User Submission',
-          timestamp:
-            linkedSub?.timestamp ||
-            (ref.conversionCompleted ? ref.createdAt : null),
-          detail: linkedSub
-            ? `Referred user (${referredUserMaskedUpi}) completed campaign submission ${linkedSub.id}.`
-            : 'Referred user must submit the campaign form via your referral link.',
-        },
-        ...configuredEvents.map((evt, idx) => {
-          const cleanEvtName = resolveCampaignEventDisplayName(
+    const submittedDetails: TrackerSubmittedDetails = {
+      fullName:
+        String(
+          linkedSub?.userData?.full_name ||
+            linkedSub?.userData?.name ||
+            ref.referredUserName ||
+            'Referred User'
+        ).trim(),
+      email:
+        linkedSub?.leadEmail && linkedSub.leadEmail !== 'unknown@lead.local'
+          ? linkedSub.leadEmail
+          : '—',
+      maskedUpi: referredUserMaskedUpi,
+      ipAddress: linkedSub?.ipAddress || '—',
+      submittedAt: linkedSub?.timestamp || ref.createdAt,
+      fields: cleanSubFields,
+    };
+
+    const conversionDetails: TrackerConversionDetails | null = activeConv
+      ? {
+          conversionId: activeConv.conversionId,
+          eventName: resolveCampaignEventDisplayName(
             campaign,
-            evt.name || evt.identifier
-          );
-          const hasSubDone = Boolean(
-            linkedSub || ref.conversionCompleted || approvedConv
-          );
-          return {
-            id: `${ref.id}_evt_${evt.identifier}`,
-            stageCategory: 'Qualification' as const,
-            eventName: cleanEvtName,
-            status: (isRejected
-              ? 'failed'
-              : isQualified
-                ? 'completed'
-                : hasSubDone && idx === 0
-                  ? 'current'
-                  : 'upcoming') as ReferralTrackerTimelineStep['status'],
-            statusLabel: isRejected
-              ? 'Rejected by Advertiser'
-              : isQualified
-                ? 'Conversion Tracked'
-                : hasSubDone && idx === 0
-                  ? 'Awaiting Conversion Event'
-                  : 'Upcoming Event',
-            timestamp: isQualified
-              ? approvedConv?.timestamp || ref.createdAt
-              : rejectedConv?.timestamp || null,
-            detail: isRejected
-              ? 'Conversion was declined by the advertiser.'
-              : isQualified
-                ? `Referred user (${referredUserMaskedUpi}) completed "${cleanEvtName}".`
-                : `Requires referred user to complete "${cleanEvtName}".`,
-          };
-        }),
-        {
-          id: `${ref.id}_eligible`,
-          stageCategory: 'Payout Eligibility',
-          eventName: 'Referral Payout Eligible',
-          status: isPayoutEligible
-            ? 'completed'
-            : isRejected
-              ? 'failed'
-              : 'upcoming',
-          statusLabel: isPayoutEligible
-            ? `Eligible (${formatINR(recordPayoutInr)})`
-            : isRejected
-              ? 'Ineligible (Rejected)'
-              : 'Pending Conversion',
-          timestamp: isPayoutEligible
-            ? refPayment?.createdDate || approvedConv?.timestamp || ref.createdAt
-            : null,
-          detail: isPayoutEligible
-            ? `Referral reward of ${formatINR(recordPayoutInr)} unlocked for settlement.`
-            : 'Reward unlocks automatically after the referred user’s conversion is confirmed.',
-        },
-        {
-          id: `${ref.id}_paid`,
-          stageCategory: 'Payment Completion',
-          eventName: 'Referral Payment Completed',
-          status: isPaymentCompleted
-            ? 'completed'
-            : isRejected
-              ? 'failed'
-              : paymentStatus === 'Sandbox Mock (Unsettled)'
-                ? 'sandbox_mock'
-                : paymentStatus === 'Processing' || paymentStatus === 'Pending'
-                  ? 'current'
-                  : paymentStatus === 'Failed' || paymentStatus === 'Reversed'
-                    ? 'failed'
-                    : 'upcoming',
-          statusLabel: isPaymentCompleted
-            ? `Paid (${paymentRef})`
-            : isRejected
-              ? 'Declined'
-              : paymentStatus === 'Not Queued'
-                ? 'Awaiting Settlement'
-                : `${paymentStatus} (${paymentRef})`,
-          timestamp: refPayment?.paidDate || refPayment?.createdDate || null,
-          detail: isPaymentCompleted
-            ? `Referral payout of ${formatINR(recordPayoutInr)} settled via ${refPayment?.paymentMethod} (Ref: ${paymentRef}).`
-            : isRejected
-              ? 'Payout blocked because the conversion was rejected.'
-              : 'Marked Paid once payout settlement completes.',
-        },
-      ];
+            activeConv.eventType || friendlyRecordEventName
+          ),
+          status: activeConv.status as 'approved' | 'rejected' | 'chargeback',
+          timestamp: activeConv.timestamp,
+          clientOfferId: activeConv.clientOfferId,
+          txnId: activeConv.txnId,
+          signature: activeConv.signature,
+          source: activeConv.source,
+          deviceId: activeConv.deviceId,
+          gaid: activeConv.gaid,
+        }
+      : null;
 
-      const completedTimeline = timeline.filter(
-        (s) =>
-          s.status === 'completed' ||
-          s.status === 'current' ||
-          s.status === 'failed' ||
-          s.status === 'sandbox_mock'
-      );
-      const latestStep =
-        completedTimeline[completedTimeline.length - 1] || timeline[0];
+    // Clean 3-stage post-submission timeline: Submission Event -> Conversion Event -> Payment Status
+    const timeline: ReferralTrackerTimelineStep[] = [
+      {
+        id: `${ref.id}_submission`,
+        stageCategory: 'Qualification',
+        eventName: 'Submission Event',
+        status: isRejected ? 'failed' : 'completed',
+        statusLabel: linkedSub
+          ? `Submitted (${linkedSub.id})`
+          : 'Submitted',
+        timestamp: linkedSub?.timestamp || ref.createdAt,
+        detail: `Referred user (${referredUserMaskedUpi}) submitted via your referral link (IP: ${linkedSub?.ipAddress || '—'}).`,
+      },
+      {
+        id: `${ref.id}_conversion`,
+        stageCategory: 'Qualification',
+        eventName: `Conversion Event · ${friendlyRecordEventName}`,
+        status: isRejected
+          ? 'failed'
+          : isQualified
+            ? 'completed'
+            : 'current',
+        statusLabel: isRejected
+          ? 'Rejected by Advertiser'
+          : isQualified
+            ? `Conversion Tracked${approvedConv ? ` (${approvedConv.conversionId})` : ''}`
+            : 'Awaiting Conversion Event',
+        timestamp: isQualified
+          ? approvedConv?.timestamp || ref.createdAt
+          : rejectedConv?.timestamp || null,
+        detail: isRejected
+          ? 'Conversion was declined by the advertiser.'
+          : isQualified
+            ? `Referred user (${referredUserMaskedUpi}) completed "${friendlyRecordEventName}".`
+            : `Awaiting referred user to complete "${friendlyRecordEventName}".`,
+      },
+      {
+        id: `${ref.id}_paid`,
+        stageCategory: 'Payment Completion',
+        eventName: 'Payment Status',
+        status: isPaymentCompleted
+          ? 'completed'
+          : isRejected
+            ? 'failed'
+            : paymentStatus === 'Sandbox Mock (Unsettled)'
+              ? 'sandbox_mock'
+              : paymentStatus === 'Processing' ||
+                  paymentStatus === 'Pending' ||
+                  isPayoutEligible
+                ? 'current'
+                : paymentStatus === 'Failed' || paymentStatus === 'Reversed'
+                  ? 'failed'
+                  : 'upcoming',
+        statusLabel: isPaymentCompleted
+          ? `Paid (${paymentRef})`
+          : isRejected
+            ? 'Declined'
+            : paymentStatus === 'Not Queued'
+              ? isPayoutEligible
+                ? `Eligible (${formatINR(recordPayoutInr)})`
+                : 'Pending Conversion'
+              : `${paymentStatus} (${paymentRef})`,
+        timestamp: refPayment?.paidDate || refPayment?.createdDate || null,
+        detail: isPaymentCompleted
+          ? `Referral payout of ${formatINR(recordPayoutInr)} settled via ${refPayment?.paymentMethod} (Ref: ${paymentRef}).`
+          : isRejected
+            ? 'Payout blocked because the conversion was rejected.'
+            : isPayoutEligible
+              ? `Referral reward of ${formatINR(recordPayoutInr)} is eligible for settlement.`
+              : 'Unlocks automatically once the referred user’s conversion is confirmed.',
+      },
+    ];
 
-      return {
-        referralId: ref.id,
-        campaignId: ref.campaignId,
-        offerId: ref.offerId,
-        campaignName: ref.campaignName,
-        referringUserName: ref.referrerName,
-        referringUserMaskedUpi: formatMaskedReferralUpi(
-          referrerUpiVal.normalizedUpi
-        ),
-        referrerId: ref.referrerId,
-        referredUserName: ref.referredUserName,
-        referredUserMaskedUpi,
-        currentReferralStatus: isRejected
-          ? 'Rejected'
-          : isQualified
-            ? 'Qualified & Approved'
-            : 'Attributed (Pending Conversion)',
-        qualificationStatus: isRejected
-          ? 'Disqualified'
-          : isQualified
-            ? 'Qualified'
-            : 'Pending Milestone',
-        payoutEligibilityStatus: isRejected
-          ? 'Ineligible'
-          : isPayoutEligible
-            ? 'Eligible for Payout'
-            : 'Not Yet Eligible',
-        paymentStatus,
-        paymentTransactionReference: paymentRef,
-        configuredReferralPayoutInr: recordPayoutInr,
-        isCustomPayoutOverride:
-          effectiveRefPayout.isCustomOverride ||
-          recordPayoutInr !== getCampaignReferralPayoutInINR(campaign, rates),
-        applicablePayableEvent: friendlyRecordEventName,
-        latestEventName: latestStep.eventName,
-        latestEventTimestamp: latestStep.timestamp || ref.createdAt,
-        sameUpiFlagged: ref.sameUpiFlagged,
-        notes: ref.notes,
-        timeline,
-      };
+    const completedTimeline = timeline.filter(
+      (s) =>
+        s.status === 'completed' ||
+        s.status === 'current' ||
+        s.status === 'failed' ||
+        s.status === 'sandbox_mock'
+    );
+    const latestStep =
+      completedTimeline[completedTimeline.length - 1] || timeline[0];
+
+    authorizedRecords.push({
+      referralId: ref.id,
+      campaignId: ref.campaignId,
+      offerId: ref.offerId,
+      campaignName: ref.campaignName,
+      referringUserName: ref.referrerName,
+      referringUserMaskedUpi: formatMaskedReferralUpi(
+        referrerUpiVal.normalizedUpi
+      ),
+      referrerId: ref.referrerId,
+      referredUserName: ref.referredUserName,
+      referredUserMaskedUpi,
+      submissionId: linkedSub?.id ?? null,
+      submittedIpAddress: linkedSub?.ipAddress || '—',
+      submittedAt: linkedSub?.timestamp || ref.createdAt,
+      submittedDetails,
+      conversionDetails,
+      currentReferralStatus: isRejected
+        ? 'Rejected'
+        : isQualified
+          ? 'Qualified & Approved'
+          : 'Attributed (Pending Conversion)',
+      qualificationStatus: isRejected
+        ? 'Disqualified'
+        : isQualified
+          ? 'Qualified'
+          : 'Pending Milestone',
+      payoutEligibilityStatus: isRejected
+        ? 'Ineligible'
+        : isPayoutEligible
+          ? 'Eligible for Payout'
+          : 'Not Yet Eligible',
+      paymentStatus,
+      paymentTransactionReference: paymentRef,
+      configuredReferralPayoutInr: recordPayoutInr,
+      isCustomPayoutOverride:
+        effectiveRefPayout.isCustomOverride ||
+        recordPayoutInr !== getCampaignReferralPayoutInINR(campaign, rates),
+      applicablePayableEvent: friendlyRecordEventName,
+      latestEventName: latestStep.eventName,
+      latestEventTimestamp: latestStep.timestamp || ref.createdAt,
+      sameUpiFlagged: ref.sameUpiFlagged,
+      notes: ref.notes,
+      timeline,
     });
+  }
 
   return {
     ok: true,

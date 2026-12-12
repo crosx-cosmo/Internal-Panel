@@ -17,29 +17,27 @@ import {
   Compass,
   Copy,
   RefreshCw,
-  Send,
   Sparkles,
   Eye,
   EyeOff,
   IndianRupee,
   Zap,
+  UserCheck,
+  Activity,
 } from 'lucide-react';
 import { useCrosXStore } from '@/lib/store-context';
 import {
   formatINR,
   validateAndNormalizeUpiId,
   evaluateUniversalCampaignTracker,
-  validateTemplatePreviewSubmission,
-  getSelectOptionsForTemplateField,
   getCampaignUnitPayoutInINR,
   resolveCampaignEventDisplayName,
   type CampaignRecord,
   type TrackerTimelineMilestoneStatus,
 } from '@/lib/crosx-logic';
-import type { TemplateRecord } from '@/lib/mock-data';
 import { ThemedSelect } from '@/components/ui/themed-select';
+import { MotionActionButton } from '@/components/ui/button';
 import { Input, Label } from '@/components/ui/input';
-import { Checkbox } from '@/components/ui/controls';
 import { CampaignLogoCircle } from '@/components/shared/campaign-logo-circle';
 import { CampaignProcessGuide } from '@/components/shared/campaign-process-guide';
 import { toast } from 'sonner';
@@ -122,18 +120,15 @@ function UniversalCampaignTrackerContent() {
   const prefersReducedMotion = useReducedMotion();
   const {
     campaigns: storeCampaigns,
-    templates: storeTemplates,
     submissions,
     conversions,
     payments,
     settings,
-    addSubmission,
     recordUniversalTrackerOpen,
   } = useCrosXStore();
   const didRecordOpenRef = useRef(false);
 
   const [serverCampaigns, setServerCampaigns] = useState<CampaignRecord[]>([]);
-  const [serverTemplates, setServerTemplates] = useState<TemplateRecord[]>([]);
 
   const campaigns = useMemo(() => {
     const merged = new Map<string, CampaignRecord>();
@@ -141,13 +136,6 @@ function UniversalCampaignTrackerContent() {
     for (const c of serverCampaigns) merged.set(c.id, c);
     return Array.from(merged.values());
   }, [storeCampaigns, serverCampaigns]);
-
-  const templates = useMemo(() => {
-    const merged = new Map<string, TemplateRecord>();
-    for (const t of storeTemplates) merged.set(t.id, t);
-    for (const t of serverTemplates) merged.set(t.id, t);
-    return Array.from(merged.values());
-  }, [storeTemplates, serverTemplates]);
 
   // Resolve initial campaign from URL (?offer_id= or ?campaign_id=)
   const urlOfferId = searchParams.get('offer_id') || '';
@@ -195,12 +183,6 @@ function UniversalCampaignTrackerContent() {
   const [loadingContext, setLoadingContext] = useState<boolean>(true);
   const [showUnmaskedOwnIp, setShowUnmaskedOwnIp] = useState<boolean>(false);
 
-  // Lead intake form state when user submits required template fields
-  const [leadFormValues, setLeadFormValues] = useState<
-    Record<string, string | boolean>
-  >({});
-  const [leadFormErrors, setLeadFormErrors] = useState<string[]>([]);
-
   // Strip any accidental UPI/PII parameters from the URL immediately
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -247,7 +229,6 @@ function UniversalCampaignTrackerContent() {
         if (cachedRaw) {
           const cached = JSON.parse(cachedRaw) as {
             campaigns?: CampaignRecord[];
-            templates?: TemplateRecord[];
             ts?: number;
           };
           if (
@@ -256,9 +237,6 @@ function UniversalCampaignTrackerContent() {
             Date.now() - (cached.ts || 0) < 5 * 60 * 1000
           ) {
             setServerCampaigns(cached.campaigns);
-            if (Array.isArray(cached.templates)) {
-              setServerTemplates(cached.templates);
-            }
             setLoadingContext(false);
             hydratedFromCache = true;
           }
@@ -284,9 +262,6 @@ function UniversalCampaignTrackerContent() {
         if (data.publicCatalog) {
           if (Array.isArray(data.publicCatalog.campaigns)) {
             setServerCampaigns(data.publicCatalog.campaigns);
-          }
-          if (Array.isArray(data.publicCatalog.templates)) {
-            setServerTemplates(data.publicCatalog.templates);
           }
           try {
             window.sessionStorage.setItem(
@@ -344,32 +319,6 @@ function UniversalCampaignTrackerContent() {
       ) || null,
     [campaigns, selectedCampaignId]
   );
-
-  const boundTemplate = useMemo(
-    () =>
-      selectedCampaign
-        ? templates.find((t) => t.id === selectedCampaign.templateId) || null
-        : null,
-    [selectedCampaign, templates]
-  );
-
-  // Initialize blank form values when campaign/template changes (no mock/sample pre-fill)
-  useEffect(() => {
-    if (!boundTemplate) return;
-    const blank: Record<string, string | boolean> = {};
-    for (const field of boundTemplate.fields) {
-      if (field.type === 'checkbox') {
-        blank[field.key] = false;
-      } else if (field.type === 'select') {
-        const opts = getSelectOptionsForTemplateField(field);
-        blank[field.key] = opts[0]?.value || '';
-      } else {
-        blank[field.key] = '';
-      }
-    }
-    setLeadFormValues(blank);
-    setLeadFormErrors([]);
-  }, [boundTemplate]);
 
   const campaignOptions = useMemo(
     () =>
@@ -493,60 +442,6 @@ function UniversalCampaignTrackerContent() {
     } finally {
       setIsVerifyingUpi(false);
     }
-  };
-
-  const handleLeadIntakeSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selectedCampaign || !boundTemplate || !trackerEvaluation) return;
-
-    if (trackerEvaluation.hasPersistedSubmission) {
-      toast.error(
-        `Duplicate submission blocked: submission ${trackerEvaluation.submissionId} is already recorded for ${trackerEvaluation.maskedUpi}.`
-      );
-      return;
-    }
-
-    const val = validateTemplatePreviewSubmission(
-      boundTemplate.fields,
-      leadFormValues
-    );
-    if (!val.valid) {
-      const errs: string[] = [];
-      if (val.missingFields.length > 0) {
-        errs.push(`Missing required fields: ${val.missingFields.join(', ')}`);
-      }
-      if (val.invalidEmailFields.length > 0) {
-        errs.push(`Invalid email format: ${val.invalidEmailFields.join(', ')}`);
-      }
-      setLeadFormErrors(errs);
-      return;
-    }
-
-    setLeadFormErrors([]);
-    const emailField = boundTemplate.fields.find((f) => f.type === 'email');
-    const resolvedEmail = emailField
-      ? String(val.normalizedValues[emailField.key] || 'participant@crosx.in')
-      : 'participant@crosx.in';
-
-    const createdSub = addSubmission({
-      campaignId: selectedCampaign.id,
-      clickId: trackerEvaluation.clickId,
-      subId: trackerEvaluation.subId,
-      source: 'universal_campaign_tracker',
-      leadEmail: resolvedEmail,
-      userData: {
-        ...val.normalizedValues,
-        upi_hash: trackerEvaluation.upiHash,
-        upi_masked: trackerEvaluation.maskedUpi,
-      },
-      os: clientContext?.os || 'Unknown OS',
-      device: clientContext?.device || 'Desktop',
-      ipAddress: clientContext?.resolvedIp || '0.0.0.0',
-    });
-
-    toast.success(
-      `Submission ${createdSub.id} recorded! Your campaign timeline has been updated.`
-    );
   };
 
   const configuredPayoutInr = selectedCampaign
@@ -779,8 +674,9 @@ function UniversalCampaignTrackerContent() {
                   </div>
 
                   <div className="flex items-end md:col-span-2">
-                    <button
+                    <MotionActionButton
                       type="submit"
+                      motionPreset="default"
                       disabled={isVerifyingUpi}
                       className="izanagi-primary-btn w-full h-10 rounded-xl px-4 text-white font-display font-bold text-xs flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
                     >
@@ -790,7 +686,7 @@ function UniversalCampaignTrackerContent() {
                         <ShieldCheck className="h-3.5 w-3.5" />
                       )}
                       <span>Track Status</span>
-                    </button>
+                    </MotionActionButton>
                   </div>
                 </form>
 
@@ -801,14 +697,15 @@ function UniversalCampaignTrackerContent() {
                       Quick tap handle:
                     </span>
                     {QUICK_UPI_HANDLES.map((handle) => (
-                      <button
+                      <MotionActionButton
                         key={handle}
                         type="button"
+                        motionPreset="subtle"
                         onClick={() => handleQuickApplyUpiHandle(handle)}
                         className="rounded-lg border border-neutral-200/90 bg-white hover:border-[#FF3B00]/50 hover:text-[#FF3B00] px-2.5 py-1 font-mono text-[11px] font-medium text-neutral-600 transition-colors cursor-pointer"
                       >
                         {handle}
-                      </button>
+                      </MotionActionButton>
                     ))}
                   </div>
                   <span className="inline-flex items-center gap-1.5 text-[11px] text-neutral-500">
@@ -865,9 +762,30 @@ function UniversalCampaignTrackerContent() {
                     </div>
                     <p>{trackerEvaluation.error}</p>
                   </section>
+                ) : !trackerEvaluation.hasPersistedSubmission ? (
+                  <section
+                    data-testid="no-submission-found"
+                    className="rounded-2xl border border-dashed border-neutral-200 bg-[#FAF9F6] p-8 sm:p-10 text-center space-y-3"
+                  >
+                    <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-neutral-100 text-neutral-600">
+                      <FileCheck2 className="h-6 w-6" />
+                    </div>
+                    <h3 className="font-display text-base font-bold text-[#111111]">
+                      No Submission Recorded Yet for {trackerEvaluation.maskedUpi}
+                    </h3>
+                    <p className="mx-auto max-w-lg text-xs text-neutral-500 leading-relaxed">
+                      Tracking begins only after you fill in your details and submit
+                      through the official campaign link for{' '}
+                      <strong className="font-semibold text-[#111111]">
+                        {trackerEvaluation.campaign?.name}
+                      </strong>
+                      . Once submitted, your details, submission event, conversion event,
+                      and payment status will appear here automatically.
+                    </p>
+                  </section>
                 ) : (
                   <div className="space-y-6">
-                    {/* Campaign Status Overview Grid */}
+                    {/* 1. Summary Header + Payment Status */}
                     <section
                       aria-labelledby="status-overview-heading"
                       data-testid="campaign-tracker-overview"
@@ -883,7 +801,7 @@ function UniversalCampaignTrackerContent() {
                           />
                           <div className="min-w-0">
                             <div className="flex flex-wrap items-center gap-2 text-[11px] text-neutral-500">
-                              <span>Campaign Status Overview</span>
+                              <span>Verified Submission Record</span>
                               <span aria-hidden="true">·</span>
                               <span className="font-mono text-[#111111]">
                                 {trackerEvaluation.maskedUpi}
@@ -906,8 +824,9 @@ function UniversalCampaignTrackerContent() {
                           </div>
                         </div>
 
-                        <button
+                        <MotionActionButton
                           type="button"
+                          motionPreset="subtle"
                           onClick={() => {
                             const shareUrl = `${window.location.origin}/track/campaign?offer_id=${encodeURIComponent(trackerEvaluation.campaign?.offerId || '')}&campaign_id=${encodeURIComponent(trackerEvaluation.campaign?.id || '')}`;
                             navigator.clipboard?.writeText(shareUrl);
@@ -919,102 +838,73 @@ function UniversalCampaignTrackerContent() {
                         >
                           <Copy className="h-3.5 w-3.5" />
                           <span>Copy Clean Tracker Link</span>
-                        </button>
+                        </MotionActionButton>
                       </div>
 
-                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
                         <div className="rounded-xl border border-neutral-200/80 bg-white p-3.5">
                           <div className="text-[11px] text-neutral-500">
-                            Campaign
+                            Submission Event
                           </div>
-                          <div className="mt-1 text-sm font-bold text-[#111111] truncate">
-                            {trackerEvaluation.campaign?.name}
-                          </div>
-                          <div className="mt-0.5 text-[11px] text-neutral-500">
-                            Payable Event:{' '}
-                            {resolveCampaignEventDisplayName(
-                              selectedCampaign,
-                              trackerEvaluation.campaign?.payableEventId
-                            )}
-                          </div>
-                        </div>
-
-                        <div className="rounded-xl border border-neutral-200/80 bg-white p-3.5">
-                          <div className="text-[11px] text-neutral-500">
-                            Tracking Reference
-                          </div>
-                          <div className="mt-1 font-mono text-sm font-bold text-[#FF3B00]">
-                            {trackerEvaluation.trackingReference}
+                          <div className="mt-1 font-mono text-sm font-bold text-[#111111]">
+                            {trackerEvaluation.submissionId}
                           </div>
                           <div className="mt-0.5 font-mono text-[11px] text-neutral-500">
-                            Protected VPA: {trackerEvaluation.maskedUpi}
+                            {trackerEvaluation.submittedDetails?.submittedAt ||
+                              trackerEvaluation.latestEventTimestamp}
                           </div>
                         </div>
 
                         <div className="rounded-xl border border-neutral-200/80 bg-white p-3.5">
                           <div className="text-[11px] text-neutral-500">
-                            Current Event Status
+                            Conversion Event
                           </div>
                           <div className="mt-1 text-sm font-bold text-[#111111]">
-                            {trackerEvaluation.currentEventStatus}
+                            {trackerEvaluation.conversionDetails
+                              ? trackerEvaluation.conversionDetails.eventName
+                              : 'Awaiting Confirmation'}
                           </div>
                           <div className="mt-0.5 font-mono text-[11px] text-neutral-500">
-                            Updated: {trackerEvaluation.latestEventTimestamp}
+                            {trackerEvaluation.conversionDetails
+                              ? `${trackerEvaluation.conversionDetails.status.toUpperCase()} · ${trackerEvaluation.conversionDetails.timestamp}`
+                              : resolveCampaignEventDisplayName(
+                                  selectedCampaign,
+                                  trackerEvaluation.campaign?.payableEventId
+                                )}
                           </div>
                         </div>
 
                         <div className="rounded-xl border border-neutral-200/80 bg-white p-3.5">
                           <div className="text-[11px] text-neutral-500">
-                            Applicable Payout Amount (INR)
+                            Payment Status
+                          </div>
+                          <div className="mt-1 text-sm font-bold text-[#111111]">
+                            {trackerEvaluation.payoutStatusLabel}
+                          </div>
+                          <div className="mt-0.5 font-mono text-[11px] text-neutral-500">
+                            {trackerEvaluation.paymentId
+                              ? `Payment ID: ${trackerEvaluation.paymentId}`
+                              : trackerEvaluation.currentEventStatus}
+                          </div>
+                        </div>
+
+                        <div className="rounded-xl border border-neutral-200/80 bg-white p-3.5">
+                          <div className="text-[11px] text-neutral-500">
+                            Payout Amount (INR)
                           </div>
                           <div className="mt-1 font-mono text-base font-extrabold text-emerald-600 tabular-nums">
                             {formatINR(trackerEvaluation.applicablePayoutInr)}
                           </div>
-                          <div className="mt-0.5 text-[11px] text-neutral-500">
-                            {trackerEvaluation.payoutStatusLabel}
-                          </div>
-                        </div>
-
-                        <div className="rounded-xl border border-neutral-200/80 bg-white p-3.5 sm:col-span-2">
-                          <div className="flex items-center justify-between text-xs">
-                            <span className="text-[11px] text-neutral-500">
-                              Overall Campaign Progress
-                            </span>
-                            <span className="font-mono font-bold text-[#111111]">
-                              {trackerEvaluation.overallProgressPercent}% Completed
-                            </span>
-                          </div>
-                          <div className="mt-2 h-2.5 w-full overflow-hidden rounded-full bg-neutral-100">
-                            <div
-                              className="h-full rounded-full bg-gradient-to-r from-[#FF4D12] to-[#FF3B00] transition-all duration-300"
-                              style={{
-                                width: `${trackerEvaluation.overallProgressPercent}%`,
-                              }}
-                            />
-                          </div>
-                          <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-neutral-500">
-                            <span>
-                              Submission:{' '}
-                              <strong className="text-[#111111]">
-                                {trackerEvaluation.submissionId ||
-                                  'Not Yet Submitted'}
-                              </strong>
-                            </span>
-                            <span>
-                              Conversion:{' '}
-                              <strong className="text-[#111111]">
-                                {trackerEvaluation.conversionId ||
-                                  'Awaiting Confirmation'}
-                              </strong>
-                            </span>
+                          <div className="mt-0.5 font-mono text-[11px] text-neutral-500">
+                            Progress: {trackerEvaluation.overallProgressPercent}%
                           </div>
                         </div>
                       </div>
                     </section>
 
-                    {/* Two-Column Split: Timeline + Guidance/Intake/Telemetry */}
+                    {/* 2. Two-Column Split: 3-Stage Event Timeline + Submitted Details & Conversion Metadata */}
                     <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-                      {/* Left 7 Columns: Chronological Campaign Event Timeline */}
+                      {/* Left 7 Columns: Submission -> Conversion -> Payment Status Timeline */}
                       <section
                         aria-labelledby="timeline-heading"
                         data-testid="campaign-event-timeline"
@@ -1025,11 +915,10 @@ function UniversalCampaignTrackerContent() {
                             id="timeline-heading"
                             className="font-display text-sm font-bold text-[#111111]"
                           >
-                            Campaign Event Timeline
+                            Submission, Conversion &amp; Payment Status
                           </h3>
                           <p className="mt-0.5 text-xs text-neutral-500">
-                            Derived strictly from verified campaign milestones
-                            and attribution records.
+                            Tracked strictly from your submitted record and verified conversion events.
                           </p>
                         </div>
 
@@ -1085,23 +974,14 @@ function UniversalCampaignTrackerContent() {
 
                                   <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-neutral-200/60 pt-2 text-[11px] text-neutral-500">
                                     <span className="font-mono">
-                                      Timestamp: {step.timestamp || 'Pending event'}
+                                      Timestamp: {step.timestamp || 'Awaiting event'}
                                     </span>
                                     {step.eligiblePayoutInr !== null && (
                                       <span className="font-mono font-semibold text-emerald-600">
-                                        Milestone Payout:{' '}
-                                        {formatINR(step.eligiblePayoutInr)}
+                                        Payout: {formatINR(step.eligiblePayoutInr)}
                                       </span>
                                     )}
                                   </div>
-
-                                  {step.nextExpectedMilestone &&
-                                    step.status === 'current' && (
-                                      <div className="mt-1.5 text-[11px] font-semibold text-[#FF3B00]">
-                                        Next Expected Milestone:{' '}
-                                        {step.nextExpectedMilestone}
-                                      </div>
-                                    )}
                                 </div>
                               </li>
                             );
@@ -1109,249 +989,190 @@ function UniversalCampaignTrackerContent() {
                         </ol>
                       </section>
 
-                      {/* Right 5 Columns: Next Event Guidance + Intake Form + Session Context */}
+                      {/* Right 5 Columns: User's Submitted Details + Conversion Event Details + Recorded IP & Timestamp */}
                       <div className="space-y-6 lg:col-span-5">
-                        {/* Next Event Guidance */}
+                        {/* User's Submitted Details (with recorded IP & timestamp) */}
                         <section
-                          aria-labelledby="next-guidance-heading"
-                          data-testid="next-milestone-guidance"
-                          className="rounded-2xl border border-neutral-200/80 bg-[#FAF9F6]/70 p-5"
+                          aria-labelledby="submitted-details-heading"
+                          data-testid="submitted-user-details"
+                          className="rounded-2xl border border-neutral-200/80 bg-[#FAF9F6]/70 p-5 space-y-3.5"
                         >
-                          <div className="flex items-center gap-2 border-b border-neutral-200/70 pb-3">
-                            <FileCheck2 className="h-4 w-4 text-[#FF3B00]" />
-                            <h3
-                              id="next-guidance-heading"
-                              className="font-display text-sm font-bold text-[#111111]"
-                            >
-                              Next Event Guidance
-                            </h3>
+                          <div className="flex items-center justify-between border-b border-neutral-200/70 pb-3">
+                            <div className="flex items-center gap-2">
+                              <UserCheck className="h-4 w-4 text-[#FF3B00]" />
+                              <h3
+                                id="submitted-details-heading"
+                                className="font-display text-sm font-bold text-[#111111]"
+                              >
+                                Submitted Details
+                              </h3>
+                            </div>
+                            <span className="font-mono text-[11px] text-neutral-500">
+                              {trackerEvaluation.submissionId}
+                            </span>
                           </div>
 
-                          {trackerEvaluation.nextMilestoneGuidance ? (
-                            <div className="mt-4 space-y-3 text-xs">
-                              <div className="grid grid-cols-2 gap-2.5 rounded-xl border border-neutral-200/80 bg-white p-3">
-                                <div>
-                                  <div className="text-[11px] text-neutral-500">
-                                    Current Milestone
-                                  </div>
-                                  <div className="mt-0.5 font-semibold text-[#111111]">
-                                    {
-                                      trackerEvaluation.nextMilestoneGuidance
-                                        .currentMilestone
-                                    }
-                                  </div>
-                                </div>
-                                <div>
-                                  <div className="text-[11px] text-neutral-500">
-                                    Next Expected Event
-                                  </div>
-                                  <div className="mt-0.5 font-semibold text-[#FF3B00]">
-                                    {
-                                      trackerEvaluation.nextMilestoneGuidance
-                                        .nextExpectedEvent
-                                    }
-                                  </div>
-                                </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                            <div className="rounded-xl border border-neutral-200/80 bg-white p-3">
+                              <div className="text-[11px] text-neutral-500">
+                                Protected UPI ID
                               </div>
-
-                              <div className="rounded-xl border border-[#FF3B00]/20 bg-[#FFF7F4] p-3.5 text-neutral-700">
-                                <div className="font-semibold text-[#111111]">
-                                  Campaign Requirements &amp; Instructions
-                                </div>
-                                <p className="mt-1 leading-relaxed">
-                                  {
-                                    trackerEvaluation.nextMilestoneGuidance
-                                      .instructions
-                                  }
-                                </p>
-                              </div>
-
-                              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-neutral-500">
-                                <span>
-                                  Status:{' '}
-                                  <strong className="text-[#111111]">
-                                    {
-                                      trackerEvaluation.nextMilestoneGuidance
-                                        .currentStatus
-                                    }
-                                  </strong>
-                                </span>
-                                <span className="font-mono">
-                                  Updated:{' '}
-                                  {
-                                    trackerEvaluation.nextMilestoneGuidance
-                                      .lastUpdated
-                                  }
-                                </span>
+                              <div className="mt-0.5 font-mono font-semibold text-[#111111]">
+                                {trackerEvaluation.submittedDetails?.maskedUpi ||
+                                  trackerEvaluation.maskedUpi}
                               </div>
                             </div>
-                          ) : (
-                            <div className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-xs text-emerald-800">
-                              <div className="flex items-center gap-2 font-bold">
-                                <CheckCircle2 className="h-4 w-4" />
-                                <span>All Campaign Milestones Completed</span>
+                            <div className="rounded-xl border border-neutral-200/80 bg-white p-3">
+                              <div className="text-[11px] text-neutral-500">
+                                Participant
                               </div>
-                              <p className="mt-1">
-                                Your conversion and payout for{' '}
-                                {trackerEvaluation.campaign?.name} have been
-                                verified and completed.
-                              </p>
+                              <div className="mt-0.5 font-semibold text-[#111111] truncate">
+                                {trackerEvaluation.submittedDetails?.fullName ||
+                                  trackerEvaluation.submittedDetails?.email ||
+                                  'Verified Participant'}
+                              </div>
                             </div>
-                          )}
+                            <div className="rounded-xl border border-neutral-200/80 bg-white p-3">
+                              <div className="text-[11px] text-neutral-500">
+                                Recorded IP Address
+                              </div>
+                              <div className="mt-0.5 font-mono font-semibold text-[#111111]">
+                                {trackerEvaluation.submittedDetails?.ipAddress ||
+                                  clientContext?.maskedIp ||
+                                  'Recorded'}
+                              </div>
+                            </div>
+                            <div className="rounded-xl border border-neutral-200/80 bg-white p-3">
+                              <div className="text-[11px] text-neutral-500">
+                                Submitted Timestamp
+                              </div>
+                              <div className="mt-0.5 font-mono text-[11px] font-semibold text-[#111111]">
+                                {trackerEvaluation.submittedDetails?.submittedAt ||
+                                  trackerEvaluation.latestEventTimestamp}
+                              </div>
+                            </div>
+                          </div>
+
+                          {trackerEvaluation.submittedDetails?.fields &&
+                            Object.keys(trackerEvaluation.submittedDetails.fields)
+                              .length > 0 && (
+                              <div className="rounded-xl border border-neutral-200/80 bg-white p-3 space-y-1.5 text-xs">
+                                <div className="text-[10px] font-bold uppercase tracking-wider text-neutral-400">
+                                  Submitted Form Fields
+                                </div>
+                                {Object.entries(
+                                  trackerEvaluation.submittedDetails.fields
+                                ).map(([k, v]) => (
+                                  <div
+                                    key={k}
+                                    className="flex items-center justify-between gap-2 border-t border-neutral-100 pt-1.5 first:border-t-0 first:pt-0"
+                                  >
+                                    <span className="text-neutral-500 capitalize">
+                                      {k.replace(/_/g, ' ')}
+                                    </span>
+                                    <span className="font-mono font-medium text-[#111111] truncate max-w-[60%]">
+                                      {typeof v === 'boolean'
+                                        ? v
+                                          ? 'Yes'
+                                          : 'No'
+                                        : String(v)}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
                         </section>
 
-                        {/* Bound Template Lead Intake Form */}
-                        {!trackerEvaluation.hasPersistedSubmission &&
-                          boundTemplate && (
-                            <section
-                              aria-labelledby="intake-form-heading"
-                              className="rounded-2xl border border-neutral-200/80 bg-white p-5"
-                            >
-                              <div className="border-b border-neutral-100 pb-3">
+                        {/* Conversion Event Details (with Client Offer ID & Postback Macros) */}
+                        {trackerEvaluation.conversionDetails && (
+                          <section
+                            aria-labelledby="conversion-details-heading"
+                            data-testid="conversion-event-details"
+                            className="rounded-2xl border border-neutral-200/80 bg-[#FAF9F6]/70 p-5 space-y-3"
+                          >
+                            <div className="flex items-center justify-between border-b border-neutral-200/70 pb-3">
+                              <div className="flex items-center gap-2">
+                                <Activity className="h-4 w-4 text-emerald-600" />
                                 <h3
-                                  id="intake-form-heading"
+                                  id="conversion-details-heading"
                                   className="font-display text-sm font-bold text-[#111111]"
                                 >
-                                  Complete Campaign Submission
+                                  Conversion Event Details
                                 </h3>
-                                <p className="text-[11px] text-neutral-500 mt-0.5">
-                                  {boundTemplate.name} · Linked to{' '}
-                                  <span className="font-mono">
-                                    {trackerEvaluation.maskedUpi}
-                                  </span>
-                                </p>
                               </div>
+                              <span className="font-mono text-[11px] font-semibold text-emerald-700">
+                                {trackerEvaluation.conversionDetails.conversionId}
+                              </span>
+                            </div>
 
-                              <form
-                                onSubmit={handleLeadIntakeSubmit}
-                                className="mt-4 space-y-3 text-xs"
-                              >
-                                {leadFormErrors.length > 0 && (
-                                  <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-rose-700 space-y-1">
-                                    {leadFormErrors.map((err, i) => (
-                                      <div key={i}>• {err}</div>
-                                    ))}
-                                  </div>
-                                )}
-
-                                {boundTemplate.fields.map((field) => {
-                                  const fieldId = `trk-sub-field-${field.key}`;
-                                  if (field.type === 'checkbox') {
-                                    return (
-                                      <div
-                                        key={field.id}
-                                        className="flex items-center gap-2.5 rounded-xl border border-neutral-200/80 bg-[#FAF9F6] p-2.5"
-                                      >
-                                        <Checkbox
-                                          id={fieldId}
-                                          checked={Boolean(
-                                            leadFormValues[field.key]
-                                          )}
-                                          onCheckedChange={(checked) =>
-                                            setLeadFormValues((prev) => ({
-                                              ...prev,
-                                              [field.key]: Boolean(checked),
-                                            }))
-                                          }
-                                        />
-                                        <Label
-                                          htmlFor={fieldId}
-                                          className="text-xs text-[#111111] cursor-pointer"
-                                        >
-                                          {field.label}{' '}
-                                          {field.required && (
-                                            <span className="text-[#FF3B00]">
-                                              *
-                                            </span>
-                                          )}
-                                        </Label>
-                                      </div>
-                                    );
-                                  }
-
-                                  if (field.type === 'select') {
-                                    const opts =
-                                      getSelectOptionsForTemplateField(field);
-                                    return (
-                                      <div key={field.id} className="space-y-1">
-                                        <Label
-                                          htmlFor={fieldId}
-                                          className="text-xs font-semibold text-[#111111]"
-                                        >
-                                          {field.label}{' '}
-                                          {field.required && (
-                                            <span className="text-[#FF3B00]">
-                                              *
-                                            </span>
-                                          )}
-                                        </Label>
-                                        <ThemedSelect
-                                          id={fieldId}
-                                          ariaLabel={field.label}
-                                          value={String(
-                                            leadFormValues[field.key] ?? ''
-                                          )}
-                                          onValueChange={(val) =>
-                                            setLeadFormValues((prev) => ({
-                                              ...prev,
-                                              [field.key]: val,
-                                            }))
-                                          }
-                                          options={opts}
-                                          searchable={false}
-                                        />
-                                      </div>
-                                    );
-                                  }
-
-                                  return (
-                                    <div key={field.id} className="space-y-1">
-                                      <Label
-                                        htmlFor={fieldId}
-                                        className="text-xs font-semibold text-[#111111]"
-                                      >
-                                        {field.label}{' '}
-                                        {field.required && (
-                                          <span className="text-[#FF3B00]">
-                                            *
-                                          </span>
-                                        )}
-                                      </Label>
-                                      <Input
-                                        id={fieldId}
-                                        type={
-                                          field.type === 'number'
-                                            ? 'number'
-                                            : field.type === 'email'
-                                              ? 'email'
-                                              : 'text'
-                                        }
-                                        placeholder={field.placeholder}
-                                        value={String(
-                                          leadFormValues[field.key] ?? ''
-                                        )}
-                                        onChange={(e) =>
-                                          setLeadFormValues((prev) => ({
-                                            ...prev,
-                                            [field.key]: e.target.value,
-                                          }))
-                                        }
-                                        className="h-10 rounded-xl bg-[#FAF9F6] focus:bg-white border-neutral-200 text-xs text-[#111111]"
-                                      />
-                                    </div>
-                                  );
-                                })}
-
-                                <button
-                                  type="submit"
-                                  className="izanagi-primary-btn w-full h-10 rounded-xl text-white font-display font-bold text-xs flex items-center justify-center gap-2 cursor-pointer"
-                                >
-                                  <Send className="h-3.5 w-3.5" />
-                                  <span>Submit Campaign Application</span>
-                                </button>
-                              </form>
-                            </section>
-                          )}
+                            <div className="space-y-1.5 rounded-xl border border-neutral-200/80 bg-white p-3 text-xs">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-neutral-500">Event</span>
+                                <span className="font-semibold text-[#111111]">
+                                  {trackerEvaluation.conversionDetails.eventName}
+                                </span>
+                              </div>
+                              <div className="flex items-center justify-between gap-2 border-t border-neutral-100 pt-1.5">
+                                <span className="text-neutral-500">Timestamp</span>
+                                <span className="font-mono text-[11px] text-[#111111]">
+                                  {trackerEvaluation.conversionDetails.timestamp}
+                                </span>
+                              </div>
+                              {trackerEvaluation.conversionDetails.clientOfferId && (
+                                <div className="flex items-center justify-between gap-2 border-t border-neutral-100 pt-1.5">
+                                  <span className="text-neutral-500">
+                                    Client Offer ID
+                                  </span>
+                                  <span className="font-mono font-semibold text-[#111111]">
+                                    {trackerEvaluation.conversionDetails.clientOfferId}
+                                  </span>
+                                </div>
+                              )}
+                              {trackerEvaluation.conversionDetails.txnId && (
+                                <div className="flex items-center justify-between gap-2 border-t border-neutral-100 pt-1.5">
+                                  <span className="text-neutral-500">
+                                    Transaction ID
+                                  </span>
+                                  <span className="font-mono text-[11px] text-[#111111]">
+                                    {trackerEvaluation.conversionDetails.txnId}
+                                  </span>
+                                </div>
+                              )}
+                              {trackerEvaluation.conversionDetails.source && (
+                                <div className="flex items-center justify-between gap-2 border-t border-neutral-100 pt-1.5">
+                                  <span className="text-neutral-500">Source</span>
+                                  <span className="font-mono text-[11px] text-[#111111]">
+                                    {trackerEvaluation.conversionDetails.source}
+                                  </span>
+                                </div>
+                              )}
+                              {trackerEvaluation.conversionDetails.deviceId && (
+                                <div className="flex items-center justify-between gap-2 border-t border-neutral-100 pt-1.5">
+                                  <span className="text-neutral-500">Device ID</span>
+                                  <span className="font-mono text-[11px] text-[#111111]">
+                                    {trackerEvaluation.conversionDetails.deviceId}
+                                  </span>
+                                </div>
+                              )}
+                              {trackerEvaluation.conversionDetails.gaid && (
+                                <div className="flex items-center justify-between gap-2 border-t border-neutral-100 pt-1.5">
+                                  <span className="text-neutral-500">GAID</span>
+                                  <span className="font-mono text-[11px] text-[#111111]">
+                                    {trackerEvaluation.conversionDetails.gaid}
+                                  </span>
+                                </div>
+                              )}
+                              {trackerEvaluation.conversionDetails.signature && (
+                                <div className="flex items-center justify-between gap-2 border-t border-neutral-100 pt-1.5">
+                                  <span className="text-neutral-500">Signature</span>
+                                  <span className="font-mono text-[11px] text-[#111111] truncate max-w-[60%]">
+                                    {trackerEvaluation.conversionDetails.signature}
+                                  </span>
+                                </div>
+                              )}
+                            </div>
+                          </section>
+                        )}
 
                         {/* Server-Resolved IP & Device Context */}
                         <section
@@ -1369,8 +1190,9 @@ function UniversalCampaignTrackerContent() {
                                 Session IP &amp; Device Context
                               </h3>
                             </div>
-                            <button
+                            <MotionActionButton
                               type="button"
+                              motionPreset="subtle"
                               onClick={() => setShowUnmaskedOwnIp((v) => !v)}
                               className="inline-flex items-center gap-1 text-[11px] font-semibold text-neutral-600 hover:text-[#FF3B00] cursor-pointer"
                             >
@@ -1385,7 +1207,7 @@ function UniversalCampaignTrackerContent() {
                                   <span>Show Full IP</span>
                                 </>
                               )}
-                            </button>
+                            </MotionActionButton>
                           </div>
 
                           {loadingContext ? (

@@ -27,16 +27,19 @@ import {
   evaluateSubmissionLifecycle,
   filterConfirmedConversionLedger,
   resolveSubmissionConversionStatus,
+  deduplicateSubmissions,
+  mapConversionsToSubmissionsOneToOne,
   SUBMISSION_CONFIRMATION_WINDOW_DAYS,
   type ConversionTrackingStatus,
 } from '@/lib/crosx-logic';
 import { DataTable, type ExportColumnConfig } from '@/components/shared/data-table';
 import { StatusIndicator } from '@/components/shared/status-indicator';
 import { CampaignLogoCircle } from '@/components/shared/campaign-logo-circle';
+import { ConfirmActionDialog } from '@/components/shared/confirm-action-dialog';
 import { Checkbox } from '@/components/ui/controls';
 import { Card } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
+import { Button, MotionActionButton } from '@/components/ui/button';
 import {
   Dialog,
   DialogContent,
@@ -71,6 +74,26 @@ export function ReportsView({ reportType }: ReportsViewProps) {
   const [maskPii, setMaskPii] = useState(false);
   const [inspectingSubmission, setInspectingSubmission] =
     useState<SubmissionRecord | null>(null);
+  const [inspectingConversion, setInspectingConversion] =
+    useState<ConversionRecord | null>(null);
+  const [pendingConvAction, setPendingConvAction] = useState<{
+    mode: 'reject' | 'delete';
+    ids: string[];
+    summary: string;
+    clear?: () => void;
+  } | null>(null);
+
+  // Deduplicated unique submissions (repeat submissions from same user on same campaign never double-counted)
+  const deduplicatedSubmissions = useMemo(
+    () => deduplicateSubmissions(submissions, conversions),
+    [submissions, conversions]
+  );
+
+  // Strict 1:1 conversion-to-submission mapping (1 conversion verifies AT MOST 1 submission)
+  const oneToOneConversionMap = useMemo(
+    () => mapConversionsToSubmissionsOneToOne(deduplicatedSubmissions, conversions),
+    [deduplicatedSubmissions, conversions]
+  );
 
   // Confirmed conversions only for the primary Conversion Attribution Ledger
   const confirmedConversions = useMemo(
@@ -168,15 +191,16 @@ export function ReportsView({ reportType }: ReportsViewProps) {
                     : rec.payloadSummary}
                 </div>
               </div>
-              <button
+              <MotionActionButton
                 type="button"
+                motionPreset="subtle"
                 onClick={() => setInspectingSubmission(rec)}
                 aria-label={`Inspect user data for ${rec.id}`}
                 className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full border border-black/[0.06] bg-slate-50 px-2.5 text-[11px] font-medium text-slate-600 hover:border-[#E03609] hover:text-[#D92D10] dark:border-white/[0.08] dark:bg-slate-800/70 dark:text-slate-300 cursor-pointer"
               >
                 <Eye className="h-3 w-3" />
                 <span>Inspect</span>
-              </button>
+              </MotionActionButton>
             </div>
           );
         },
@@ -279,15 +303,21 @@ export function ReportsView({ reportType }: ReportsViewProps) {
           </span>
         ),
       },
-      // 10. Status (derived automatically: Green dot Verified ONLY when conversion exists, else Yellow dot Pending)
+      // 10. Status (derived automatically 1:1: Green dot Verified ONLY when mapped to a unique approved conversion, else Yellow dot Pending)
       {
         id: 'conversionStatus',
         header: 'Status',
-        accessorFn: (row) => resolveSubmissionConversionStatus(row, conversions),
+        accessorFn: (row) =>
+          resolveSubmissionConversionStatus(
+            row,
+            conversions,
+            oneToOneConversionMap
+          ),
         cell: ({ row }) => {
           const derived = resolveSubmissionConversionStatus(
             row.original,
-            conversions
+            conversions,
+            oneToOneConversionMap
           );
           const isVerified = derived === 'verified';
           return (
@@ -313,10 +343,10 @@ export function ReportsView({ reportType }: ReportsViewProps) {
         },
       },
     ],
-    [maskPii, campaigns, conversions]
+    [maskPii, campaigns, conversions, oneToOneConversionMap]
   );
 
-  // Submission CSV Export Columns (Includes auto-derived Status after Timestamp)
+  // Submission CSV Export Columns (Includes auto-derived 1:1 Status after Timestamp)
   const submissionExportColumns = useMemo<ExportColumnConfig<Record<string, unknown>>[]>(
     () => [
       { header: 'Submission ID', getValue: (r) => String(r.id ?? '') },
@@ -337,13 +367,14 @@ export function ReportsView({ reportType }: ReportsViewProps) {
         getValue: (r) =>
           resolveSubmissionConversionStatus(
             r as unknown as SubmissionRecord,
-            conversions
+            conversions,
+            oneToOneConversionMap
           ) === 'verified'
             ? 'Verified'
             : 'Pending',
       },
     ],
-    [conversions]
+    [conversions, oneToOneConversionMap]
   );
 
   // Helper to render Tracking status pill in Conversion Ledger
@@ -432,20 +463,24 @@ export function ReportsView({ reportType }: ReportsViewProps) {
           </span>
         ),
       },
-      // 2. Campaign
+      // 2. Campaign & Client Offer ID
       {
         accessorKey: 'campaignId',
-        header: 'Campaign',
-        cell: ({ row }) => (
-          <div>
-            <div className="font-medium text-slate-900 dark:text-slate-100">
-              {row.original.campaignName}
+        header: 'Campaign & Offer ID',
+        cell: ({ row }) => {
+          const rec = row.original;
+          const displayOfferId = rec.clientOfferId || rec.offerId || '—';
+          return (
+            <div>
+              <div className="font-medium text-slate-900 dark:text-slate-100">
+                {rec.campaignName}
+              </div>
+              <div className="font-mono text-[11px] text-slate-400">
+                Campaign: {rec.campaignId} · Client Offer: {displayOfferId}
+              </div>
             </div>
-            <div className="font-mono text-[11px] text-slate-400">
-              {row.original.campaignId} · {row.original.offerId || row.original.campaignId}
-            </div>
-          </div>
-        ),
+          );
+        },
       },
       // 3. Click ID (placed immediately after Campaign)
       {
@@ -480,15 +515,43 @@ export function ReportsView({ reportType }: ReportsViewProps) {
           </div>
         ),
       },
-      // 5. Conversion Event
+      // 5. Conversion Event & Postback Macros
       {
         accessorKey: 'eventType',
-        header: 'Conversion Event',
-        cell: ({ row }) => (
-          <span className="font-mono text-xs text-slate-700 dark:text-slate-300">
-            {row.original.eventType}
-          </span>
-        ),
+        header: 'Event & Macros',
+        cell: ({ row }) => {
+          const rec = row.original;
+          const macroSummary = [
+            rec.txnId ? `txn:${rec.txnId}` : null,
+            rec.deviceId ? `dev:${rec.deviceId}` : null,
+            rec.gaid ? `gaid:${rec.gaid}` : null,
+            rec.signature ? `sig:✓` : null,
+          ].filter(Boolean);
+          return (
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="font-mono text-xs text-slate-700 dark:text-slate-300">
+                  {rec.eventType}
+                </div>
+                {macroSummary.length > 0 && (
+                  <div className="truncate max-w-[160px] font-mono text-[10px] text-slate-400">
+                    {macroSummary.join(' · ')}
+                  </div>
+                )}
+              </div>
+              <MotionActionButton
+                type="button"
+                motionPreset="subtle"
+                aria-label={`Inspect conversion macros for ${rec.conversionId}`}
+                onClick={() => setInspectingConversion(rec)}
+                className="inline-flex h-6 shrink-0 items-center gap-1 rounded-full border border-black/[0.06] bg-slate-50 px-2 text-[10px] font-medium text-slate-600 hover:border-[#E03609] hover:text-[#D92D10] dark:border-white/[0.08] dark:bg-slate-800/70 dark:text-slate-300 cursor-pointer"
+              >
+                <Eye className="h-3 w-3" />
+                <span>Macros</span>
+              </MotionActionButton>
+            </div>
+          );
+        },
       },
       // 6. Payout (INR)
       {
@@ -562,57 +625,61 @@ export function ReportsView({ reportType }: ReportsViewProps) {
           return (
             <div className="flex items-center gap-1.5">
               {!isAlreadyRejected && (
-                <button
+                <MotionActionButton
                   type="button"
+                  motionPreset="subtle"
                   data-testid={`reject-conversion-${rec.id}`}
-                  onClick={() => {
-                    updateConversionStatus([rec.id], 'rejected');
-                    toast.success(
-                      `Conversion ${rec.conversionId} marked Rejected`
-                    );
-                  }}
+                  onClick={() =>
+                    setPendingConvAction({
+                      mode: 'reject',
+                      ids: [rec.id],
+                      summary: `${rec.conversionId} · ${rec.campaignName} (${rec.clickId})`,
+                    })
+                  }
                   className="inline-flex h-7 items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 text-[11px] font-semibold text-amber-700 hover:bg-amber-500/20 dark:text-amber-300 transition-colors cursor-pointer"
                 >
                   <Ban className="h-3 w-3" />
                   <span>Reject</span>
-                </button>
+                </MotionActionButton>
               )}
-              <button
+              <MotionActionButton
                 type="button"
+                motionPreset="subtle"
                 data-testid={`delete-conversion-${rec.id}`}
-                onClick={() => {
-                  deleteConversion([rec.id]);
-                  toast.success(
-                    `Conversion ${rec.conversionId} deleted permanently`
-                  );
-                }}
+                onClick={() =>
+                  setPendingConvAction({
+                    mode: 'delete',
+                    ids: [rec.id],
+                    summary: `${rec.conversionId} · ${rec.campaignName} (${rec.clickId})`,
+                  })
+                }
                 className="inline-flex h-7 items-center gap-1 rounded-full border border-rose-500/30 bg-rose-500/10 px-2.5 text-[11px] font-semibold text-rose-700 hover:bg-rose-500/20 dark:text-rose-300 transition-colors cursor-pointer"
               >
                 <Trash2 className="h-3 w-3" />
                 <span>Delete</span>
-              </button>
+              </MotionActionButton>
             </div>
           );
         },
       },
     ],
-    [
-      settings.exchangeRates,
-      clickByToken,
-      maskPii,
-      updateConversionStatus,
-      deleteConversion,
-    ]
+    [settings.exchangeRates, clickByToken, maskPii]
   );
 
-  // Conversion CSV Export Columns (Excludes Revenue, includes Click ID, Tracking, IP)
+  // Conversion CSV Export Columns (Includes Client Offer ID & new postback macros)
   const conversionExportColumns = useMemo<ExportColumnConfig<Record<string, unknown>>[]>(
     () => [
       { header: 'Conversion ID', getValue: (r) => String(r.conversionId ?? '') },
       { header: 'Campaign', getValue: (r) => `${String(r.campaignName ?? '')} (${String(r.campaignId ?? '')})` },
+      { header: 'Client Offer ID', getValue: (r) => String(r.clientOfferId || r.offerId || '—') },
       { header: 'Click ID', getValue: (r) => String(r.clickId ?? '—') },
+      { header: 'Sub ID', getValue: (r) => String(r.subId ?? '—') },
       { header: 'Source', getValue: (r) => String(r.source ?? '') },
       { header: 'Conversion Event', getValue: (r) => String(r.eventType ?? '') },
+      { header: 'Txn ID', getValue: (r) => String(r.txnId ?? '—') },
+      { header: 'Signature', getValue: (r) => String(r.signature ?? '—') },
+      { header: 'Device ID', getValue: (r) => String(r.deviceId ?? '—') },
+      { header: 'GAID', getValue: (r) => String(r.gaid ?? '—') },
       {
         header: 'Payout (INR)',
         getValue: (r) =>
@@ -638,19 +705,23 @@ export function ReportsView({ reportType }: ReportsViewProps) {
     [settings.exchangeRates, clickByToken]
   );
 
-  // Lifecycle stats for Submission Telemetry contextual strip
+  // Lifecycle stats for Submission Telemetry contextual strip (strictly deduplicated & 1:1)
   const submissionLifecycleStats = useMemo(() => {
     let confirmedCount = 0;
     let awaitingCount = 0;
     let expiredCount = 0;
-    for (const sub of submissions) {
-      const ev = evaluateSubmissionLifecycle(sub, confirmedConversions);
-      if (ev.isConfirmedConversion) confirmedCount++;
-      else if (ev.isExpired) expiredCount++;
-      else awaitingCount++;
+    for (const sub of deduplicatedSubmissions) {
+      const matchedConv = oneToOneConversionMap.get(sub.id);
+      if (matchedConv) {
+        confirmedCount++;
+      } else {
+        const ev = evaluateSubmissionLifecycle(sub, []);
+        if (ev.isExpired) expiredCount++;
+        else awaitingCount++;
+      }
     }
     return { confirmedCount, awaitingCount, expiredCount };
-  }, [submissions, confirmedConversions]);
+  }, [deduplicatedSubmissions, oneToOneConversionMap]);
 
   const inspectedLifecycle = useMemo(
     () =>
@@ -678,8 +749,9 @@ export function ReportsView({ reportType }: ReportsViewProps) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
+          <MotionActionButton
             type="button"
+            motionPreset="subtle"
             onClick={() => setMaskPii((prev) => !prev)}
             className={cn(
               'inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors cursor-pointer',
@@ -690,15 +762,16 @@ export function ReportsView({ reportType }: ReportsViewProps) {
           >
             <Shield className="h-3.5 w-3.5" />
             <span>{maskPii ? 'PII / IP Masked' : 'Mask PII / IP'}</span>
-          </button>
+          </MotionActionButton>
 
           <div
             role="tablist"
             aria-label="Report module switcher"
             className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-1 dark:border-slate-800 dark:bg-[#090D16]"
           >
-            <button
+            <MotionActionButton
               type="button"
+              motionPreset="subtle"
               role="tab"
               aria-selected={activeTab === 'submission'}
               onClick={() => setActiveSection('reports-submission')}
@@ -711,9 +784,10 @@ export function ReportsView({ reportType }: ReportsViewProps) {
             >
               <FileSpreadsheet className="h-3.5 w-3.5" />
               <span>Submission</span>
-            </button>
-            <button
+            </MotionActionButton>
+            <MotionActionButton
               type="button"
+              motionPreset="subtle"
               role="tab"
               aria-selected={activeTab === 'conversion'}
               onClick={() => setActiveSection('reports-conversion')}
@@ -726,7 +800,7 @@ export function ReportsView({ reportType }: ReportsViewProps) {
             >
               <Repeat className="h-3.5 w-3.5" />
               <span>Conversion</span>
-            </button>
+            </MotionActionButton>
           </div>
         </div>
       </div>
@@ -740,7 +814,9 @@ export function ReportsView({ reportType }: ReportsViewProps) {
               : 'Confirmed Conversion Records'}
           </div>
           <div className="mt-1 font-mono text-xl font-bold tabular-nums text-slate-900 dark:text-white">
-            {activeTab === 'submission' ? submissions.length : confirmedConversions.length}
+            {activeTab === 'submission'
+              ? deduplicatedSubmissions.length
+              : confirmedConversions.length}
           </div>
           <div className="mt-0.5 text-[11px] text-slate-400">
             {activeTab === 'submission'
@@ -758,7 +834,7 @@ export function ReportsView({ reportType }: ReportsViewProps) {
             {activeTab === 'submission'
               ? `${Math.round(
                   (submissionLifecycleStats.confirmedCount /
-                    Math.max(1, submissions.length)) *
+                    Math.max(1, deduplicatedSubmissions.length)) *
                     100
                 )}%`
               : `${Math.round(
@@ -779,19 +855,19 @@ export function ReportsView({ reportType }: ReportsViewProps) {
           </div>
           <div className="mt-1 font-mono text-xl font-bold tabular-nums text-slate-900 dark:text-white">
             {activeTab === 'submission'
-              ? `${submissions.filter((s) => s.clickId && s.clickId !== '—').length} / ${submissions.length}`
+              ? `${deduplicatedSubmissions.filter((s) => s.clickId && s.clickId !== '—').length} / ${deduplicatedSubmissions.length}`
               : `${confirmedConversions.filter((c) => c.clickId && c.clickId !== '—').length} / ${confirmedConversions.length}`}
           </div>
           <div className="mt-0.5 text-[11px] text-slate-400">
-            Linked to verified Click ID & client IP
+            Linked to verified Click ID &amp; client IP
           </div>
         </Card>
       </div>
 
-      {/* Submission Telemetry Table (No Checkbox Column, 10 Ordered Columns) */}
+      {/* Submission Telemetry Table (Deduplicated, Strict 1:1 Conversion Verification) */}
       {activeTab === 'submission' && (
         <DataTable
-          data={submissions as unknown as Record<string, unknown>[]}
+          data={deduplicatedSubmissions as unknown as Record<string, unknown>[]}
           columns={
             submissionColumns as unknown as ColumnDef<Record<string, unknown>, unknown>[]
           }
@@ -826,10 +902,15 @@ export function ReportsView({ reportType }: ReportsViewProps) {
           columns={
             conversionColumns as unknown as ColumnDef<Record<string, unknown>, unknown>[]
           }
-          searchPlaceholder="Search conversion_id, click_id, event, IP, or source..."
+          searchPlaceholder="Search conversion_id, click_id, offer_id, txn_id, device_id, gaid, IP, or source..."
           searchKeys={[
             'conversionId',
             'clickId',
+            'clientOfferId',
+            'offerId',
+            'txnId',
+            'deviceId',
+            'gaid',
             'campaignName',
             'campaignId',
             'source',
@@ -858,21 +939,24 @@ export function ReportsView({ reportType }: ReportsViewProps) {
               label: 'Reject Conversion',
               variant: 'destructive',
               onExecute: (rows, clear) => {
-                updateConversionStatus(
-                  rows.map((r) => String(r.id)),
-                  'rejected'
-                );
-                toast.success(`Marked ${rows.length} conversion(s) as Rejected`);
-                clear();
+                setPendingConvAction({
+                  mode: 'reject',
+                  ids: rows.map((r) => String(r.id)),
+                  summary: `${rows.length} selected conversion(s)`,
+                  clear,
+                });
               },
             },
             {
               label: 'Delete Conversion',
               variant: 'destructive',
               onExecute: (rows, clear) => {
-                deleteConversion(rows.map((r) => String(r.id)));
-                toast.success(`Deleted ${rows.length} conversion(s)`);
-                clear();
+                setPendingConvAction({
+                  mode: 'delete',
+                  ids: rows.map((r) => String(r.id)),
+                  summary: `${rows.length} selected conversion(s)`,
+                  clear,
+                });
               },
             },
           ]}
@@ -896,7 +980,8 @@ export function ReportsView({ reportType }: ReportsViewProps) {
                   <StatusIndicator
                     status={resolveSubmissionConversionStatus(
                       inspectingSubmission,
-                      conversions
+                      conversions,
+                      oneToOneConversionMap
                     )}
                   />
                 </div>
@@ -1040,6 +1125,119 @@ export function ReportsView({ reportType }: ReportsViewProps) {
           )}
         </DialogContent>
       </Dialog>
+
+      {/* Conversion Postback Macros & Offer ID Inspection Modal */}
+      <Dialog
+        open={!!inspectingConversion}
+        onOpenChange={(open) => !open && setInspectingConversion(null)}
+      >
+        <DialogContent className="max-w-lg">
+          {inspectingConversion && (
+            <>
+              <DialogHeader>
+                <div className="flex flex-wrap items-center gap-2">
+                  <DialogTitle>
+                    Conversion Postback Payload · {inspectingConversion.conversionId}
+                  </DialogTitle>
+                  <StatusIndicator status={inspectingConversion.status} />
+                </div>
+                <DialogDescription>
+                  {inspectingConversion.campaignName} ({inspectingConversion.campaignId})
+                </DialogDescription>
+              </DialogHeader>
+
+              <div className="divide-y divide-slate-200 rounded-lg border border-slate-200 bg-white text-xs dark:divide-slate-800 dark:border-slate-800 dark:bg-[#0F1623]">
+                {[
+                  { label: 'Click ID (click_id / c)', value: inspectingConversion.clickId || '—' },
+                  { label: 'Sub ID (sub_id / x)', value: inspectingConversion.subId || '—' },
+                  {
+                    label: 'Client Offer ID (offer_id)',
+                    value: inspectingConversion.clientOfferId || inspectingConversion.offerId || '—',
+                  },
+                  { label: 'Internal Campaign ID', value: inspectingConversion.campaignId || '—' },
+                  { label: 'Matched Submission ID', value: inspectingConversion.submissionId || '—' },
+                  { label: 'Conversion Event (event)', value: inspectingConversion.eventType || '—' },
+                  { label: 'Transaction ID (txn_id)', value: inspectingConversion.txnId || '—' },
+                  { label: 'Signature (sig)', value: inspectingConversion.signature || '—' },
+                  { label: 'Traffic Source (source)', value: inspectingConversion.source || '—' },
+                  { label: 'Device ID (device_id)', value: inspectingConversion.deviceId || '—' },
+                  { label: 'Google Ad ID (gaid)', value: inspectingConversion.gaid || '—' },
+                  {
+                    label: 'Client IP (ip)',
+                    value: maskIpAddress(
+                      inspectingConversion.ipAddress ||
+                        clickByToken.get(inspectingConversion.clickId) ||
+                        '—',
+                      maskPii
+                    ),
+                  },
+                  {
+                    label: 'Timestamp (timestamp)',
+                    value: inspectingConversion.timestamp.replace('T', ' ').replace('Z', '') + ' UTC',
+                  },
+                ].map((row) => (
+                  <div
+                    key={row.label}
+                    className="flex items-center justify-between gap-3 px-3 py-2"
+                  >
+                    <span className="font-mono text-slate-500 dark:text-slate-400">
+                      {row.label}
+                    </span>
+                    <span className="font-mono font-medium text-right text-slate-900 dark:text-white break-all">
+                      {row.value}
+                    </span>
+                  </div>
+                ))}
+              </div>
+
+              <DialogFooter>
+                <Button size="sm" onClick={() => setInspectingConversion(null)}>
+                  Done
+                </Button>
+              </DialogFooter>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Confirmation Dialog for Reject / Delete Conversion */}
+      <ConfirmActionDialog
+        open={!!pendingConvAction}
+        onOpenChange={(open) => !open && setPendingConvAction(null)}
+        variant={pendingConvAction?.mode === 'delete' ? 'danger' : 'warning'}
+        title={
+          pendingConvAction?.mode === 'delete'
+            ? `Delete ${pendingConvAction.ids.length} conversion(s)?`
+            : `Reject ${pendingConvAction?.ids.length ?? 0} conversion(s)?`
+        }
+        description={
+          pendingConvAction?.mode === 'delete'
+            ? 'This permanently removes the conversion record(s) and recalculates all Dashboard KPIs, Overview charts, and Revenue totals immediately.'
+            : 'Rejected conversions are excluded from verified revenue, payout totals, and Dashboard charts immediately.'
+        }
+        itemSummary={pendingConvAction?.summary}
+        confirmLabel={
+          pendingConvAction?.mode === 'delete'
+            ? 'Delete Conversion'
+            : 'Reject Conversion'
+        }
+        onConfirm={() => {
+          if (!pendingConvAction) return;
+          if (pendingConvAction.mode === 'delete') {
+            deleteConversion(pendingConvAction.ids);
+            toast.success(
+              `Deleted ${pendingConvAction.ids.length} conversion(s) permanently`
+            );
+          } else {
+            updateConversionStatus(pendingConvAction.ids, 'rejected');
+            toast.success(
+              `Marked ${pendingConvAction.ids.length} conversion(s) as Rejected`
+            );
+          }
+          pendingConvAction.clear?.();
+          setPendingConvAction(null);
+        }}
+      />
     </div>
   );
 }

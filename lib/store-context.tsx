@@ -34,6 +34,9 @@ import {
   evaluateUnifiedPostbackEvent,
   validatePayoutEligibility,
   convertToINR,
+  deduplicateSubmissions,
+  buildSubmissionDeduplicationKey,
+  reconcileCampaignMetricsFromLedger,
   type CampaignRecord,
   type SupportedCurrency,
   type ExchangeRateTable,
@@ -158,7 +161,12 @@ const VALID_NAV_SECTIONS: Set<NavSectionId> = new Set([
   'settings',
 ]);
 
+export type BackendSyncStatus = 'loading' | 'ready' | 'error';
+
 interface CrosXStoreContextValue {
+  backendSyncStatus: BackendSyncStatus;
+  backendSyncError: string | null;
+  retryBackendSync: () => Promise<void>;
   activeSection: NavSectionId;
   setActiveSection: (section: NavSectionId) => void;
   editingWizardCampaignId: string | null;
@@ -369,6 +377,9 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
     avatarUrl: null,
   });
   const [hydrated, setHydrated] = useState(false);
+  const [backendSyncStatus, setBackendSyncStatus] =
+    useState<BackendSyncStatus>('loading');
+  const [backendSyncError, setBackendSyncError] = useState<string | null>(null);
   const [settings, setSettings] = useState<SystemSettings>({
     workspaceName: 'CrosX Global Network Operations',
     defaultCurrency: 'INR',
@@ -470,11 +481,33 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
         const base = (
           pb.canonicalIngestUrl ||
           INITIAL_POSTBACK_CONFIG.canonicalIngestUrl
-        ).replace(/\?.*$/, '');
+        )
+          .replace(/admin\.as\.crosx\.in/gi, 'crosmo.crosx.in')
+          .replace(/\?.*$/, '');
+        const existingByKey = new Map(
+          Array.isArray(pb.parameters)
+            ? pb.parameters.map((p) => [p.key.toLowerCase(), p])
+            : []
+        );
+        const mergedParams = INITIAL_POSTBACK_CONFIG.parameters.map((def) => {
+          const prev = existingByKey.get(def.key.toLowerCase());
+          return prev
+            ? {
+                ...def,
+                macro: prev.macro || def.macro,
+                enabled: typeof prev.enabled === 'boolean' ? prev.enabled : def.enabled,
+              }
+            : { ...def };
+        });
+        const enabledQuery = mergedParams
+          .filter((p) => p.enabled)
+          .map((p) => `${p.key}=${p.macro}`)
+          .join('&');
         return {
           ...pb,
-          url: `${base}?click_id={c}&sub_id={x}&event={event}&payout={payout}&ip={ip}&timestamp={timestamp}`,
-          parameters: INITIAL_POSTBACK_CONFIG.parameters,
+          canonicalIngestUrl: base,
+          url: enabledQuery ? `${base}?${enabledQuery}` : base,
+          parameters: mergedParams,
         };
       };
       const savedPostback = window.localStorage.getItem(POSTBACK_STORAGE_KEY);
@@ -620,80 +653,141 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
       currentPath.startsWith('/r/') ||
       currentPath.startsWith('/go/');
 
-    if (!isPublicRoute) {
-      fetch('/api/backend/state', {
-        cache: 'no-store',
-        headers: getClientSessionHeaders(),
-      })
-        .then((res) => (res.ok ? res.json() : null))
-        .then((data) => {
-          if (cancelled || !data?.ok || !data?.snapshot) return;
-          const snap = data.snapshot;
-        if (Array.isArray(snap.campaigns)) {
-          const serverIds = new Set(
-            snap.campaigns.map((c: CampaignRecord) => c.id)
-          );
-          setCampaigns((prev) => {
-            const unsynced = prev.filter((c) => !serverIds.has(c.id));
-            for (const camp of unsynced) {
-              fetch('/api/backend/state', {
-                method: 'POST',
-                headers: getClientSessionHeaders({
-                  'Content-Type': 'application/json',
-                  'X-Requested-With': 'crosx-internal-client',
-                }),
-                body: JSON.stringify({
-                  action: 'add_campaign',
-                  payload: camp,
-                }),
-              }).catch(() => {});
+    if (isPublicRoute) {
+      setBackendSyncStatus('ready');
+      setBackendSyncError(null);
+    } else {
+      const loadAuthoritativeSnapshot = async () => {
+        const retryDelays = [500, 1500, 3000];
+        setBackendSyncStatus('loading');
+        setBackendSyncError(null);
+
+        for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
+          if (cancelled) return;
+          try {
+            const res = await fetch('/api/backend/state', {
+              cache: 'no-store',
+              headers: getClientSessionHeaders(),
+            });
+            if (res.status === 401 || res.status === 403) {
+              // Unauthenticated session will be redirected to /login by AppShell
+              if (!cancelled) {
+                setBackendSyncStatus('ready');
+                setBackendSyncError(null);
+              }
+              return;
             }
-            return mergeListsById(prev, snap.campaigns);
-          });
+            if (!res.ok) {
+              throw new Error(`HTTP ${res.status}`);
+            }
+            const data = await res.json();
+            if (!data?.ok || !data?.snapshot) {
+              throw new Error(data?.error || 'Invalid state response');
+            }
+            if (cancelled) return;
+
+            const snap = data.snapshot;
+            const serverConversions: ConversionRecord[] = Array.isArray(
+              snap.conversions
+            )
+              ? snap.conversions
+              : [];
+            const serverSubmissions: SubmissionRecord[] = Array.isArray(
+              snap.submissions
+            )
+              ? deduplicateSubmissions(snap.submissions, serverConversions)
+              : [];
+            const effectiveRates =
+              snap.settings?.exchangeRates ?? DEFAULT_EXCHANGE_RATES_TO_INR;
+
+            setConversions(serverConversions);
+            setSubmissions(serverSubmissions);
+
+            if (Array.isArray(snap.campaigns)) {
+              const reconciled = reconcileCampaignMetricsFromLedger(
+                snap.campaigns,
+                serverSubmissions,
+                serverConversions,
+                effectiveRates
+              );
+              setCampaigns(reconciled);
+            }
+            if (Array.isArray(snap.referrals)) setReferrals(snap.referrals);
+            if (Array.isArray(snap.trackers)) setTrackers(snap.trackers);
+            if (Array.isArray(snap.trackerOpenEvents))
+              setTrackerOpenEvents(snap.trackerOpenEvents);
+            if (Array.isArray(snap.clicks)) setClicks(snap.clicks);
+            if (snap.postbackConfig && typeof snap.postbackConfig === 'object') {
+              const base = (
+                snap.postbackConfig.canonicalIngestUrl ||
+                INITIAL_POSTBACK_CONFIG.canonicalIngestUrl
+              )
+                .replace(/admin\.as\.crosx\.in/gi, 'crosmo.crosx.in')
+                .replace(/\?.*$/, '');
+              const existingMap = new Map<
+                string,
+                { key: string; macro: string; enabled: boolean }
+              >(
+                Array.isArray(snap.postbackConfig.parameters)
+                  ? snap.postbackConfig.parameters.map(
+                      (p: { key: string; macro: string; enabled: boolean }) => [
+                        p.key.toLowerCase(),
+                        p,
+                      ]
+                    )
+                  : []
+              );
+              const mergedParams = INITIAL_POSTBACK_CONFIG.parameters.map((def) => {
+                const prev = existingMap.get(def.key.toLowerCase());
+                return prev
+                  ? {
+                      ...def,
+                      macro: prev.macro || def.macro,
+                      enabled:
+                        typeof prev.enabled === 'boolean'
+                          ? prev.enabled
+                          : def.enabled,
+                    }
+                  : { ...def };
+              });
+              const enabledQuery = mergedParams
+                .filter((p) => p.enabled)
+                .map((p) => `${p.key}=${p.macro}`)
+                .join('&');
+              setPostbackConfig({
+                ...snap.postbackConfig,
+                canonicalIngestUrl: base,
+                url: enabledQuery ? `${base}?${enabledQuery}` : base,
+                parameters: mergedParams,
+              });
+            }
+            if (Array.isArray(snap.ipWhitelist)) setIpWhitelist(snap.ipWhitelist);
+            if (Array.isArray(snap.templates)) setTemplates(snap.templates);
+            if (Array.isArray(snap.apiKeys)) setApiKeys(snap.apiKeys);
+            if (Array.isArray(snap.payments)) setPayments(snap.payments);
+            if (Array.isArray(snap.billings)) setBillings(snap.billings);
+            if (Array.isArray(snap.activityLogs))
+              setActivityLogs((prev) => mergeListsById(prev, snap.activityLogs));
+            if (snap.settings && typeof snap.settings === 'object')
+              setSettings((prev) => ({ ...prev, ...snap.settings }));
+
+            setBackendSyncStatus('ready');
+            setBackendSyncError(null);
+            return;
+          } catch {
+            if (attempt < retryDelays.length) {
+              await new Promise((r) => setTimeout(r, retryDelays[attempt]));
+            } else if (!cancelled) {
+              setBackendSyncStatus('error');
+              setBackendSyncError(
+                'Unable to load live panel records right now. Please check your connection and retry.'
+              );
+            }
+          }
         }
-        if (Array.isArray(snap.referrals))
-          setReferrals((prev) => mergeListsById(prev, snap.referrals));
-        if (Array.isArray(snap.trackers))
-          setTrackers((prev) => mergeListsById(prev, snap.trackers));
-        if (Array.isArray(snap.trackerOpenEvents))
-          setTrackerOpenEvents((prev) =>
-            mergeListsById(prev, snap.trackerOpenEvents)
-          );
-        if (Array.isArray(snap.submissions))
-          setSubmissions((prev) => mergeListsById(prev, snap.submissions));
-        if (Array.isArray(snap.clicks))
-          setClicks((prev) => mergeListsById(prev, snap.clicks));
-        if (Array.isArray(snap.conversions))
-          setConversions((prev) => mergeListsById(prev, snap.conversions));
-        if (snap.postbackConfig && typeof snap.postbackConfig === 'object') {
-          const base = (
-            snap.postbackConfig.canonicalIngestUrl ||
-            INITIAL_POSTBACK_CONFIG.canonicalIngestUrl
-          ).replace(/\?.*$/, '');
-          setPostbackConfig({
-            ...snap.postbackConfig,
-            url: `${base}?click_id={c}&sub_id={x}&event={event}&payout={payout}&ip={ip}&timestamp={timestamp}`,
-            parameters: INITIAL_POSTBACK_CONFIG.parameters,
-          });
-        }
-        if (Array.isArray(snap.ipWhitelist) && snap.ipWhitelist.length > 0)
-          setIpWhitelist((prev) => mergeListsById(prev, snap.ipWhitelist));
-        if (Array.isArray(snap.templates))
-          setTemplates((prev) => mergeListsById(prev, snap.templates));
-        if (Array.isArray(snap.apiKeys) && snap.apiKeys.length > 0)
-          setApiKeys((prev) => mergeListsById(prev, snap.apiKeys));
-        if (Array.isArray(snap.payments))
-          setPayments((prev) => mergeListsById(prev, snap.payments));
-        if (Array.isArray(snap.billings))
-          setBillings((prev) => mergeListsById(prev, snap.billings));
-        if (Array.isArray(snap.activityLogs) && snap.activityLogs.length > 0)
-          setActivityLogs((prev) => mergeListsById(prev, snap.activityLogs));
-        if (snap.settings && typeof snap.settings === 'object')
-          setSettings((prev) => ({ ...prev, ...snap.settings }));
-      })
-        .catch(() => {
-          // Fallback to local state when offline
-        });
+      };
+
+      void loadAuthoritativeSnapshot();
 
       fetch('/api/auth', {
         cache: 'no-store',
@@ -1114,6 +1208,75 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
     return newClk;
   };
 
+  const retryBackendSync: CrosXStoreContextValue['retryBackendSync'] = async () => {
+    setBackendSyncStatus('loading');
+    setBackendSyncError(null);
+    const retryDelays = [500, 1500];
+    for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
+      try {
+        const res = await fetch('/api/backend/state', {
+          cache: 'no-store',
+          headers: getClientSessionHeaders(),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        if (!data?.ok || !data?.snapshot) {
+          throw new Error(data?.error || 'Invalid state response');
+        }
+        const snap = data.snapshot;
+        const serverConversions: ConversionRecord[] = Array.isArray(
+          snap.conversions
+        )
+          ? snap.conversions
+          : [];
+        const serverSubmissions: SubmissionRecord[] = Array.isArray(
+          snap.submissions
+        )
+          ? deduplicateSubmissions(snap.submissions, serverConversions)
+          : [];
+        const effectiveRates =
+          snap.settings?.exchangeRates ?? settings.exchangeRates;
+        setConversions(serverConversions);
+        setSubmissions(serverSubmissions);
+        if (Array.isArray(snap.campaigns)) {
+          setCampaigns(
+            reconcileCampaignMetricsFromLedger(
+              snap.campaigns,
+              serverSubmissions,
+              serverConversions,
+              effectiveRates
+            )
+          );
+        }
+        if (Array.isArray(snap.referrals)) setReferrals(snap.referrals);
+        if (Array.isArray(snap.trackers)) setTrackers(snap.trackers);
+        if (Array.isArray(snap.trackerOpenEvents))
+          setTrackerOpenEvents(snap.trackerOpenEvents);
+        if (Array.isArray(snap.clicks)) setClicks(snap.clicks);
+        if (Array.isArray(snap.ipWhitelist)) setIpWhitelist(snap.ipWhitelist);
+        if (Array.isArray(snap.templates)) setTemplates(snap.templates);
+        if (Array.isArray(snap.apiKeys)) setApiKeys(snap.apiKeys);
+        if (Array.isArray(snap.payments)) setPayments(snap.payments);
+        if (Array.isArray(snap.billings)) setBillings(snap.billings);
+        if (snap.settings && typeof snap.settings === 'object') {
+          setSettings((prev) => ({ ...prev, ...snap.settings }));
+        }
+        setBackendSyncStatus('ready');
+        setBackendSyncError(null);
+        return;
+      } catch {
+        if (attempt < retryDelays.length) {
+          await new Promise((r) => setTimeout(r, retryDelays[attempt]));
+        } else {
+          setBackendSyncStatus('error');
+          setBackendSyncError(
+            'Unable to load live panel records right now. Please check your connection and retry.'
+          );
+        }
+      }
+    }
+  };
+
   const addSubmission: CrosXStoreContextValue['addSubmission'] = (input) => {
     const camp = campaigns.find((c) => c.id === input.campaignId);
     const tpl = templates.find((t) => t.id === camp?.templateId);
@@ -1129,7 +1292,7 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
       .slice(0, 3)
       .map(([k, v]) => `${k}=${String(v)}`);
 
-    const newSub: SubmissionRecord = {
+    const candidateSub: SubmissionRecord = {
       id: `SUB-${Math.floor(49250 + Math.random() * 700)}`,
       campaignId: camp?.id || input.campaignId,
       offerId: camp?.offerId || input.campaignId,
@@ -1153,7 +1316,28 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
       timestamp: new Date().toISOString(),
     };
 
-    setSubmissions((prev) => [newSub, ...prev]);
+    // Permanent per-user per-campaign deduplication
+    const candidateKey = buildSubmissionDeduplicationKey(candidateSub);
+    const existingDuplicate = submissions.find(
+      (s) => buildSubmissionDeduplicationKey(s) === candidateKey
+    );
+    if (existingDuplicate) {
+      return existingDuplicate;
+    }
+
+    const newSub = candidateSub;
+    setSubmissions((prev) => {
+      const nextSubs = deduplicateSubmissions([newSub, ...prev], conversions);
+      setCampaigns((prevCamps) =>
+        reconcileCampaignMetricsFromLedger(
+          prevCamps,
+          nextSubs,
+          conversions,
+          settings.exchangeRates
+        )
+      );
+      return nextSubs;
+    });
     if (!input.skipBackendSync) {
       syncBackendAction('submit_lead', {
         campaignId: newSub.campaignId,
@@ -1191,9 +1375,20 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
     ids,
     status
   ) => {
-    setConversions((prev) =>
-      prev.map((c) => (ids.includes(c.id) ? { ...c, status } : c))
-    );
+    setConversions((prev) => {
+      const nextConversions = prev.map((c) =>
+        ids.includes(c.id) ? { ...c, status } : c
+      );
+      setCampaigns((prevCamps) =>
+        reconcileCampaignMetricsFromLedger(
+          prevCamps,
+          submissions,
+          nextConversions,
+          settings.exchangeRates
+        )
+      );
+      return nextConversions;
+    });
     syncBackendAction('update_conversion_status', { ids, status });
     logActivity(
       `Conversion status set to ${status}`,
@@ -1204,7 +1399,18 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
 
   const deleteConversion: CrosXStoreContextValue['deleteConversion'] = (ids) => {
     if (!Array.isArray(ids) || ids.length === 0) return;
-    setConversions((prev) => prev.filter((c) => !ids.includes(c.id)));
+    setConversions((prev) => {
+      const nextConversions = prev.filter((c) => !ids.includes(c.id));
+      setCampaigns((prevCamps) =>
+        reconcileCampaignMetricsFromLedger(
+          prevCamps,
+          submissions,
+          nextConversions,
+          settings.exchangeRates
+        )
+      );
+      return nextConversions;
+    });
     syncBackendAction('delete_conversion', { ids });
     logActivity(
       `Deleted ${ids.length} conversion record${ids.length > 1 ? 's' : ''}`,
@@ -1278,11 +1484,19 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
         status: 'approved',
         timestamp: evaluation.normalizedEvent.timestampUtc,
       };
-      setConversions((prev) => [newConv, ...prev]);
-
-      // Confirm matching submission if within the 15-day confirmation window
+      // Bind 1:1 to AT MOST ONE unclaimed matching submission
+      let boundSubId: string | undefined;
+      const alreadyClaimedSubIds = new Set(
+        conversions
+          .filter(
+            (c) =>
+              (c.status || '').toLowerCase() === 'approved' && Boolean(c.submissionId)
+          )
+          .map((c) => c.submissionId as string)
+      );
       setSubmissions((prev) =>
         prev.map((sub) => {
+          if (boundSubId || alreadyClaimedSubIds.has(sub.id)) return sub;
           if (
             sub.clickId !== '—' &&
             sub.clickId.toLowerCase() === newConv.clickId.toLowerCase() &&
@@ -1295,26 +1509,29 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
               !Number.isFinite(convMs) ||
               convMs - subMs <= 15 * 24 * 60 * 60 * 1000;
             if (within15Days) {
+              boundSubId = sub.id;
               return { ...sub, status: 'verified' };
             }
           }
           return sub;
         })
       );
-
-      if (camp) {
-        setCampaigns((prev) =>
-          prev.map((c) => {
-            if (c.id !== camp.id) return c;
-            return {
-              ...c,
-              conversions: c.conversions + 1,
-              payoutTotal: roundPaise(c.payoutTotal + camp.payoutAmount),
-              revenue: roundPaise(c.revenue + (camp.advertiserPayout || camp.payoutAmount)),
-            };
-          })
-        );
+      if (boundSubId) {
+        newConv.submissionId = boundSubId;
       }
+
+      setConversions((prev) => {
+        const nextConversions = [newConv, ...prev];
+        setCampaigns((prevCamps) =>
+          reconcileCampaignMetricsFromLedger(
+            prevCamps,
+            submissions,
+            nextConversions,
+            settings.exchangeRates
+          )
+        );
+        return nextConversions;
+      });
 
       logActivity(
         `Ingested confirmed production ${req.method} conversion`,
@@ -1857,6 +2074,9 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
     <QueryClientProvider client={queryClient}>
       <CrosXStoreContext.Provider
         value={{
+          backendSyncStatus,
+          backendSyncError,
+          retryBackendSync,
           activeSection,
           setActiveSection,
           editingWizardCampaignId,

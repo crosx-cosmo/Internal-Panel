@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import {
   ApiKeyConfigurationError,
+  BackendDatabaseFetchError,
   getBackendStateSnapshot,
   applyBackendStoreAction,
   processTrackingClickIngestion,
@@ -150,6 +151,7 @@ export async function GET(req: NextRequest) {
     });
   } catch (err) {
     if (
+      err instanceof BackendDatabaseFetchError ||
       err instanceof UpstashConfigurationError ||
       err instanceof SessionConfigurationError ||
       err instanceof ApiKeyConfigurationError

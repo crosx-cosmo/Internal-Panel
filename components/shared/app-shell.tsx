@@ -30,9 +30,12 @@ import {
   CreditCard,
   IndianRupee,
   LogOut,
+  AlertTriangle,
+  RefreshCw,
 } from 'lucide-react';
 import { CrosXLogo } from './crosx-logo';
 import { GeminiAiOperationsPanel } from './gemini-ai-panel';
+import { MotionActionButton } from '@/components/ui/button';
 import { useCrosXStore, type NavSectionId } from '@/lib/store-context';
 import { useRouter } from 'next/navigation';
 import {
@@ -212,6 +215,9 @@ export const NAV_GROUPS: NavGroup[] = [
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const {
+    backendSyncStatus,
+    backendSyncError,
+    retryBackendSync,
     activeSection,
     setActiveSection,
     campaigns,
@@ -410,21 +416,23 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       <div className="flex-1 min-h-0 flex flex-col">
         {/* Brand Header */}
         <div className="flex h-16 shrink-0 items-center justify-between px-5 border-b border-neutral-200/80 dark:border-neutral-800/90">
-          <button
+          <MotionActionButton
             type="button"
+            motionPreset="subtle"
             onClick={() => handleNavigate('dashboard')}
             className="flex items-center gap-2.5 text-left focus-visible:outline-none rounded-md cursor-pointer"
           >
             <CrosXLogo />
-          </button>
-          <button
+          </MotionActionButton>
+          <MotionActionButton
             type="button"
+            motionPreset="icon"
             onClick={() => setSidebarDrawerOpen(false)}
             aria-label="Close navigation menu"
             className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-neutral-200 text-neutral-500 hover:bg-neutral-100 hover:text-[#111111] dark:border-neutral-800 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-white cursor-pointer"
           >
             <X className="h-4 w-4" />
-          </button>
+          </MotionActionButton>
         </div>
 
         {/* Collapsible Navigation Groups */}
@@ -440,8 +448,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
             return (
               <div key={group.id} className="space-y-1">
-                <button
+                <MotionActionButton
                   type="button"
+                  motionPreset="subtle"
                   aria-expanded={isExpanded}
                   aria-controls={`sidebar-group-${group.id}`}
                   onClick={() => toggleGroup(group.id)}
@@ -459,7 +468,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                       !isExpanded && '-rotate-90'
                     )}
                   />
-                </button>
+                </MotionActionButton>
 
                 <AnimatePresence initial={false}>
                   {isExpanded && (
@@ -491,12 +500,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                         const isActive = activeSection === item.id;
                         const badgeCount = getItemBadgeCount(item.id);
                         return (
-                          <button
+                          <MotionActionButton
                             key={item.id}
                             type="button"
+                            motionPreset="subtle"
                             onClick={() => handleNavigate(item.id)}
                             className={cn(
-                              'group flex w-full items-center justify-between rounded-full px-3.5 py-2.5 text-sm font-medium transition-all duration-150 cursor-pointer whitespace-nowrap',
+                              'group flex w-full items-center justify-between rounded-full px-3.5 py-2.5 text-sm font-medium transition-colors duration-150 cursor-pointer whitespace-nowrap',
                               isActive
                                 ? 'bg-gradient-to-r from-[#B9160A] to-[#EA4310] text-white shadow-xs font-semibold'
                                 : 'text-neutral-600 hover:bg-neutral-100 hover:text-[#111111] dark:text-neutral-400 dark:hover:bg-neutral-800/60 dark:hover:text-neutral-100'
@@ -525,7 +535,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                                 {badgeCount}
                               </span>
                             ) : null}
-                          </button>
+                          </MotionActionButton>
                         );
                       })}
                     </motion.div>
@@ -540,8 +550,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       {/* Operator Footer */}
       <div className="border-t border-neutral-200/80 dark:border-neutral-800/90 p-3.5 shrink-0">
         <div className="flex items-center justify-between gap-2">
-          <button
+          <MotionActionButton
             type="button"
+            motionPreset="subtle"
             onClick={() => handleNavigate('profile')}
             className="flex flex-1 min-w-0 items-center gap-3 rounded-2xl p-2 text-left transition-colors hover:bg-neutral-100 dark:hover:bg-neutral-800/60 cursor-pointer"
           >
@@ -566,17 +577,18 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 {displayEmail}
               </div>
             </div>
-          </button>
+          </MotionActionButton>
 
-          <button
+          <MotionActionButton
             type="button"
+            motionPreset="icon"
             onClick={handleSignOut}
             aria-label="Sign out of CrosX Internal Panel"
             title="Sign Out"
             className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-neutral-200 text-neutral-500 hover:bg-rose-50 hover:text-rose-600 hover:border-rose-200 dark:border-neutral-800 dark:text-neutral-400 cursor-pointer"
           >
             <LogOut className="h-4 w-4" />
-          </button>
+          </MotionActionButton>
         </div>
       </div>
     </div>
@@ -619,22 +631,24 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <header className="mx-auto max-w-[1520px] px-3 sm:px-6 lg:px-8 pt-3.5 sm:pt-5 flex items-center justify-between gap-2.5 sm:gap-4">
           {/* Left: Menu Trigger + Geometric White Brand Logo */}
           <div className="flex items-center gap-2.5 sm:gap-3 shrink-0">
-            <button
+            <MotionActionButton
               type="button"
+              motionPreset="icon"
               aria-label="Open full module drawer"
               onClick={() => setSidebarDrawerOpen(true)}
-              className="inline-flex h-10 w-10 sm:h-10.5 sm:w-10.5 items-center justify-center rounded-full bg-white/12 hover:bg-white/20 text-white backdrop-blur-md transition-all cursor-pointer"
+              className="inline-flex h-10 w-10 sm:h-10.5 sm:w-10.5 items-center justify-center rounded-full bg-white/12 hover:bg-white/20 text-white backdrop-blur-md transition-colors cursor-pointer"
             >
               <Menu className="h-4.5 w-4.5" />
-            </button>
+            </MotionActionButton>
 
-            <button
+            <MotionActionButton
               type="button"
+              motionPreset="subtle"
               onClick={() => handleNavigate('dashboard')}
               className="cursor-pointer focus-visible:outline-none"
             >
               <CrosXLogo onDarkHero />
-            </button>
+            </MotionActionButton>
           </div>
 
           {/* Center: Floating Translucent Pill Navigation Bar */}
@@ -646,9 +660,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               const isGroupActive = currentGroup.id === group.id;
               const targetSection = group.items[0].id;
               return (
-                <button
+                <MotionActionButton
                   key={group.id}
                   type="button"
+                  motionPreset="subtle"
                   onClick={() => handleNavigate(targetSection)}
                   className={cn(
                     'relative rounded-full px-3 xl:px-4.5 py-2 text-[13px] xl:text-sm font-medium transition-colors cursor-pointer whitespace-nowrap',
@@ -669,15 +684,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     />
                   )}
                   <span className="relative z-10">{group.label}</span>
-                </button>
+                </MotionActionButton>
               );
             })}
           </nav>
 
           {/* Right: Command Search + Notification/Gemini Bell + Theme + Obsidian Profile Avatar Menu (with Logout Shortcut) */}
           <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
-            <button
+            <MotionActionButton
               type="button"
+              motionPreset="subtle"
               aria-label="Quick search and command palette"
               onClick={() => setCommandOpen(true)}
               className="hidden sm:inline-flex h-10.5 items-center gap-2 rounded-full bg-white/12 hover:bg-white/20 px-4 text-sm text-white/90 backdrop-blur-md border border-white/10 transition-colors cursor-pointer"
@@ -687,42 +703,45 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <kbd className="hidden xl:inline-flex items-center rounded-full bg-black/25 px-2 py-0.5 font-mono text-xs text-white/85">
                 ⌘K
               </kbd>
-            </button>
+            </MotionActionButton>
 
-            <button
+            <MotionActionButton
               type="button"
+              motionPreset="icon"
               aria-label="Open Gemini AI Operations Intelligence"
               onClick={() => setGeminiModalOpen(true)}
-              className="inline-flex h-10.5 w-10.5 items-center justify-center rounded-full bg-white/14 hover:bg-white/22 text-white backdrop-blur-md border border-white/15 transition-all cursor-pointer"
+              className="inline-flex h-10.5 w-10.5 items-center justify-center rounded-full bg-white/14 hover:bg-white/22 text-white backdrop-blur-md border border-white/15 transition-colors cursor-pointer"
               title="Operations Intelligence & Alerts"
             >
               <Bell className="h-4.5 w-4.5" />
-            </button>
+            </MotionActionButton>
 
-            <button
+            <MotionActionButton
               type="button"
+              motionPreset="icon"
               aria-label="Toggle color theme"
               onClick={() =>
                 setTheme(resolvedTheme === 'dark' ? 'light' : 'dark')
               }
-              className="inline-flex h-10.5 w-10.5 items-center justify-center rounded-full bg-white/12 hover:bg-white/20 text-white backdrop-blur-md border border-white/10 transition-all cursor-pointer"
+              className="inline-flex h-10.5 w-10.5 items-center justify-center rounded-full bg-white/12 hover:bg-white/20 text-white backdrop-blur-md border border-white/10 transition-colors cursor-pointer"
             >
               {resolvedTheme === 'dark' ? (
                 <Sun className="h-4.5 w-4.5 text-amber-300" />
               ) : (
                 <Moon className="h-4.5 w-4.5 text-white" />
               )}
-            </button>
+            </MotionActionButton>
 
             {/* Profile Icon Dropdown Menu with Operator Shortcuts & Logout */}
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <button
+                <MotionActionButton
                   type="button"
+                  motionPreset="subtle"
                   data-testid="top-profile-menu-trigger"
                   aria-label="Open operator profile & logout shortcuts"
                   title={`${displayFullName} (${displayEmail})`}
-                  className="inline-flex h-10.5 items-center gap-2 rounded-full bg-[#111111] pl-1.5 pr-3 text-white text-sm font-bold shadow-lg ring-2 ring-white/25 hover:scale-103 hover:ring-white/40 transition-all cursor-pointer focus-visible:outline-none"
+                  className="inline-flex h-10.5 items-center gap-2 rounded-full bg-[#111111] pl-1.5 pr-3 text-white text-sm font-bold shadow-lg ring-2 ring-white/25 hover:ring-white/40 transition-colors cursor-pointer focus-visible:outline-none"
                 >
                   <span className="flex h-7.5 w-7.5 items-center justify-center overflow-hidden rounded-full bg-gradient-to-br from-[#B9160A] to-[#EA4310] text-xs font-bold text-white shadow-xs">
                     {profile.avatarUrl ? (
@@ -742,7 +761,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     {firstName}
                   </span>
                   <ChevronDown className="h-3.5 w-3.5 text-white/70" />
-                </button>
+                </MotionActionButton>
               </DropdownMenuTrigger>
 
               <DropdownMenuContent
@@ -840,9 +859,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 const isSubActive = activeSection === sub.id;
                 const badgeCount = getItemBadgeCount(sub.id);
                 return (
-                  <button
+                  <MotionActionButton
                     key={sub.id}
                     type="button"
+                    motionPreset="subtle"
                     onClick={() => handleNavigate(sub.id)}
                     className={cn(
                       'relative inline-flex items-center gap-2 rounded-full px-3.5 sm:px-4.5 py-2 text-[13px] sm:text-sm font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0',
@@ -874,7 +894,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                         ({badgeCount})
                       </span>
                     )}
-                  </button>
+                  </MotionActionButton>
                 );
               })}
             </div>
@@ -911,14 +931,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               </div>
 
               <div className="flex items-center gap-2.5">
-                <button
+                <MotionActionButton
                   type="button"
+                  motionPreset="subtle"
                   onClick={() => handleNavigate('dashboard')}
                   className="inline-flex h-10 items-center gap-2 rounded-full bg-white/15 hover:bg-white/25 border border-white/15 px-4.5 text-sm font-medium text-white backdrop-blur-md transition-colors cursor-pointer"
                 >
                   <LayoutDashboard className="h-4 w-4" />
                   <span>Dashboard</span>
-                </button>
+                </MotionActionButton>
               </div>
             </div>
           </div>
@@ -927,15 +948,67 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
       {/* Main Overlapping Bento Content Viewport — Zero-Unmount Instant One-Time SPA Container */}
       <main className="mx-auto max-w-[1560px] w-full px-2 sm:px-4 lg:px-6 -mt-12 sm:-mt-14 pb-16 min-w-0 relative z-10">
-        <div
-          className={cn(
-            'min-w-0 transition-colors duration-150',
-            activeSection !== 'dashboard' &&
-              'rounded-[20px] sm:rounded-[24px] border border-white/70 bg-[#F7F4EF]/95 backdrop-blur-xl p-3 sm:p-5 lg:p-6 shadow-[0_20px_50px_-15px_rgba(40,12,4,0.1)] dark:border-white/10 dark:bg-[#130E0C]/95'
-          )}
-        >
-          {children}
-        </div>
+        {backendSyncStatus === 'loading' ? (
+          <div
+            data-testid="panel-data-loading"
+            className="rounded-[24px] border border-white/70 bg-white/95 p-8 shadow-[0_20px_50px_-15px_rgba(40,12,4,0.1)] dark:border-white/10 dark:bg-[#130E0C]/95"
+          >
+            <div className="flex items-center gap-3 text-sm font-medium text-neutral-600 dark:text-neutral-300">
+              <RefreshCw className="h-4 w-4 animate-spin text-[#E64123]" />
+              <span>Loading live campaign, conversion, and revenue records...</span>
+            </div>
+            <div className="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              {[0, 1, 2, 3].map((idx) => (
+                <div
+                  key={idx}
+                  className="h-28 rounded-2xl bg-neutral-100/90 animate-pulse dark:bg-white/5"
+                />
+              ))}
+            </div>
+          </div>
+        ) : backendSyncStatus === 'error' ? (
+          <div
+            role="alert"
+            data-testid="panel-data-error"
+            className="rounded-[24px] border border-red-200 bg-white p-8 shadow-[0_20px_50px_-15px_rgba(40,12,4,0.12)] dark:border-red-500/30 dark:bg-[#17110F]"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+              <div className="flex items-start gap-3.5">
+                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-red-50 text-red-600 dark:bg-red-500/15 dark:text-red-400">
+                  <AlertTriangle className="h-5 w-5" />
+                </div>
+                <div>
+                  <h2 className="text-base font-semibold text-neutral-900 dark:text-neutral-100">
+                    Unable to Load Live Panel Data
+                  </h2>
+                  <p className="mt-1 text-sm text-neutral-600 dark:text-neutral-400">
+                    {backendSyncError ||
+                      'Live records could not be fetched right now. Figures are hidden until the connection is restored.'}
+                  </p>
+                </div>
+              </div>
+              <MotionActionButton
+                type="button"
+                motionPreset="default"
+                onClick={() => void retryBackendSync()}
+                className="inline-flex h-10 shrink-0 items-center justify-center gap-2 rounded-full bg-[#E64123] hover:bg-[#cf3519] px-5 text-sm font-medium text-white transition-colors cursor-pointer"
+              >
+                <RefreshCw className="h-4 w-4" />
+                <span>Retry Now</span>
+              </MotionActionButton>
+            </div>
+          </div>
+        ) : (
+          <div
+            className={cn(
+              'min-w-0 transition-colors duration-150',
+              activeSection !== 'dashboard' &&
+                'rounded-[20px] sm:rounded-[24px] border border-white/70 bg-[#F7F4EF]/95 backdrop-blur-xl p-3 sm:p-5 lg:p-6 shadow-[0_20px_50px_-15px_rgba(40,12,4,0.1)] dark:border-white/10 dark:bg-[#130E0C]/95'
+            )}
+          >
+            {children}
+          </div>
+        )}
       </main>
 
       {/* Gemini AI Studio Operations Modal */}
@@ -979,9 +1052,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               {filteredCommandNav.map((item) => {
                 const Icon = item.icon;
                 return (
-                  <button
+                  <MotionActionButton
                     key={item.id}
                     type="button"
+                    motionPreset="subtle"
                     onClick={() => handleNavigate(item.id)}
                     className="flex w-full items-center justify-between rounded-2xl px-3 py-2 text-xs font-medium text-neutral-700 hover:bg-neutral-100 dark:text-neutral-200 dark:hover:bg-neutral-800 cursor-pointer"
                   >
@@ -992,7 +1066,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     <span className="text-[11px] text-neutral-400">
                       {item.breadcrumb.join(' / ')}
                     </span>
-                  </button>
+                  </MotionActionButton>
                 );
               })}
             </div>
@@ -1003,9 +1077,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   Active Campaigns
                 </div>
                 {filteredCommandCampaigns.map((camp) => (
-                  <button
+                  <MotionActionButton
                     key={camp.id}
                     type="button"
+                    motionPreset="subtle"
                     onClick={() => handleNavigate('campaign-all')}
                     className="flex w-full items-center justify-between rounded-2xl px-3 py-2 text-xs font-medium text-neutral-700 hover:bg-neutral-100 dark:text-neutral-200 dark:hover:bg-neutral-800 cursor-pointer"
                   >
@@ -1013,7 +1088,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     <span className="font-mono text-[11px] text-neutral-400">
                       {camp.id} · {camp.brand}
                     </span>
-                  </button>
+                  </MotionActionButton>
                 ))}
               </div>
             )}

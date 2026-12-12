@@ -1,10 +1,58 @@
+'use client';
+
 import * as React from 'react';
 import { Slot } from '@radix-ui/react-slot';
 import { cva, type VariantProps } from 'class-variance-authority';
+import { motion, useReducedMotion, type Transition } from 'motion/react';
 import { cn } from '@/lib/utils';
 
+export type ButtonMotionPreset = 'default' | 'subtle' | 'icon' | 'none';
+
+export const ACTION_BUTTON_SPRING: Transition = {
+  type: 'spring',
+  stiffness: 460,
+  damping: 26,
+  mass: 0.65,
+};
+
+export function getActionButtonMotion(
+  preset: ButtonMotionPreset,
+  disabled: boolean,
+  prefersReducedMotion: boolean
+) {
+  if (disabled || prefersReducedMotion || preset === 'none') {
+    return {
+      whileHover: undefined,
+      whileTap: undefined,
+      transition: undefined,
+    };
+  }
+
+  if (preset === 'icon') {
+    return {
+      whileHover: { scale: 1.07, y: -0.5 },
+      whileTap: { scale: 0.92, y: 0.5 },
+      transition: ACTION_BUTTON_SPRING,
+    };
+  }
+
+  if (preset === 'subtle') {
+    return {
+      whileHover: { y: -1, scale: 1.012 },
+      whileTap: { scale: 0.965, y: 0 },
+      transition: ACTION_BUTTON_SPRING,
+    };
+  }
+
+  return {
+    whileHover: { y: -1.5, scale: 1.018 },
+    whileTap: { scale: 0.96, y: 0.5 },
+    transition: ACTION_BUTTON_SPRING,
+  };
+}
+
 const buttonVariants = cva(
-  'inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-full text-sm font-semibold transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E03609]/45 disabled:pointer-events-none disabled:opacity-45 shrink-0 cursor-pointer hover:-translate-y-[1px] active:translate-y-0 active:scale-[0.98] will-change-transform',
+  'inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-full text-sm font-semibold transition-[color,background-color,border-color,box-shadow,filter,opacity] duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E03609]/45 disabled:pointer-events-none disabled:opacity-45 shrink-0 cursor-pointer will-change-transform',
   {
     variants: {
       variant: {
@@ -44,20 +92,84 @@ export interface ButtonProps
   extends React.ButtonHTMLAttributes<HTMLButtonElement>,
     VariantProps<typeof buttonVariants> {
   asChild?: boolean;
+  motionPreset?: ButtonMotionPreset;
 }
 
 const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
-  ({ className, variant, size, asChild = false, ...props }, ref) => {
-    const Comp = asChild ? Slot : 'button';
+  ({ className, variant, size, asChild = false, motionPreset, disabled, ...props }, ref) => {
+    const prefersReducedMotion = Boolean(useReducedMotion());
+
+    if (asChild) {
+      return (
+        <Slot
+          className={cn(
+            buttonVariants({ variant, size }),
+            'transition-transform duration-150 hover:-translate-y-[1px] active:scale-[0.97]',
+            className
+          )}
+          ref={ref}
+          {...props}
+        />
+      );
+    }
+
+    const resolvedPreset: ButtonMotionPreset =
+      motionPreset ??
+      (variant === 'link'
+        ? 'subtle'
+        : size === 'icon'
+          ? 'icon'
+          : 'default');
+
+    const motionProps = getActionButtonMotion(
+      resolvedPreset,
+      Boolean(disabled),
+      prefersReducedMotion
+    );
+
     return (
-      <Comp
-        className={cn(buttonVariants({ variant, size, className }))}
+      <motion.button
         ref={ref}
-        {...props}
+        disabled={disabled}
+        whileHover={motionProps.whileHover}
+        whileTap={motionProps.whileTap}
+        transition={motionProps.transition}
+        className={cn(buttonVariants({ variant, size, className }))}
+        {...(props as Record<string, unknown>)}
       />
     );
   }
 );
 Button.displayName = 'Button';
 
-export { Button, buttonVariants };
+export interface MotionActionButtonProps
+  extends React.ButtonHTMLAttributes<HTMLButtonElement> {
+  motionPreset?: ButtonMotionPreset;
+}
+
+const MotionActionButton = React.forwardRef<
+  HTMLButtonElement,
+  MotionActionButtonProps
+>(({ className, motionPreset = 'subtle', disabled, ...props }, ref) => {
+  const prefersReducedMotion = Boolean(useReducedMotion());
+  const motionProps = getActionButtonMotion(
+    motionPreset,
+    Boolean(disabled),
+    prefersReducedMotion
+  );
+
+  return (
+    <motion.button
+      ref={ref}
+      disabled={disabled}
+      whileHover={motionProps.whileHover}
+      whileTap={motionProps.whileTap}
+      transition={motionProps.transition}
+      className={cn('will-change-transform', className)}
+      {...(props as Record<string, unknown>)}
+    />
+  );
+});
+MotionActionButton.displayName = 'MotionActionButton';
+
+export { Button, MotionActionButton, buttonVariants };

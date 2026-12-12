@@ -22,9 +22,6 @@ import {
   Bell,
   AlertTriangle,
   Cpu,
-  Eye,
-  Lock,
-  Sparkles,
   Layout,
   Code,
   Smartphone,
@@ -60,7 +57,7 @@ import {
   type CustomPayoutOverrideRule,
 } from '@/lib/crosx-logic';
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '@/components/ui/card';
-import { Button } from '@/components/ui/button';
+import { Button, MotionActionButton } from '@/components/ui/button';
 import { Input, Label, Textarea } from '@/components/ui/input';
 import { ThemedSelect } from '@/components/ui/themed-select';
 import { ThemedDatePicker } from '@/components/ui/themed-date-picker';
@@ -142,13 +139,6 @@ const STATUS_OPTIONS = [
   { label: 'Draft (Internal Review)', value: 'draft' },
 ];
 
-const ATTRIBUTION_MODEL_OPTIONS = [
-  { label: 'Last Touch (Standard S2S)', value: 'last_touch' },
-  { label: 'First Touch', value: 'first_touch' },
-  { label: 'Linear Multi-Touch', value: 'linear' },
-  { label: 'Time Decay', value: 'time_decay' },
-];
-
 const CURRENCY_OPTIONS = [
   { label: 'INR (₹ · Default Reporting)', value: 'INR', description: 'Native Indian Rupee settlement (1:1)' },
   { label: 'USD ($ · Converted to INR)', value: 'USD', description: 'Converted via reference FX rate' },
@@ -169,22 +159,7 @@ const ALERT_SEVERITY_OPTIONS = [
   { label: 'Info (Audit Digest)', value: 'info' },
 ];
 
-const ALERT_CHANNEL_OPTIONS = [
-  { label: 'Slack Ops Channel (#adtech-alerts)', value: 'slack_ops' },
-  { label: 'Partner Webhook Relay', value: 'webhook_relay' },
-  { label: 'Daily Email Digest', value: 'email_digest' },
-];
-
-const REFERRAL_ELIGIBILITY_OPTIONS = [
-  { label: 'All Verified Users', value: 'all_verified_users' },
-  { label: 'Tier-1 Partners Only', value: 'tier1_partners_only' },
-  { label: 'KYC Completed Users Only', value: 'kyc_completed_only' },
-];
-
-const REFERRAL_ATTRIBUTION_OPTIONS = [
-  { label: 'First Referrer Wins', value: 'first_referrer' },
-  { label: 'Last Referrer Wins', value: 'last_referrer' },
-];
+const DEFAULT_ALERT_CHANNEL: CampaignEventAlert['channel'] = 'slack_ops';
 
 const SAME_UPI_POLICY_OPTIONS = [
   { label: 'Flag for Manual Fraud Review (Hold Settlement)', value: 'manual_fraud_review' },
@@ -257,7 +232,6 @@ export function CampaignCreateView() {
   const [newEvtIdentifier, setNewEvtIdentifier] = useState('');
   const [newEvtIdentifierTouched, setNewEvtIdentifierTouched] = useState(false);
   const [newEvtDesc, setNewEvtDesc] = useState('');
-  const [newEvtPayoutInr, setNewEvtPayoutInr] = useState<number>(0);
 
   // Local inputs for adding an Event Alert in Step 02
   const [newAlertEventId, setNewAlertEventId] = useState<string>(
@@ -270,8 +244,6 @@ export function CampaignCreateView() {
   const [newAlertThreshold, setNewAlertThreshold] = useState('');
   const [newAlertSeverity, setNewAlertSeverity] =
     useState<CampaignEventAlert['severity']>('warning');
-  const [newAlertChannel] =
-    useState<CampaignEventAlert['channel']>('slack_ops');
 
   // Local inputs for adding a Custom Payout Override in Step 05
   const [overrideEventId, setOverrideEventId] = useState<string>(
@@ -558,7 +530,7 @@ export function CampaignCreateView() {
       identifier: cleanId,
       description: newEvtDesc.trim() || cleanName,
       active: true,
-      payoutMappingInr: Number(newEvtPayoutInr) || 0,
+      payoutMappingInr: 0,
       isProtectedHistorical: false,
     };
     const updated = [...conversionEvents, created];
@@ -611,7 +583,7 @@ export function CampaignCreateView() {
       triggerCondition: newAlertCondition,
       thresholdValue: newAlertThreshold.trim(),
       severity: newAlertSeverity,
-      channel: newAlertChannel,
+      channel: DEFAULT_ALERT_CHANNEL,
       enabled: true,
     };
     setEventAlerts((prev) => [...prev, alertItem]);
@@ -665,7 +637,7 @@ export function CampaignCreateView() {
             identifier: cleanId,
             description: newEvtDesc.trim() || cleanName,
             active: true,
-            payoutMappingInr: Number(newEvtPayoutInr) || 0,
+            payoutMappingInr: 0,
             isProtectedHistorical: false,
           };
           const merged = [...conversionEvents, pendingEvt];
@@ -699,7 +671,7 @@ export function CampaignCreateView() {
       identifier: cleanId,
       description: newEvtDesc.trim() || cleanName,
       active: true,
-      payoutMappingInr: Number(newEvtPayoutInr) || 0,
+      payoutMappingInr: 0,
       isProtectedHistorical: false,
     };
     const nextList = [fallbackEvt];
@@ -996,16 +968,17 @@ export function CampaignCreateView() {
             const isCompleted = currentStep > step.id;
             const isCurrent = currentStep === step.id;
             return (
-              <button
+              <MotionActionButton
                 key={step.id}
                 type="button"
+                motionPreset="subtle"
                 onClick={() => {
                   if (step.id < currentStep || validateStep(currentStep)) {
                     setCurrentStep(step.id);
                   }
                 }}
                 className={cn(
-                  'group flex items-center gap-2.5 rounded-xl border px-3 py-2.5 text-left transition-all duration-150 cursor-pointer',
+                  'group flex items-center gap-2.5 rounded-xl border px-3 py-2.5 text-left transition-colors duration-150 cursor-pointer',
                   isCurrent
                     ? 'border-[#E03609] bg-[#FFF3EC]/50 shadow-2xs dark:border-[#E03609] dark:bg-[#E03609]/15'
                     : isCompleted
@@ -1033,7 +1006,7 @@ export function CampaignCreateView() {
                     {step.subtitle}
                   </div>
                 </div>
-              </button>
+              </MotionActionButton>
             );
           })}
         </div>
@@ -1170,9 +1143,10 @@ export function CampaignCreateView() {
                     <div className="flex flex-wrap items-center gap-1.5 pt-1">
                       <span className="text-[11px] text-slate-400">Quick Verticals:</span>
                       {VERTICAL_SUGGESTIONS.map((vert) => (
-                        <button
+                        <MotionActionButton
                           key={vert}
                           type="button"
+                          motionPreset="subtle"
                           onClick={() => form.setValue('category', vert)}
                           className={cn(
                             'rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer',
@@ -1182,7 +1156,7 @@ export function CampaignCreateView() {
                           )}
                         >
                           {vert}
-                        </button>
+                        </MotionActionButton>
                       ))}
                     </div>
                   </div>
@@ -1449,8 +1423,9 @@ export function CampaignCreateView() {
                         Advertiser Destination URL * (Stealth Deep-Link Target)
                       </Label>
                       <div className="flex items-center gap-3">
-                        <button
+                        <MotionActionButton
                           type="button"
+                          motionPreset="subtle"
                           onClick={() => {
                             const current = (form.getValues('trackingUrl') || '').trim();
                             if (!current) {
@@ -1469,15 +1444,16 @@ export function CampaignCreateView() {
                           className="text-[11px] font-semibold text-[#D92D10] hover:underline dark:text-[#FB7A24] cursor-pointer"
                         >
                           + Append ?click_id=&#123;c&#125;&amp;sub_id=&#123;x&#125;
-                        </button>
+                        </MotionActionButton>
                         {watched.trackingUrl && (
-                          <button
+                          <MotionActionButton
                             type="button"
+                            motionPreset="subtle"
                             onClick={() => form.setValue('trackingUrl', '')}
                             className="text-[11px] font-medium text-slate-500 hover:text-red-600 dark:text-slate-400 cursor-pointer"
                           >
                             Clear
-                          </button>
+                          </MotionActionButton>
                         )}
                       </div>
                     </div>
@@ -1510,9 +1486,10 @@ export function CampaignCreateView() {
                       </div>
                       <div className="flex flex-wrap gap-1.5">
                         {coreMacros.map((m) => (
-                          <button
+                          <MotionActionButton
                             key={m.token}
                             type="button"
+                            motionPreset="subtle"
                             title={m.description}
                             onClick={() => handleInsertMacro(m.syntax, m.token)}
                             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-left transition-colors hover:border-[#E03609] hover:bg-[#FFF3EC]/40 dark:border-slate-800 dark:bg-[#0F1623] dark:hover:border-[#E03609] cursor-pointer"
@@ -1528,7 +1505,7 @@ export function CampaignCreateView() {
                                 SRV
                               </span>
                             )}
-                          </button>
+                          </MotionActionButton>
                         ))}
                       </div>
                     </div>
@@ -1540,9 +1517,10 @@ export function CampaignCreateView() {
                       </div>
                       <div className="flex flex-wrap gap-1.5">
                         {subIdMacros.map((m) => (
-                          <button
+                          <MotionActionButton
                             key={m.token}
                             type="button"
+                            motionPreset="subtle"
                             title={m.description}
                             onClick={() => handleInsertMacro(m.syntax, m.token)}
                             className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 font-mono text-[11px] text-slate-700 transition-colors hover:border-[#E03609] hover:text-[#D92D10] dark:border-slate-800 dark:bg-[#0F1623] dark:text-slate-300 cursor-pointer"
@@ -1551,7 +1529,7 @@ export function CampaignCreateView() {
                               {m.syntax}
                             </span>
                             <span className="text-[10px] text-slate-400">{m.label}</span>
-                          </button>
+                          </MotionActionButton>
                         ))}
                       </div>
                     </div>
@@ -1979,8 +1957,9 @@ export function CampaignCreateView() {
                               aria-label="Preview Viewport Width"
                               className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 dark:border-slate-800 dark:bg-[#090D16]"
                             >
-                              <button
+                              <MotionActionButton
                                 type="button"
+                                motionPreset="subtle"
                                 onClick={() => setTemplatePreviewViewport('desktop')}
                                 aria-label="Desktop Preview Width"
                                 className={cn(
@@ -1992,9 +1971,10 @@ export function CampaignCreateView() {
                               >
                                 <Monitor className="h-3 w-3" />
                                 <span className="hidden sm:inline">Desktop</span>
-                              </button>
-                              <button
+                              </MotionActionButton>
+                              <MotionActionButton
                                 type="button"
+                                motionPreset="subtle"
                                 onClick={() => setTemplatePreviewViewport('tablet')}
                                 aria-label="Tablet Preview Width"
                                 className={cn(
@@ -2006,9 +1986,10 @@ export function CampaignCreateView() {
                               >
                                 <Tablet className="h-3 w-3" />
                                 <span className="hidden sm:inline">Tablet</span>
-                              </button>
-                              <button
+                              </MotionActionButton>
+                              <MotionActionButton
                                 type="button"
+                                motionPreset="subtle"
                                 onClick={() => setTemplatePreviewViewport('mobile')}
                                 aria-label="Mobile Preview Width"
                                 className={cn(
@@ -2020,14 +2001,15 @@ export function CampaignCreateView() {
                               >
                                 <Smartphone className="h-3 w-3" />
                                 <span className="hidden sm:inline">Mobile</span>
-                              </button>
+                              </MotionActionButton>
                             </div>
                           )}
 
                           {/* Mode Switcher: Live Form Preview vs Schema & S2S Payload */}
                           <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 dark:border-slate-800 dark:bg-[#090D16]">
-                            <button
+                            <MotionActionButton
                               type="button"
+                              motionPreset="subtle"
                               onClick={() => setTemplatePreviewTab('live_form')}
                               className={cn(
                                 'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer',
@@ -2038,9 +2020,10 @@ export function CampaignCreateView() {
                             >
                               <Layout className="h-3.5 w-3.5" />
                               <span>Live Form Preview</span>
-                            </button>
-                            <button
+                            </MotionActionButton>
+                            <MotionActionButton
                               type="button"
+                              motionPreset="subtle"
                               onClick={() => setTemplatePreviewTab('schema_json')}
                               className={cn(
                                 'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer',
@@ -2051,7 +2034,7 @@ export function CampaignCreateView() {
                             >
                               <Code className="h-3.5 w-3.5" />
                               <span>Schema & S2S Payload</span>
-                            </button>
+                            </MotionActionButton>
                           </div>
                         </div>
                       </div>
@@ -2251,9 +2234,10 @@ export function CampaignCreateView() {
                       />
                       <div className="flex flex-wrap items-center gap-1 pt-1">
                         {PAYOUT_MODEL_PRESETS.map((preset) => (
-                          <button
+                          <MotionActionButton
                             key={preset}
                             type="button"
+                            motionPreset="subtle"
                             onClick={() => form.setValue('payoutType', preset)}
                             className={cn(
                               'rounded border px-2 py-0.5 font-mono text-[10px] transition-colors cursor-pointer',
@@ -2263,7 +2247,7 @@ export function CampaignCreateView() {
                             )}
                           >
                             {preset}
-                          </button>
+                          </MotionActionButton>
                         ))}
                       </div>
                     </div>
@@ -2972,8 +2956,9 @@ export function CampaignCreateView() {
                               <span className="text-[11px] font-bold text-slate-900 dark:text-white">
                                 1. User Submission Short Link
                               </span>
-                              <button
+                              <MotionActionButton
                                 type="button"
+                                motionPreset="subtle"
                                 onClick={() => {
                                   navigator.clipboard?.writeText(subUrl);
                                   toast.success('Copied User Submission Short Link');
@@ -2982,7 +2967,7 @@ export function CampaignCreateView() {
                               >
                                 <Copy className="h-2.5 w-2.5" />
                                 <span>Copy</span>
-                              </button>
+                              </MotionActionButton>
                             </div>
                             <div className="font-mono text-xs font-semibold text-[#D92D10] dark:text-[#FB7A24] break-all">
                               {subUrl}
@@ -2997,8 +2982,9 @@ export function CampaignCreateView() {
                               <span className="text-[11px] font-bold text-slate-900 dark:text-white">
                                 2. Referral / Influencer Generator Link
                               </span>
-                              <button
+                              <MotionActionButton
                                 type="button"
+                                motionPreset="subtle"
                                 onClick={() => {
                                   navigator.clipboard?.writeText(refUrl);
                                   toast.success('Copied Referral Short Link');
@@ -3007,7 +2993,7 @@ export function CampaignCreateView() {
                               >
                                 <Copy className="h-2.5 w-2.5" />
                                 <span>Copy</span>
-                              </button>
+                              </MotionActionButton>
                             </div>
                             <div className="font-mono text-xs font-semibold text-emerald-600 dark:text-emerald-400 break-all">
                               {refUrl}

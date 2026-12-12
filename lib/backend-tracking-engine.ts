@@ -65,6 +65,8 @@ import {
   getCampaignAdvertiserPayoutInINR,
   getCampaignEffectiveReferralPayoutInINR,
   buildAdvertiserRedirectUrl,
+  deduplicateSubmissions,
+  reconcileCampaignMetricsFromLedger,
   type CampaignRecord,
   type ReferralRecord,
   type ReferralStatus,
@@ -80,6 +82,14 @@ import {
   type ExchangeRateTable,
   type UnifiedPostbackEvaluationResult,
 } from './crosx-logic';
+
+export class BackendDatabaseFetchError extends Error {
+  statusCode = 503;
+  constructor(message = 'Unable to load live panel data. Please retry.') {
+    super(message);
+    this.name = 'BackendDatabaseFetchError';
+  }
+}
 
 export interface BackendSystemSettings {
   workspaceName: string;
@@ -851,6 +861,17 @@ export async function loadBackendStoreFromSupabase(
       supabase.from('activity_logs').select('*').order('created_at', { ascending: false }).limit(100),
     ]);
 
+    const coreErrors = [
+      campaignsRes.error,
+      submissionsRes.error,
+      conversionsRes.error,
+    ].filter(Boolean);
+    if (coreErrors.length === 3) {
+      throw new BackendDatabaseFetchError(
+        'Unable to reach operational data store. Please retry in a moment.'
+      );
+    }
+
     if (Array.isArray(campaignsRes.data) && campaignsRes.data.length > 0) {
       store.campaigns = mergeById(
         campaignsRes.data.map((r) =>
@@ -1099,8 +1120,21 @@ export async function loadBackendStoreFromSupabase(
         store.activityLogs
       );
     }
-  } catch {
-    // Return clean store if tables are still being provisioned
+    // Always deduplicate submissions and reconcile campaign totals directly from the live conversion ledger
+    store.submissions = deduplicateSubmissions(store.submissions, store.conversions);
+    store.campaigns = reconcileCampaignMetricsFromLedger(
+      store.campaigns,
+      store.submissions,
+      store.conversions,
+      store.settings.exchangeRates
+    );
+  } catch (err) {
+    if (err instanceof BackendDatabaseFetchError) {
+      throw err;
+    }
+    throw new BackendDatabaseFetchError(
+      'Unable to load live operational records right now. Please retry.'
+    );
   }
 
   l1CachedStore = {
@@ -1870,27 +1904,62 @@ export async function processTrackingSubmissionIntake(
     resolvedClickId = clickResult.click?.clickId || `cx_clk_${Date.now()}`;
   }
 
-  // Idempotency guard: prevent duplicate submission rows if the same user submits twice within 60 seconds
-  const nowMs = Date.now();
+  // Permanent per-user per-campaign deduplication guard:
+  // Repeat submissions from the same user (same UPI, clickId, email, or phone) on the same campaign
+  // NEVER create duplicate rows or inflate submission counts.
   const normalizedClickLower = resolvedClickId.toLowerCase();
-  const recentDuplicate = store.submissions.find((existing) => {
+  const normalizedLeadEmail = (input.leadEmail || '').trim().toLowerCase();
+  const normalizedPhone = (input.mobileNumber || '').replace(/\D/g, '').trim();
+  const existingDuplicate = store.submissions.find((existing) => {
     if (existing.campaignId !== campaign.id) return false;
-    const existingMs = Date.parse(existing.timestamp);
-    if (!Number.isFinite(existingMs) || nowMs - existingMs > 60_000) return false;
-    const sameClick =
-      existing.clickId &&
-      existing.clickId.toLowerCase() === normalizedClickLower;
-    const existingUpi = String(existing.userData?.upi_id || '').toLowerCase();
-    const sameUpi = Boolean(normalizedUpi && existingUpi === normalizedUpi);
-    return sameClick || sameUpi;
+    const existingUpi = String(existing.userData?.upi_id || '')
+      .trim()
+      .toLowerCase();
+    const existingClick = (existing.clickId || '').trim().toLowerCase();
+    const existingEmail = (existing.leadEmail || '').trim().toLowerCase();
+    const existingPhone = String(
+      existing.userData?.phone_mobile ||
+        existing.userData?.mobile ||
+        existing.userData?.phone ||
+        ''
+    )
+      .replace(/\D/g, '')
+      .trim();
+
+    if (normalizedUpi && existingUpi && existingUpi === normalizedUpi) {
+      return true;
+    }
+    if (
+      normalizedClickLower &&
+      normalizedClickLower !== '—' &&
+      existingClick === normalizedClickLower
+    ) {
+      return true;
+    }
+    if (
+      normalizedLeadEmail &&
+      normalizedLeadEmail !== 'unknown@lead.local' &&
+      normalizedLeadEmail !== 'applicant@crosx.in' &&
+      existingEmail === normalizedLeadEmail
+    ) {
+      return true;
+    }
+    if (
+      normalizedPhone.length >= 7 &&
+      existingPhone.length >= 7 &&
+      existingPhone === normalizedPhone
+    ) {
+      return true;
+    }
+    return false;
   });
 
-  if (recentDuplicate) {
+  if (existingDuplicate) {
     return {
       ok: true,
       statusCode: 200,
-      submission: recentDuplicate,
-      clickId: recentDuplicate.clickId,
+      submission: existingDuplicate,
+      clickId: existingDuplicate.clickId,
       normalizedUpi,
       errors: [],
     };
@@ -2216,6 +2285,9 @@ export async function processTrackingPostbackIngestion(
     txId?: string;
     upiId?: string;
     subId?: string;
+    source?: string;
+    deviceId?: string;
+    gaid?: string;
     offerCode?: string;
     callbackUrl?: string;
     ip: string;
@@ -2266,9 +2338,13 @@ export async function processTrackingPostbackIngestion(
   const cleanEventInput = sanitizeMacroParam(input.event);
   const cleanTxIdInput = sanitizeMacroParam(input.txId || input.txnId);
   const cleanOfferCode = sanitizeMacroParam(input.offerCode);
+  const cleanSourceInput = sanitizeMacroParam(input.source);
+  const cleanDeviceId = sanitizeMacroParam(input.deviceId);
+  const cleanGaid = sanitizeMacroParam(input.gaid);
+  const cleanSignature = sanitizeMacroParam(input.providedSignature || undefined);
   const cleanPayout = parseOptionalPayoutParam(input.payout);
 
-  // Match Click or Submission first so Campaign auto-resolves even when client does NOT pass offer_id
+  // Match Click or Submission first so Campaign auto-resolves even when client passes their own foreign offer_id
   const clickLookupKey = (cleanClickId || cleanUpiId).toLowerCase();
   const matchedClickRecord = clickLookupKey
     ? store.clicks.find((clk) => clk.clickId.toLowerCase() === clickLookupKey)
@@ -2282,17 +2358,13 @@ export async function processTrackingPostbackIngestion(
       )
     : undefined;
 
-  const targetKey = (cleanOfferId || cleanCampaignId).toLowerCase();
-  const directMatchedCamp = targetKey
+  // Resolve internal CrosX campaign:
+  // 1. Explicit internal campaignId match (if provided)
+  // 2. Submission / Click attribution match (PRIMARY for postbacks since client offer_id is foreign!)
+  // 3. Fallback match against internal offerId only if no click/submission match found
+  const explicitCampMatch = cleanCampaignId
     ? store.campaigns.find(
-        (c) =>
-          c.id.toLowerCase() === targetKey ||
-          c.offerId.toLowerCase() === targetKey
-      )
-    : undefined;
-  const clickMatchedCamp = matchedClickRecord
-    ? store.campaigns.find(
-        (c) => c.id.toLowerCase() === matchedClickRecord.campaignId.toLowerCase()
+        (c) => c.id.toLowerCase() === cleanCampaignId.toLowerCase()
       )
     : undefined;
   const subMatchedCamp = matchedSubmissionRecord
@@ -2300,13 +2372,25 @@ export async function processTrackingPostbackIngestion(
         (c) => c.id.toLowerCase() === matchedSubmissionRecord.campaignId.toLowerCase()
       )
     : undefined;
+  const clickMatchedCamp = matchedClickRecord
+    ? store.campaigns.find(
+        (c) => c.id.toLowerCase() === matchedClickRecord.campaignId.toLowerCase()
+      )
+    : undefined;
+  const offerIdFallbackCamp = cleanOfferId
+    ? store.campaigns.find(
+        (c) => c.offerId.toLowerCase() === cleanOfferId.toLowerCase()
+      )
+    : undefined;
 
-  // Prefer exact internal CrosX match if provided; otherwise resolve via Click/Submission attribution
-  // so foreign advertiser offer_ids (e.g. offer_id=36325) NEVER cause an unidentified campaign!
   const matchedCamp =
-    directMatchedCamp || clickMatchedCamp || subMatchedCamp || store.campaigns[0];
+    explicitCampMatch ||
+    subMatchedCamp ||
+    clickMatchedCamp ||
+    offerIdFallbackCamp ||
+    store.campaigns[0];
 
-  // Always preserve our internal CrosX Offer ID & Campaign ID in reports/ledgers
+  // Keep internal CrosX campaignId distinct from client-provided offer_id
   const resolvedOfferId = matchedCamp?.offerId || cleanOfferId || '';
   const resolvedCampaignId = matchedCamp?.id || cleanCampaignId || '';
   const resolvedEvent =
@@ -2388,7 +2472,7 @@ export async function processTrackingPostbackIngestion(
     subId: cleanSubId || undefined,
     upiId: cleanUpiId || undefined,
     offerCode: cleanOfferCode || undefined,
-    providedSignature: input.providedSignature,
+    providedSignature: cleanSignature || undefined,
     requireSignature: input.requireSignature,
     strictFraudFiltering: false,
     targetCampaign: matchedCamp || null,
@@ -2614,9 +2698,14 @@ export async function processTrackingPostbackIngestion(
       clickId: norm.clickId,
       campaignId: matchedCamp?.id || norm.campaignId,
       offerId: matchedCamp?.offerId || norm.offerId,
+      clientOfferId: cleanOfferId || undefined,
       campaignName: matchedCamp?.name || norm.campaignId,
-      source: matchedClick?.source || 'direct_s2s',
+      source: cleanSourceInput || matchedClick?.source || 'direct_s2s',
       subId: norm.subId,
+      txnId: cleanTxIdInput || norm.txId,
+      signature: cleanSignature || undefined,
+      deviceId: cleanDeviceId || undefined,
+      gaid: cleanGaid || undefined,
       eventType: norm.event,
       payout: norm.contractualPayoutInr,
       revenue: resolvedAdvRevenueInr,
@@ -2637,19 +2726,17 @@ export async function processTrackingPostbackIngestion(
     store.conversions.unshift(convRecord);
 
     if (norm.conversionStatus === 'approved') {
-      if (matchedCamp) {
-        matchedCamp.conversions += 1;
-        matchedCamp.payoutTotal = roundPaise(
-          matchedCamp.payoutTotal + matchedCamp.payoutAmount
-        );
-        const rate = matchedCamp.exchangeRateToInr || 1;
-        const advDeltaInCampaignCurrency = norm.payoutDefaultedFromCampaign
-          ? matchedCamp.advertiserPayout || matchedCamp.payoutAmount
-          : roundPaise(resolvedAdvRevenueInr / rate);
-        matchedCamp.revenue = roundPaise(
-          matchedCamp.revenue + advDeltaInCampaignCurrency
-        );
-      }
+      // Collect submission IDs already claimed 1:1 by prior approved conversions
+      const alreadyClaimedSubmissionIds = new Set(
+        store.conversions
+          .filter(
+            (c) =>
+              c.id !== convRecord.id &&
+              (c.status || '').toLowerCase() === 'approved' &&
+              Boolean(c.submissionId)
+          )
+          .map((c) => c.submissionId as string)
+      );
 
       let targetUpiHash: string | null = null;
       const candidateUpi =
@@ -2662,7 +2749,9 @@ export async function processTrackingPostbackIngestion(
         }
       }
 
+      // Bind this conversion 1:1 to AT MOST ONE unclaimed submission
       for (const sub of store.submissions) {
+        if (alreadyClaimedSubmissionIds.has(sub.id)) continue;
         const sameCampaign = sub.campaignId === convRecord.campaignId;
         const clickMatches =
           sub.clickId !== '—' &&
@@ -2676,9 +2765,27 @@ export async function processTrackingPostbackIngestion(
                 candidateUpi.toLowerCase()));
         if (sameCampaign && (clickMatches || upiMatches)) {
           sub.status = 'verified';
+          convRecord.submissionId = sub.id;
           matchedSubmission = sub;
           matchedSubmissionId = sub.id;
           break;
+        }
+      }
+
+      // Reconcile campaign totals from live approved conversion ledger
+      store.campaigns = reconcileCampaignMetricsFromLedger(
+        store.campaigns,
+        store.submissions,
+        store.conversions,
+        store.settings.exchangeRates
+      );
+      if (matchedCamp) {
+        const refreshed = store.campaigns.find((c) => c.id === matchedCamp.id);
+        if (refreshed) {
+          matchedCamp.conversions = refreshed.conversions;
+          matchedCamp.revenue = refreshed.revenue;
+          matchedCamp.payoutTotal = refreshed.payoutTotal;
+          matchedCamp.clicks = refreshed.clicks;
         }
       }
 
@@ -3462,14 +3569,28 @@ async function executeBackendStoreActionSwitch(
         : [String(payload.id || '')];
       const status = payload.status as ConversionRecord['status'];
       const rows: Record<string, unknown>[] = [];
+      const affectedCampaignIds = new Set<string>();
       store.conversions.forEach((c) => {
         if (ids.includes(c.id)) {
           c.status = status;
+          affectedCampaignIds.add(c.campaignId);
           rows.push(mapConversionToRow(c));
         }
       });
+      store.campaigns = reconcileCampaignMetricsFromLedger(
+        store.campaigns,
+        store.submissions,
+        store.conversions,
+        store.settings.exchangeRates
+      );
       if (supabase && rows.length > 0) {
         await supabase.from('conversions').upsert(rows);
+        const updatedCamps = store.campaigns
+          .filter((camp) => affectedCampaignIds.has(camp.id))
+          .map((camp) => mapCampaignToRow(camp));
+        if (updatedCamps.length > 0) {
+          await supabase.from('campaigns').upsert(updatedCamps);
+        }
       }
       await persistActivityLogToSupabase(
         actor,
@@ -3491,10 +3612,26 @@ async function executeBackendStoreActionSwitch(
       if (ids.length === 0) {
         return { ok: false, statusCode: 400, message: 'No conversion IDs specified.' };
       }
+      const affectedCampaignIds = new Set<string>();
+      store.conversions.forEach((c) => {
+        if (ids.includes(c.id)) affectedCampaignIds.add(c.campaignId);
+      });
       store.conversions = store.conversions.filter((c) => !ids.includes(c.id));
+      store.campaigns = reconcileCampaignMetricsFromLedger(
+        store.campaigns,
+        store.submissions,
+        store.conversions,
+        store.settings.exchangeRates
+      );
       if (supabase) {
         try {
           await supabase.from('conversions').delete().in('id', ids);
+          const updatedCamps = store.campaigns
+            .filter((camp) => affectedCampaignIds.has(camp.id))
+            .map((camp) => mapCampaignToRow(camp));
+          if (updatedCamps.length > 0) {
+            await supabase.from('campaigns').upsert(updatedCamps);
+          }
         } catch {
           // Non-fatal
         }

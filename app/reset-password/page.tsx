@@ -19,6 +19,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { CrosXLogo } from '@/components/shared/crosx-logo';
+import { MotionActionButton } from '@/components/ui/button';
 import {
   evaluatePasswordStrengthChecklist,
   getClientSessionHeaders,
@@ -628,8 +629,9 @@ export default function ResetPasswordPage() {
                     <ArrowLeft className="h-3.5 w-3.5" />
                     <span>Return to Sign In</span>
                   </Link>
-                  <button
+                  <MotionActionButton
                     type="button"
+                    motionPreset="default"
                     onClick={() => {
                       setRequestResult(null);
                       setErrorMessage(null);
@@ -638,7 +640,7 @@ export default function ResetPasswordPage() {
                   >
                     <RefreshCw className="h-3.5 w-3.5" />
                     <span>Send to a Different Email</span>
-                  </button>
+                  </MotionActionButton>
                 </div>
               </motion.div>
             ) : (
@@ -704,11 +706,12 @@ export default function ResetPasswordPage() {
                 )}
 
                 <motion.div variants={itemVariants} className="pt-1 space-y-2.5">
-                  <button
+                  <MotionActionButton
                     type="submit"
+                    motionPreset="default"
                     disabled={requestSending}
                     data-testid="send-reset-link-btn"
-                    className="inline-flex w-full h-11 items-center justify-center gap-2 rounded-full bg-gradient-to-r from-[#B9160A] via-[#DF2D0C] to-[#F35B1C] px-6 text-xs font-semibold text-white shadow-[0_10px_24px_-6px_rgba(217,45,16,0.48)] hover:brightness-105 transition-all disabled:opacity-50 cursor-pointer"
+                    className="inline-flex w-full h-11 items-center justify-center gap-2 rounded-full bg-gradient-to-r from-[#B9160A] via-[#DF2D0C] to-[#F35B1C] px-6 text-xs font-semibold text-white shadow-[0_10px_24px_-6px_rgba(217,45,16,0.48)] hover:brightness-105 transition-[filter,box-shadow,opacity] disabled:opacity-50 cursor-pointer"
                   >
                     {requestSending ? (
                       <>
@@ -721,7 +724,7 @@ export default function ResetPasswordPage() {
                         <ArrowRight className="h-3.5 w-3.5" />
                       </>
                     )}
-                  </button>
+                  </MotionActionButton>
 
                   <div className="text-center pt-1">
                     <Link
@@ -764,8 +767,9 @@ export default function ResetPasswordPage() {
                     onChange={(e) => setNewPassword(e.target.value)}
                     className="flex h-11 w-full bg-transparent pl-10 pr-10 py-2 font-mono text-xs text-[#111111] placeholder:text-neutral-400 focus:outline-none"
                   />
-                  <button
+                  <MotionActionButton
                     type="button"
+                    motionPreset="icon"
                     aria-label={
                       showNewPassword ? 'Hide new password' : 'Show new password'
                     }
@@ -777,7 +781,7 @@ export default function ResetPasswordPage() {
                     ) : (
                       <Eye className="h-3.5 w-3.5" />
                     )}
-                  </button>
+                  </MotionActionButton>
                 </div>
               </motion.div>
 
@@ -880,8 +884,9 @@ export default function ResetPasswordPage() {
                     onChange={(e) => setConfirmPassword(e.target.value)}
                     className="flex h-11 w-full bg-transparent pl-10 pr-10 py-2 font-mono text-xs text-[#111111] placeholder:text-neutral-400 focus:outline-none"
                   />
-                  <button
+                  <MotionActionButton
                     type="button"
+                    motionPreset="icon"
                     aria-label={
                       showConfirmPassword
                         ? 'Hide confirmation password'
@@ -895,16 +900,17 @@ export default function ResetPasswordPage() {
                     ) : (
                       <Eye className="h-3.5 w-3.5" />
                     )}
-                  </button>
+                  </MotionActionButton>
                 </div>
               </motion.div>
 
               <motion.div variants={itemVariants} className="pt-1 space-y-2.5">
-                <button
+                <MotionActionButton
                   type="submit"
+                  motionPreset="default"
                   disabled={updatingPassword}
                   data-testid="confirm-reset-password-btn"
-                  className="inline-flex w-full h-11 items-center justify-center gap-2 rounded-full bg-gradient-to-r from-[#B9160A] via-[#DF2D0C] to-[#F35B1C] px-6 text-xs font-semibold text-white shadow-[0_10px_24px_-6px_rgba(217,45,16,0.48)] hover:brightness-105 transition-all disabled:opacity-50 cursor-pointer"
+                  className="inline-flex w-full h-11 items-center justify-center gap-2 rounded-full bg-gradient-to-r from-[#B9160A] via-[#DF2D0C] to-[#F35B1C] px-6 text-xs font-semibold text-white shadow-[0_10px_24px_-6px_rgba(217,45,16,0.48)] hover:brightness-105 transition-[filter,box-shadow,opacity] disabled:opacity-50 cursor-pointer"
                 >
                   {updatingPassword ? (
                     <>
@@ -917,9 +923,10 @@ export default function ResetPasswordPage() {
                       <ArrowRight className="h-3.5 w-3.5" />
                     </>
                   )}
-                </button>
-                <button
+                </MotionActionButton>
+                <MotionActionButton
                   type="button"
+                  motionPreset="subtle"
                   onClick={() => {
                     setCredentials({
                       accessToken: '',
@@ -933,7 +940,7 @@ export default function ResetPasswordPage() {
                   className="w-full text-center text-[11px] font-medium text-neutral-500 hover:text-[#D92D10] transition-colors cursor-pointer"
                 >
                   Need a fresh link? Request another recovery email
-                </button>
+                </MotionActionButton>
               </motion.div>
             </form>
           ) : (
