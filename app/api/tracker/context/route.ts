@@ -7,12 +7,16 @@ import {
   isAutomatedOrBotUserAgent,
   buildTrackerVisitorFingerprint,
   encodeCustomReferralShortCode,
+  buildCampaignUrlSlug,
   buildAdvertiserRedirectUrl,
   encodeStealthDeepLinkPayload,
   roundPaise,
+  formatMaskedPersonName,
   type UniversalTrackerOpenEvent,
   type UniversalTrackerOpenEventType,
 } from '@/lib/crosx-logic';
+import type { CustomReferralShortLinkConfig } from '@/lib/public-catalog-types';
+export type { CustomReferralShortLinkConfig } from '@/lib/public-catalog-types';
 import {
   evaluateServerSideTrackerStatus,
   recordServerTrackerOpenEvent,
@@ -29,19 +33,6 @@ import { UpstashConfigurationError } from '@/lib/upstash-redis';
 
 export const runtime = 'nodejs';
 export const maxDuration = 30;
-
-export interface CustomReferralShortLinkConfig {
-  shortCode: string;
-  referralId: string;
-  campaignId: string;
-  offerId: string;
-  referrerName: string;
-  referrerUpi: string;
-  maskedReferrerUpi: string;
-  userPayoutInr: number;
-  referrerPayoutInr: number;
-  createdAt: string;
-}
 
 const customReferralShortLinkMemoryRegistry = new Map<
   string,
@@ -84,7 +75,14 @@ function parseCustomReferralFromTracker(trk: {
     );
     const parsed = JSON.parse(rawJson) as CustomReferralShortLinkConfig;
     if (parsed && parsed.shortCode && parsed.campaignId) {
-      return parsed;
+      const maskedName = formatMaskedPersonName(parsed.referrerName);
+      return {
+        ...parsed,
+        referrerName: maskedName,
+        maskedReferrerName: maskedName,
+        referrerUpi: '',
+        maskedReferrerUpi: '',
+      };
     }
   } catch {
     // Ignore malformed tracker metadata
@@ -228,12 +226,18 @@ export async function GET(req: NextRequest) {
     const customReferralLinks: Record<string, CustomReferralShortLinkConfig> =
       {};
     for (const [k, v] of customReferralShortLinkMemoryRegistry.entries()) {
-      customReferralLinks[k] = v;
+      customReferralLinks[k] = {
+        ...v,
+        maskedReferrerName: formatMaskedPersonName(v.referrerName),
+      };
     }
     for (const trk of catalog.referralTrackers) {
       const parsed = parseCustomReferralFromTracker(trk);
       if (parsed) {
-        customReferralLinks[parsed.shortCode.toLowerCase()] = parsed;
+        customReferralLinks[parsed.shortCode.toLowerCase()] = {
+          ...parsed,
+          maskedReferrerName: formatMaskedPersonName(parsed.referrerName),
+        };
       }
     }
 
@@ -282,7 +286,7 @@ export async function GET(req: NextRequest) {
       {
         headers: {
           'Referrer-Policy': 'no-referrer',
-          'Cache-Control': 'public, max-age=15, stale-while-revalidate=60',
+          'Cache-Control': 'public, max-age=30, stale-while-revalidate=120',
         },
       }
     );
@@ -457,6 +461,9 @@ export async function POST(req: NextRequest) {
         campaignId: matchedCampaign.id,
         offerId: matchedCampaign.offerId,
         referrerName: (body.referrerName || 'Partner Influencer').trim(),
+        maskedReferrerName: formatMaskedPersonName(
+          (body.referrerName || 'Partner Influencer').trim()
+        ),
         referrerUpi: upiValidation.normalizedUpi,
         maskedReferrerUpi: upiValidation.maskedUpi,
         userPayoutInr,
@@ -466,12 +473,18 @@ export async function POST(req: NextRequest) {
 
       customReferralShortLinkMemoryRegistry.set(shortCode, refConfig);
 
+      const campaignSlug = buildCampaignUrlSlug(
+        matchedCampaign,
+        catalog.campaigns
+      );
+      const brandedReferralPath = `/${campaignSlug}/Campaign?ref=${shortCode}`;
+
       await applyBackendStoreAction(
         'add_tracker',
         {
           tracker: {
             id: `TRK-REF-${shortCode.toUpperCase()}`,
-            name: `Referral Short Link /l/${shortCode} (${refConfig.referrerName})`,
+            name: `Referral Campaign Link ${brandedReferralPath} (${refConfig.referrerName})`,
             campaignId: matchedCampaign.id,
             offerId: matchedCampaign.offerId,
             campaignName: matchedCampaign.name,
@@ -479,7 +492,7 @@ export async function POST(req: NextRequest) {
             partnerSource: refConfig.referrerName,
             primarySubIdParam: 'sub_id',
             secondarySubIds: ['click_id'],
-            trackingUrl: `/l/${shortCode}`,
+            trackingUrl: brandedReferralPath,
             postbackCallbackUrl: `crosx-refsplit://${encodeURIComponent(
               JSON.stringify(refConfig)
             )}`,
@@ -500,8 +513,9 @@ export async function POST(req: NextRequest) {
         ok: true,
         shortCode,
         referralId: shortCode,
-        shortPath: `/l/${shortCode}`,
-        alternateShortPath: `/go/${shortCode}`,
+        campaignSlug,
+        shortPath: brandedReferralPath,
+        alternateShortPath: `/l/${shortCode}`,
         referralConfig: refConfig,
       });
     }

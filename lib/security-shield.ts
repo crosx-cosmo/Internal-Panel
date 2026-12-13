@@ -1,5 +1,8 @@
 import crypto from 'node:crypto';
-import type { CampaignRecord } from './crosx-logic';
+import {
+  isAuthorizedCampaignEventMatch,
+  type CampaignRecord,
+} from './crosx-logic';
 import type { ClickRecord } from './mock-data';
 
 import {
@@ -707,13 +710,14 @@ export interface ConversionIntegrityCheckResult {
 }
 
 const SAFE_IDENTIFIER_REGEX = /^[a-zA-Z0-9._:@/-]{1,128}$/;
+const SAFE_EVENT_IDENTIFIER_REGEX = /^[a-zA-Z0-9._:@/+\s-]{1,128}$/;
 
 /**
  * Protects against fake conversions, fake events, campaign scripters, and forged postbacks:
  * 1. Scans all parameters through the SQLi / XSS / Command Injection WAF.
  * 2. Validates identifier syntax to block script-injected click_id / tx_id / event values.
  * 3. Verifies HMAC-SHA256 signature when provided or required by server policy.
- * 4. In production mode, verifies that the event identifier is registered & enabled on the target campaign.
+ * 4. In production mode, verifies that the event identifier matches registered campaign events or standard affiliate goal aliases.
  * 5. When strictFraudFiltering is enabled and the campaign has recorded click traffic, blocks fabricated click_ids
  *    that neither exist in the click ledger nor carry a valid cryptographic click signature.
  */
@@ -743,20 +747,20 @@ export function validateConversionIntegrityAgainstFakeEvents(
   }
 
   // 2. Identifier format validation (blocks scripters injecting special characters or garbage strings)
-  const idFields: [string, string | undefined][] = [
-    ['click_id', input.clickId],
-    ['campaign_id', input.campaignId],
-    ['offer_id', input.offerId],
-    ['event', input.event],
-    ['tx_id', input.txId],
+  const idFields: [string, string | undefined, RegExp][] = [
+    ['click_id', input.clickId, SAFE_IDENTIFIER_REGEX],
+    ['campaign_id', input.campaignId, SAFE_IDENTIFIER_REGEX],
+    ['offer_id', input.offerId, SAFE_IDENTIFIER_REGEX],
+    ['event', input.event, SAFE_EVENT_IDENTIFIER_REGEX],
+    ['tx_id', input.txId, SAFE_IDENTIFIER_REGEX],
   ];
-  for (const [label, val] of idFields) {
-    if (val && val.trim() && !SAFE_IDENTIFIER_REGEX.test(val.trim())) {
+  for (const [label, val, pattern] of idFields) {
+    if (val && val.trim() && !pattern.test(val.trim())) {
       return {
         valid: false,
         statusCode: 400,
         threatType: 'invalid_identifier',
-        reason: `Malformed ${label} rejected by anti-scripter validation (only alphanumeric, '-', '_', '.', ':' allowed, max 128 chars).`,
+        reason: `Malformed ${label} rejected by anti-scripter validation (max 128 safe characters).`,
       };
     }
   }
@@ -792,18 +796,14 @@ export function validateConversionIntegrityAgainstFakeEvents(
   if (input.mode === 'production' && input.targetCampaign) {
     const camp = input.targetCampaign;
 
-    // Verify the conversion event exists on the campaign's configured conversionEvents list
+    // Verify the conversion event matches campaign's conversionEvents (by identifier or name) or standard affiliate event aliases
     if (
       input.event &&
       input.event.trim() &&
       Array.isArray(camp.conversionEvents) &&
       camp.conversionEvents.length > 0
     ) {
-      const requestedEvt = input.event.trim().toLowerCase();
-      const matchedEvent = camp.conversionEvents.find(
-        (ce) => ce.identifier.toLowerCase() === requestedEvt
-      );
-      if (!matchedEvent) {
+      if (!isAuthorizedCampaignEventMatch(input.event, camp.conversionEvents)) {
         return {
           valid: false,
           statusCode: 422,

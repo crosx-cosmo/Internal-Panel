@@ -5,10 +5,18 @@ import { CrosXProviders } from '@/lib/store-context';
 import { Toaster } from 'sonner';
 
 export const metadata: Metadata = {
-  title: 'CrosX Internal Panel',
-  description:
-    'Enterprise Ad-Tech SaaS operations platform for campaign orchestration, real-time attribution reporting, postback management, template building, and API administration.',
+  metadataBase: new URL('https://crosmo.crosx.in'),
+  title: 'CrosX Campaign Platform',
+  description: "India's One Of The Best Trusted Campaign Platforms",
+  applicationName: 'CrosX Campaign Platform',
   referrer: 'no-referrer',
+  icons: {
+    icon: [
+      { url: '/favicon.png', type: 'image/png', sizes: '128x128' },
+    ],
+    shortcut: '/favicon.png',
+    apple: '/favicon.png',
+  },
   robots: {
     index: false,
     follow: false,
@@ -26,10 +34,25 @@ export const metadata: Metadata = {
     },
   },
   openGraph: {
-    title: 'CrosX Internal Panel',
-    description:
-      'Enterprise Ad-Tech SaaS operations platform for campaign orchestration, real-time attribution reporting, postback management, template building, and API administration.',
+    title: 'CrosX Campaign Platform',
+    description: "India's One Of The Best Trusted Campaign Platforms",
+    siteName: 'CrosX Campaign Platform',
+    url: 'https://crosmo.crosx.in',
     type: 'website',
+    images: [
+      {
+        url: '/favicon.png',
+        width: 256,
+        height: 256,
+        alt: 'CrosX Campaign Platform',
+      },
+    ],
+  },
+  twitter: {
+    card: 'summary_large_image',
+    title: 'CrosX Campaign Platform',
+    description: "India's One Of The Best Trusted Campaign Platforms",
+    images: ['/favicon.png'],
   },
 };
 

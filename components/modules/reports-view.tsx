@@ -11,9 +11,11 @@ import {
   XCircle,
   RefreshCw,
   Eye,
-  Shield,
   Trash2,
   Ban,
+  DatabaseZap,
+  UserCheck,
+  Copy,
 } from 'lucide-react';
 import { useCrosXStore } from '@/lib/store-context';
 import type {
@@ -22,8 +24,6 @@ import type {
 } from '@/lib/mock-data';
 import {
   formatCurrency,
-  maskEmailAddress,
-  maskIpAddress,
   evaluateSubmissionLifecycle,
   filterConfirmedConversionLedger,
   resolveSubmissionConversionStatus,
@@ -60,6 +60,7 @@ export function ReportsView({ reportType }: ReportsViewProps) {
     submissions,
     clicks,
     conversions,
+    referrals,
     updateConversionStatus,
     deleteConversion,
     campaigns,
@@ -71,7 +72,6 @@ export function ReportsView({ reportType }: ReportsViewProps) {
   const activeTab: 'submission' | 'conversion' =
     reportType === 'conversion' ? 'conversion' : 'submission';
 
-  const [maskPii, setMaskPii] = useState(false);
   const [inspectingSubmission, setInspectingSubmission] =
     useState<SubmissionRecord | null>(null);
   const [inspectingConversion, setInspectingConversion] =
@@ -101,6 +101,142 @@ export function ReportsView({ reportType }: ReportsViewProps) {
     [conversions]
   );
 
+  // O(1) lookup maps for campaigns & referrals (eliminates O(S*K) and O(S*F) render scans)
+  const campaignById = useMemo(
+    () => new Map(campaigns.map((c) => [c.id, c])),
+    [campaigns]
+  );
+
+  const referralByCampAndCode = useMemo(() => {
+    const map = new Map<string, (typeof referrals)[number]>();
+    for (const r of referrals) {
+      if (r.referrerId) {
+        const k1 = `${r.campaignId}::${r.referrerId.toLowerCase()}`;
+        if (!map.has(k1)) map.set(k1, r);
+      }
+      const k2 = `${r.campaignId}::${r.id.toLowerCase()}`;
+      if (!map.has(k2)) map.set(k2, r);
+    }
+    return map;
+  }, [referrals]);
+
+  // Extract full unmasked user & referral details for Admin visibility (zero masking inside admin panel)
+  const getUnmaskedSubmissionDetails = useMemo(() => {
+    const internalKeys = new Set([
+      'upi_hash',
+      'short_code',
+      'campaign_path',
+      'user_payout_inr',
+      'referrer_payout_inr',
+      'referral_id',
+      'referrer_upi',
+      'referrer_name',
+    ]);
+    return (rec: SubmissionRecord) => {
+      const ud = rec.userData || {};
+      const upiId =
+        String(ud.upi_id || ud.upi || '').trim() ||
+        (rec.clickId && rec.clickId !== '—' ? rec.clickId.trim() : '');
+      const fullName = String(
+        ud.full_name || ud.name || ud.applicant_name || ud.customer_name || ''
+      ).trim();
+      const mobile = String(
+        ud.mobile ||
+          ud.mobile_number ||
+          ud.phone ||
+          ud.phone_number ||
+          ud.whatsapp ||
+          ''
+      ).trim();
+      const email = String(
+        ud.email || ud.work_email || rec.leadEmail || ''
+      ).trim();
+      const matchedRef = rec.referralId
+        ? referralByCampAndCode.get(
+            `${rec.campaignId}::${rec.referralId.toLowerCase()}`
+          )
+        : undefined;
+      const referrerUpi = String(
+        ud.referrer_upi || matchedRef?.referrerId || ''
+      ).trim();
+      const referrerName = String(
+        rec.referrerName || ud.referrer_name || matchedRef?.referrerName || ''
+      ).trim();
+      const customFields = Object.entries(ud).filter(
+        ([k, v]) => !internalKeys.has(k) && String(v ?? '').trim().length > 0
+      );
+      return {
+        upiId,
+        fullName,
+        mobile,
+        email,
+        referrerUpi,
+        referrerName,
+        matchedRef,
+        customFields,
+      };
+    };
+  }, [referralByCampAndCode]);
+
+  // O(S + C) lookup: match any ConversionRecord to its exact SubmissionRecord via hash maps
+  const submissionByConversionId = useMemo(() => {
+    const map = new Map<string, SubmissionRecord>();
+    const byId = new Map<string, SubmissionRecord>();
+    const byCampClick = new Map<string, SubmissionRecord>();
+    for (const s of submissions) {
+      byId.set(s.id, s);
+      const clk = (s.clickId || '').trim().toLowerCase();
+      if (clk && clk !== '—') {
+        const k1 = `${s.campaignId}::${clk}`;
+        if (!byCampClick.has(k1)) byCampClick.set(k1, s);
+      }
+      const upi = String(s.userData?.upi_id || '').trim().toLowerCase();
+      if (upi) {
+        const k2 = `${s.campaignId}::${upi}`;
+        if (!byCampClick.has(k2)) byCampClick.set(k2, s);
+      }
+    }
+    for (const conv of conversions) {
+      if (conv.submissionId && byId.has(conv.submissionId)) {
+        map.set(conv.id, byId.get(conv.submissionId)!);
+        continue;
+      }
+      const clickLower = (conv.clickId || '').trim().toLowerCase();
+      if (!clickLower || clickLower === '—') continue;
+      const matched = byCampClick.get(`${conv.campaignId}::${clickLower}`);
+      if (matched) {
+        map.set(conv.id, matched);
+      }
+    }
+    return map;
+  }, [submissions, conversions]);
+
+  // Single-pass summary counters for report header cards (eliminates repeated JSX .filter() loops)
+  const reportHeaderStats = useMemo(() => {
+    let subClickCovered = 0;
+    for (const s of deduplicatedSubmissions) {
+      if (s.clickId && s.clickId !== '—') subClickCovered++;
+    }
+    let convVerifiedCallbacks = 0;
+    let convApproved = 0;
+    let convClickCovered = 0;
+    for (const c of confirmedConversions) {
+      if (c.trackingStatus === 'Delivered' || c.trackingStatus === 'Dispatched') {
+        convVerifiedCallbacks++;
+      }
+      if (c.status === 'approved') convApproved++;
+      if (c.clickId && c.clickId !== '—') convClickCovered++;
+    }
+    return {
+      subClickCovered,
+      convVerifiedCallbacks,
+      convApprovalPct: Math.round(
+        (convApproved / Math.max(1, confirmedConversions.length)) * 100
+      ),
+      convClickCovered,
+    };
+  }, [deduplicatedSubmissions, confirmedConversions]);
+
   const campaignOptions = useMemo(
     () =>
       campaigns.map((c) => ({
@@ -111,11 +247,11 @@ export function ReportsView({ reportType }: ReportsViewProps) {
   );
 
   const sourceOptions = [
+    { label: 'crm_offline_excel', value: 'crm_offline_excel' },
+    { label: 'direct_s2s', value: 'direct_s2s' },
     { label: 'pub_aff_northstar', value: 'pub_aff_northstar' },
     { label: 'pub_dev_syndicate', value: 'pub_dev_syndicate' },
     { label: 'pub_native_scale', value: 'pub_native_scale' },
-    { label: 'pub_b2b_intent', value: 'pub_b2b_intent' },
-    { label: 'pub_social_pulse', value: 'pub_social_pulse' },
   ];
 
   // Lookup map from clickId -> ClickRecord for IP fallback resolution
@@ -147,9 +283,7 @@ export function ReportsView({ reportType }: ReportsViewProps) {
         accessorKey: 'campaignId',
         header: 'Campaign',
         cell: ({ row }) => {
-          const matchedCamp = campaigns.find(
-            (c) => c.id === row.original.campaignId
-          );
+          const matchedCamp = campaignById.get(row.original.campaignId);
           return (
             <div className="flex items-center gap-2.5">
               <CampaignLogoCircle
@@ -170,24 +304,47 @@ export function ReportsView({ reportType }: ReportsViewProps) {
           );
         },
       },
-      // 3. User Data
+      // 3. User UPI & Submitted Details (100% Unmasked for Admin)
       {
         id: 'userData',
-        header: 'User Data',
-        accessorFn: (row) => `${row.leadEmail} ${row.payloadSummary}`,
+        header: 'User UPI & Details',
+        accessorFn: (row) => {
+          const d = getUnmaskedSubmissionDetails(row);
+          return `${d.upiId} ${d.fullName} ${d.mobile} ${d.email} ${row.payloadSummary}`;
+        },
         cell: ({ row }) => {
           const rec = row.original;
-          const entries = rec.userData ? Object.entries(rec.userData) : [];
-          const displayEmail = maskEmailAddress(rec.leadEmail, maskPii);
+          const details = getUnmaskedSubmissionDetails(rec);
+          const secondaryParts = [details.fullName, details.mobile, details.email].filter(Boolean);
           return (
-            <div className="flex items-center justify-between gap-2 max-w-[250px]">
-              <div className="min-w-0">
-                <div className="truncate font-mono text-xs text-slate-800 dark:text-slate-200">
-                  {displayEmail}
+            <div className="flex items-center justify-between gap-2 max-w-[300px]">
+              <div className="min-w-0 space-y-0.5">
+                <div className="flex items-center gap-1.5">
+                  <span className="truncate font-mono text-xs font-semibold text-[#D92D10] dark:text-[#FB7A24]">
+                    {details.upiId || details.email || '—'}
+                  </span>
+                  {details.upiId && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(details.upiId);
+                        toast.success(`Copied UPI ID: ${details.upiId}`);
+                      }}
+                      aria-label={`Copy UPI ID ${details.upiId}`}
+                      className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer shrink-0"
+                    >
+                      <Copy className="h-3 w-3" />
+                    </button>
+                  )}
                 </div>
+                {secondaryParts.length > 0 && (
+                  <div className="truncate text-[11px] text-slate-700 dark:text-slate-300">
+                    {secondaryParts.join(' · ')}
+                  </div>
+                )}
                 <div className="truncate font-mono text-[10px] text-slate-400">
-                  {entries.length > 0
-                    ? `${entries.length} schema fields · ${rec.payloadSummary}`
+                  {details.customFields.length > 0
+                    ? `${details.customFields.length} submitted field(s) · Full unmasked`
                     : rec.payloadSummary}
                 </div>
               </div>
@@ -205,22 +362,26 @@ export function ReportsView({ reportType }: ReportsViewProps) {
           );
         },
       },
-      // 4. Referral Data (preserved as historical attribution metadata)
+      // 4. Referral Data (Full Unmasked Referrer Name & UPI for Admin)
       {
         id: 'referralData',
         header: 'Referral Data',
-        accessorFn: (row) => row.referralId || 'No referral',
+        accessorFn: (row) => {
+          const d = getUnmaskedSubmissionDetails(row);
+          return `${row.referralId || 'No referral'} ${d.referrerName} ${d.referrerUpi}`;
+        },
         cell: ({ row }) => {
           const rec = row.original;
+          const details = getUnmaskedSubmissionDetails(rec);
           if (!rec.referralId || rec.referralStatus === 'none') {
             return (
               <span className="text-xs text-slate-400 dark:text-slate-500">
-                No referral
+                Direct (No referral)
               </span>
             );
           }
           return (
-            <div>
+            <div className="space-y-0.5">
               <div className="flex items-center gap-1.5">
                 <span className="font-mono text-xs font-semibold text-slate-800 dark:text-slate-200">
                   {rec.referralId}
@@ -237,9 +398,14 @@ export function ReportsView({ reportType }: ReportsViewProps) {
                   {rec.referralStatus}
                 </Badge>
               </div>
-              {rec.referrerName && (
-                <div className="truncate text-[10px] text-slate-400">
-                  {rec.referrerName}
+              {details.referrerName && (
+                <div className="truncate text-[11px] text-slate-600 dark:text-slate-300">
+                  {details.referrerName}
+                </div>
+              )}
+              {details.referrerUpi && (
+                <div className="truncate font-mono text-[10px] font-medium text-emerald-700 dark:text-emerald-400">
+                  {details.referrerUpi}
                 </div>
               )}
             </div>
@@ -283,13 +449,13 @@ export function ReportsView({ reportType }: ReportsViewProps) {
           </span>
         ),
       },
-      // 8. IP
+      // 8. IP (Unmasked for Admin)
       {
         accessorKey: 'ipAddress',
         header: 'IP',
         cell: ({ row }) => (
           <span className="font-mono text-xs tabular-nums text-slate-700 dark:text-slate-300">
-            {maskIpAddress(row.original.ipAddress, maskPii)}
+            {row.original.ipAddress || '—'}
           </span>
         ),
       },
@@ -343,19 +509,45 @@ export function ReportsView({ reportType }: ReportsViewProps) {
         },
       },
     ],
-    [maskPii, campaigns, conversions, oneToOneConversionMap]
+    [campaignById, conversions, oneToOneConversionMap, getUnmaskedSubmissionDetails]
   );
 
-  // Submission CSV Export Columns (Includes auto-derived 1:1 Status after Timestamp)
+  // Submission CSV Export Columns (Includes full unmasked UPI, User Details, Referral UPI, and auto-derived 1:1 Status)
   const submissionExportColumns = useMemo<ExportColumnConfig<Record<string, unknown>>[]>(
     () => [
       { header: 'Submission ID', getValue: (r) => String(r.id ?? '') },
       { header: 'Campaign', getValue: (r) => `${String(r.campaignName ?? '')} (${String(r.campaignId ?? '')})` },
-      { header: 'User Data', getValue: (r) => `${String(r.leadEmail ?? '')} | ${String(r.payloadSummary ?? '')}` },
       {
-        header: 'Referral Data',
+        header: 'User UPI ID (Click ID)',
+        getValue: (r) => getUnmaskedSubmissionDetails(r as unknown as SubmissionRecord).upiId || '—',
+      },
+      {
+        header: 'Full Name',
+        getValue: (r) => getUnmaskedSubmissionDetails(r as unknown as SubmissionRecord).fullName || '—',
+      },
+      {
+        header: 'Mobile Number',
+        getValue: (r) => getUnmaskedSubmissionDetails(r as unknown as SubmissionRecord).mobile || '—',
+      },
+      {
+        header: 'Email',
+        getValue: (r) => getUnmaskedSubmissionDetails(r as unknown as SubmissionRecord).email || '—',
+      },
+      {
+        header: 'All Submitted Fields',
         getValue: (r) =>
-          r.referralId ? `${String(r.referralId)} (${String(r.referralStatus ?? 'pending')})` : 'No referral',
+          getUnmaskedSubmissionDetails(r as unknown as SubmissionRecord)
+            .customFields.map(([k, v]) => `${k}=${String(v)}`)
+            .join('; ') || '—',
+      },
+      {
+        header: 'Referral Code',
+        getValue: (r) => (r.referralId ? String(r.referralId) : 'Direct'),
+      },
+      {
+        header: 'Referrer UPI ID',
+        getValue: (r) =>
+          getUnmaskedSubmissionDetails(r as unknown as SubmissionRecord).referrerUpi || '—',
       },
       { header: 'Template ID', getValue: (r) => String(r.templateId ?? '—') },
       { header: 'OS', getValue: (r) => String(r.os ?? '—') },
@@ -374,7 +566,7 @@ export function ReportsView({ reportType }: ReportsViewProps) {
             : 'Pending',
       },
     ],
-    [conversions, oneToOneConversionMap]
+    [conversions, oneToOneConversionMap, getUnmaskedSubmissionDetails]
   );
 
   // Helper to render Tracking status pill in Conversion Ledger
@@ -482,19 +674,56 @@ export function ReportsView({ reportType }: ReportsViewProps) {
           );
         },
       },
-      // 3. Click ID (placed immediately after Campaign)
+      // 3. User UPI ID (Click ID) & Submitted Details (100% Unmasked for Admin)
       {
         accessorKey: 'clickId',
-        header: 'Click ID',
+        header: 'User UPI & Details',
         cell: ({ row }) => {
-          const cid = row.original.clickId;
+          const conv = row.original;
+          const cid = conv.clickId;
           const hasClick = cid && cid !== '—' && cid.trim().length > 0;
-          return hasClick ? (
-            <span className="font-mono text-xs font-medium text-[#D92D10] dark:text-[#FB7A24]">
-              {cid}
-            </span>
-          ) : (
-            <span className="font-mono text-xs text-slate-400">—</span>
+          const linkedSub = submissionByConversionId.get(conv.id);
+          const details = linkedSub ? getUnmaskedSubmissionDetails(linkedSub) : null;
+          const displayUpi = details?.upiId || (hasClick ? cid : '');
+          const userMeta = details
+            ? [details.fullName, details.mobile, details.email].filter(Boolean)
+            : [];
+          return (
+            <div className="max-w-[260px] space-y-0.5">
+              <div className="flex items-center gap-1.5">
+                {displayUpi ? (
+                  <>
+                    <span className="truncate font-mono text-xs font-semibold text-[#D92D10] dark:text-[#FB7A24]">
+                      {displayUpi}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(displayUpi);
+                        toast.success(`Copied UPI ID: ${displayUpi}`);
+                      }}
+                      aria-label={`Copy UPI ID ${displayUpi}`}
+                      className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer shrink-0"
+                    >
+                      <Copy className="h-3 w-3" />
+                    </button>
+                  </>
+                ) : (
+                  <span className="font-mono text-xs text-slate-400">—</span>
+                )}
+              </div>
+              {userMeta.length > 0 && (
+                <div className="truncate text-[11px] text-slate-700 dark:text-slate-300">
+                  {userMeta.join(' · ')}
+                </div>
+              )}
+              {details?.referrerUpi && (
+                <div className="truncate font-mono text-[10px] text-emerald-700 dark:text-emerald-400">
+                  Ref: {details.referrerName ? `${details.referrerName} · ` : ''}
+                  {details.referrerUpi}
+                </div>
+              )}
+            </div>
           );
         },
       },
@@ -547,7 +776,7 @@ export function ReportsView({ reportType }: ReportsViewProps) {
                 className="inline-flex h-6 shrink-0 items-center gap-1 rounded-full border border-black/[0.06] bg-slate-50 px-2 text-[10px] font-medium text-slate-600 hover:border-[#E03609] hover:text-[#D92D10] dark:border-white/[0.08] dark:bg-slate-800/70 dark:text-slate-300 cursor-pointer"
               >
                 <Eye className="h-3 w-3" />
-                <span>Macros</span>
+                <span>Details</span>
               </MotionActionButton>
             </div>
           );
@@ -579,7 +808,7 @@ export function ReportsView({ reportType }: ReportsViewProps) {
         header: 'Tracking',
         cell: ({ row }) => renderTrackingBadge(row.original),
       },
-      // 8. IP (replaces Revenue column)
+      // 8. IP (Unmasked for Admin)
       {
         id: 'ipAddress',
         header: 'IP',
@@ -592,7 +821,7 @@ export function ReportsView({ reportType }: ReportsViewProps) {
             '—';
           return (
             <span className="font-mono text-xs tabular-nums text-slate-700 dark:text-slate-300">
-              {maskIpAddress(resolvedIp, maskPii)}
+              {resolvedIp}
             </span>
           );
         },
@@ -663,17 +892,45 @@ export function ReportsView({ reportType }: ReportsViewProps) {
         },
       },
     ],
-    [settings.exchangeRates, clickByToken, maskPii]
+    [settings.exchangeRates, clickByToken, submissionByConversionId, getUnmaskedSubmissionDetails]
   );
 
-  // Conversion CSV Export Columns (Includes Client Offer ID & new postback macros)
+  // Conversion CSV Export Columns (Includes full unmasked User UPI, Submitted Details, Referral UPI, Client Offer ID & postback macros)
   const conversionExportColumns = useMemo<ExportColumnConfig<Record<string, unknown>>[]>(
     () => [
       { header: 'Conversion ID', getValue: (r) => String(r.conversionId ?? '') },
       { header: 'Campaign', getValue: (r) => `${String(r.campaignName ?? '')} (${String(r.campaignId ?? '')})` },
       { header: 'Client Offer ID', getValue: (r) => String(r.clientOfferId || r.offerId || '—') },
-      { header: 'Click ID', getValue: (r) => String(r.clickId ?? '—') },
-      { header: 'Sub ID', getValue: (r) => String(r.subId ?? '—') },
+      { header: 'User UPI ID (Click ID)', getValue: (r) => String(r.clickId ?? '—') },
+      {
+        header: 'User Name',
+        getValue: (r) => {
+          const sub = submissionByConversionId.get(String(r.id ?? ''));
+          return sub ? getUnmaskedSubmissionDetails(sub).fullName || '—' : '—';
+        },
+      },
+      {
+        header: 'User Mobile',
+        getValue: (r) => {
+          const sub = submissionByConversionId.get(String(r.id ?? ''));
+          return sub ? getUnmaskedSubmissionDetails(sub).mobile || '—' : '—';
+        },
+      },
+      {
+        header: 'User Email',
+        getValue: (r) => {
+          const sub = submissionByConversionId.get(String(r.id ?? ''));
+          return sub ? getUnmaskedSubmissionDetails(sub).email || '—' : '—';
+        },
+      },
+      { header: 'Sub ID / Referral Code', getValue: (r) => String(r.subId ?? '—') },
+      {
+        header: 'Referrer UPI ID',
+        getValue: (r) => {
+          const sub = submissionByConversionId.get(String(r.id ?? ''));
+          return sub ? getUnmaskedSubmissionDetails(sub).referrerUpi || '—' : '—';
+        },
+      },
       { header: 'Source', getValue: (r) => String(r.source ?? '') },
       { header: 'Conversion Event', getValue: (r) => String(r.eventType ?? '') },
       { header: 'Txn ID', getValue: (r) => String(r.txnId ?? '—') },
@@ -702,7 +959,7 @@ export function ReportsView({ reportType }: ReportsViewProps) {
       { header: 'Status', getValue: (r) => String(r.status ?? '') },
       { header: 'Timestamp (UTC)', getValue: (r) => String(r.timestamp ?? '') },
     ],
-    [settings.exchangeRates, clickByToken]
+    [settings.exchangeRates, clickByToken, submissionByConversionId, getUnmaskedSubmissionDetails]
   );
 
   // Lifecycle stats for Submission Telemetry contextual strip (strictly deduplicated & 1:1)
@@ -749,21 +1006,6 @@ export function ReportsView({ reportType }: ReportsViewProps) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <MotionActionButton
-            type="button"
-            motionPreset="subtle"
-            onClick={() => setMaskPii((prev) => !prev)}
-            className={cn(
-              'inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors cursor-pointer',
-              maskPii
-                ? 'border-[#E03609]/40 bg-[#E03609]/10 text-[#B9160A] dark:text-[#FDBA74]'
-                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-800 dark:bg-[#0F1623] dark:text-slate-300'
-            )}
-          >
-            <Shield className="h-3.5 w-3.5" />
-            <span>{maskPii ? 'PII / IP Masked' : 'Mask PII / IP'}</span>
-          </MotionActionButton>
-
           <div
             role="tablist"
             aria-label="Report module switcher"
@@ -801,6 +1043,17 @@ export function ReportsView({ reportType }: ReportsViewProps) {
               <Repeat className="h-3.5 w-3.5" />
               <span>Conversion</span>
             </MotionActionButton>
+            <MotionActionButton
+              type="button"
+              motionPreset="subtle"
+              role="tab"
+              aria-selected={false}
+              onClick={() => setActiveSection('reports-crm')}
+              className="inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white transition-colors cursor-pointer"
+            >
+              <DatabaseZap className="h-3.5 w-3.5" />
+              <span>CRM Management</span>
+            </MotionActionButton>
           </div>
         </div>
       </div>
@@ -821,7 +1074,7 @@ export function ReportsView({ reportType }: ReportsViewProps) {
           <div className="mt-0.5 text-[11px] text-slate-400">
             {activeTab === 'submission'
               ? `${submissionLifecycleStats.confirmedCount} confirmed · ${submissionLifecycleStats.awaitingCount} within 15d window · ${submissionLifecycleStats.expiredCount} expired`
-              : `${confirmedConversions.filter((c) => c.trackingStatus === 'Delivered' || c.trackingStatus === 'Dispatched').length} with verified callback delivery`}
+              : `${reportHeaderStats.convVerifiedCallbacks} with verified callback delivery`}
           </div>
         </Card>
         <Card className="p-4">
@@ -837,11 +1090,7 @@ export function ReportsView({ reportType }: ReportsViewProps) {
                     Math.max(1, deduplicatedSubmissions.length)) *
                     100
                 )}%`
-              : `${Math.round(
-                  (confirmedConversions.filter((c) => c.status === 'approved').length /
-                    Math.max(1, confirmedConversions.length)) *
-                    100
-                )}%`}
+              : `${reportHeaderStats.convApprovalPct}%`}
           </div>
           <div className="mt-0.5 text-[11px] text-slate-400">
             {activeTab === 'submission'
@@ -855,8 +1104,8 @@ export function ReportsView({ reportType }: ReportsViewProps) {
           </div>
           <div className="mt-1 font-mono text-xl font-bold tabular-nums text-slate-900 dark:text-white">
             {activeTab === 'submission'
-              ? `${deduplicatedSubmissions.filter((s) => s.clickId && s.clickId !== '—').length} / ${deduplicatedSubmissions.length}`
-              : `${confirmedConversions.filter((c) => c.clickId && c.clickId !== '—').length} / ${confirmedConversions.length}`}
+              ? `${reportHeaderStats.subClickCovered} / ${deduplicatedSubmissions.length}`
+              : `${reportHeaderStats.convClickCovered} / ${confirmedConversions.length}`}
           </div>
           <div className="mt-0.5 text-[11px] text-slate-400">
             Linked to verified Click ID &amp; client IP
@@ -871,14 +1120,16 @@ export function ReportsView({ reportType }: ReportsViewProps) {
           columns={
             submissionColumns as unknown as ColumnDef<Record<string, unknown>, unknown>[]
           }
-          searchPlaceholder="Search submission ID, sub_id, template ID, IP, or email..."
+          searchPlaceholder="Search UPI ID, submission ID, sub_id, template ID, IP, mobile, or email..."
           searchKeys={[
             'id',
+            'clickId',
             'campaignName',
             'campaignId',
             'subId',
             'leadEmail',
             'referralId',
+            'referrerName',
             'templateId',
             'os',
             'device',
@@ -1065,10 +1316,10 @@ export function ReportsView({ reportType }: ReportsViewProps) {
                   </div>
                   <div>
                     <div className="text-[10px] font-semibold uppercase text-slate-400">
-                      Client IP
+                      Client IP (Unmasked)
                     </div>
                     <div className="mt-0.5 font-mono text-slate-800 dark:text-slate-200">
-                      {maskIpAddress(inspectingSubmission.ipAddress, maskPii)}
+                      {inspectingSubmission.ipAddress || '—'}
                     </div>
                   </div>
                   <div>
@@ -1081,36 +1332,78 @@ export function ReportsView({ reportType }: ReportsViewProps) {
                   </div>
                 </div>
 
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-slate-700 dark:text-slate-300">
-                      Submitted User Data ({inspectingSubmission.templateId} ·{' '}
-                      {inspectingSubmission.templateName})
-                    </span>
-                    <span className="font-mono text-[11px] text-slate-400">
-                      {maskEmailAddress(inspectingSubmission.leadEmail, maskPii)}
-                    </span>
-                  </div>
-                  <div className="divide-y divide-slate-200 rounded-lg border border-slate-200 bg-white dark:divide-slate-800 dark:border-slate-800 dark:bg-[#0F1623]">
-                    {Object.entries(inspectingSubmission.userData || {}).map(
-                      ([key, val]) => (
-                        <div
-                          key={key}
-                          className="flex items-center justify-between px-3 py-2 text-xs"
-                        >
-                          <span className="font-mono text-slate-500 dark:text-slate-400">
-                            {key}
+                {(() => {
+                  const subDetails = getUnmaskedSubmissionDetails(inspectingSubmission);
+                  return (
+                    <>
+                      {inspectingSubmission.referralId &&
+                        inspectingSubmission.referralStatus !== 'none' && (
+                          <div className="rounded-lg border border-emerald-500/25 bg-emerald-500/5 p-3 space-y-1.5">
+                            <div className="flex items-center gap-1.5 font-semibold text-emerald-700 dark:text-emerald-300">
+                              <UserCheck className="h-3.5 w-3.5" />
+                              <span>Referrer Details (Full Unmasked)</span>
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 font-mono text-[11px]">
+                              <div>
+                                <span className="text-slate-400 block text-[10px]">Referrer Name</span>
+                                <span className="text-slate-900 dark:text-white font-semibold">
+                                  {subDetails.referrerName || 'Partner Referrer'}
+                                </span>
+                              </div>
+                              <div>
+                                <span className="text-slate-400 block text-[10px]">Referrer UPI ID</span>
+                                <span className="text-emerald-700 dark:text-emerald-300 font-semibold break-all">
+                                  {subDetails.referrerUpi || '—'}
+                                </span>
+                              </div>
+                              <div>
+                                <span className="text-slate-400 block text-[10px]">Referral Code</span>
+                                <span className="text-slate-900 dark:text-white font-semibold">
+                                  {inspectingSubmission.referralId}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                        )}
+
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-slate-700 dark:text-slate-300">
+                            Submitted User Data (100% Unmasked · {inspectingSubmission.templateName})
                           </span>
-                          <span className="font-mono font-medium text-slate-900 dark:text-white">
-                            {key.includes('email')
-                              ? maskEmailAddress(String(val), maskPii)
-                              : String(val)}
+                          <span className="font-mono text-[11px] font-semibold text-[#D92D10] dark:text-[#FB7A24]">
+                            {subDetails.upiId || subDetails.email}
                           </span>
                         </div>
-                      )
-                    )}
-                  </div>
-                </div>
+                        <div className="divide-y divide-slate-200 rounded-lg border border-slate-200 bg-white dark:divide-slate-800 dark:border-slate-800 dark:bg-[#0F1623]">
+                          <div className="flex items-center justify-between px-3 py-2 text-xs">
+                            <span className="font-mono text-slate-500 dark:text-slate-400">
+                              lead_email
+                            </span>
+                            <span className="font-mono font-medium text-slate-900 dark:text-white break-all">
+                              {inspectingSubmission.leadEmail || '—'}
+                            </span>
+                          </div>
+                          {Object.entries(inspectingSubmission.userData || {}).map(
+                            ([key, val]) => (
+                              <div
+                                key={key}
+                                className="flex items-center justify-between gap-3 px-3 py-2 text-xs"
+                              >
+                                <span className="font-mono text-slate-500 dark:text-slate-400">
+                                  {key}
+                                </span>
+                                <span className="font-mono font-medium text-right text-slate-900 dark:text-white break-all">
+                                  {String(val)}
+                                </span>
+                              </div>
+                            )
+                          )}
+                        </div>
+                      </div>
+                    </>
+                  );
+                })()}
               </div>
 
               <DialogFooter className="flex-wrap gap-2">
@@ -1126,18 +1419,18 @@ export function ReportsView({ reportType }: ReportsViewProps) {
         </DialogContent>
       </Dialog>
 
-      {/* Conversion Postback Macros & Offer ID Inspection Modal */}
+      {/* Conversion Full User Details & Postback Payload Inspection Modal (100% Unmasked for Admin) */}
       <Dialog
         open={!!inspectingConversion}
         onOpenChange={(open) => !open && setInspectingConversion(null)}
       >
-        <DialogContent className="max-w-lg">
+        <DialogContent className="max-w-xl max-h-[85vh] overflow-y-auto">
           {inspectingConversion && (
             <>
               <DialogHeader>
                 <div className="flex flex-wrap items-center gap-2">
                   <DialogTitle>
-                    Conversion Postback Payload · {inspectingConversion.conversionId}
+                    Conversion &amp; User Details · {inspectingConversion.conversionId}
                   </DialogTitle>
                   <StatusIndicator status={inspectingConversion.status} />
                 </div>
@@ -1146,48 +1439,174 @@ export function ReportsView({ reportType }: ReportsViewProps) {
                 </DialogDescription>
               </DialogHeader>
 
-              <div className="divide-y divide-slate-200 rounded-lg border border-slate-200 bg-white text-xs dark:divide-slate-800 dark:border-slate-800 dark:bg-[#0F1623]">
-                {[
-                  { label: 'Click ID (click_id / c)', value: inspectingConversion.clickId || '—' },
-                  { label: 'Sub ID (sub_id / x)', value: inspectingConversion.subId || '—' },
-                  {
-                    label: 'Client Offer ID (offer_id)',
-                    value: inspectingConversion.clientOfferId || inspectingConversion.offerId || '—',
-                  },
-                  { label: 'Internal Campaign ID', value: inspectingConversion.campaignId || '—' },
-                  { label: 'Matched Submission ID', value: inspectingConversion.submissionId || '—' },
-                  { label: 'Conversion Event (event)', value: inspectingConversion.eventType || '—' },
-                  { label: 'Transaction ID (txn_id)', value: inspectingConversion.txnId || '—' },
-                  { label: 'Signature (sig)', value: inspectingConversion.signature || '—' },
-                  { label: 'Traffic Source (source)', value: inspectingConversion.source || '—' },
-                  { label: 'Device ID (device_id)', value: inspectingConversion.deviceId || '—' },
-                  { label: 'Google Ad ID (gaid)', value: inspectingConversion.gaid || '—' },
-                  {
-                    label: 'Client IP (ip)',
-                    value: maskIpAddress(
-                      inspectingConversion.ipAddress ||
-                        clickByToken.get(inspectingConversion.clickId) ||
-                        '—',
-                      maskPii
-                    ),
-                  },
-                  {
-                    label: 'Timestamp (timestamp)',
-                    value: inspectingConversion.timestamp.replace('T', ' ').replace('Z', '') + ' UTC',
-                  },
-                ].map((row) => (
-                  <div
-                    key={row.label}
-                    className="flex items-center justify-between gap-3 px-3 py-2"
-                  >
-                    <span className="font-mono text-slate-500 dark:text-slate-400">
-                      {row.label}
-                    </span>
-                    <span className="font-mono font-medium text-right text-slate-900 dark:text-white break-all">
-                      {row.value}
-                    </span>
+              <div className="space-y-4">
+                {(() => {
+                  const linkedSub = submissionByConversionId.get(inspectingConversion.id);
+                  const details = linkedSub
+                    ? getUnmaskedSubmissionDetails(linkedSub)
+                    : null;
+                  return (
+                    <>
+                      {/* 1. Submitted User Details (100% Unmasked) */}
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-semibold text-slate-700 dark:text-slate-200">
+                            Submitted User Details (100% Unmasked)
+                          </span>
+                          <span className="font-mono text-[11px] font-semibold text-[#D92D10] dark:text-[#FB7A24]">
+                            {details?.upiId || inspectingConversion.clickId || '—'}
+                          </span>
+                        </div>
+                        <div className="divide-y divide-slate-200 rounded-lg border border-slate-200 bg-white text-xs dark:divide-slate-800 dark:border-slate-800 dark:bg-[#0F1623]">
+                          <div className="flex items-center justify-between gap-3 px-3 py-2">
+                            <span className="font-mono text-slate-500 dark:text-slate-400">
+                              User UPI ID (Click ID)
+                            </span>
+                            <span className="font-mono font-semibold text-[#D92D10] dark:text-[#FB7A24] break-all">
+                              {details?.upiId || inspectingConversion.clickId || '—'}
+                            </span>
+                          </div>
+                          {details?.fullName && (
+                            <div className="flex items-center justify-between gap-3 px-3 py-2">
+                              <span className="font-mono text-slate-500 dark:text-slate-400">
+                                Full Name
+                              </span>
+                              <span className="font-mono font-medium text-slate-900 dark:text-white">
+                                {details.fullName}
+                              </span>
+                            </div>
+                          )}
+                          {details?.mobile && (
+                            <div className="flex items-center justify-between gap-3 px-3 py-2">
+                              <span className="font-mono text-slate-500 dark:text-slate-400">
+                                Mobile Number
+                              </span>
+                              <span className="font-mono font-medium text-slate-900 dark:text-white">
+                                {details.mobile}
+                              </span>
+                            </div>
+                          )}
+                          {details?.email && (
+                            <div className="flex items-center justify-between gap-3 px-3 py-2">
+                              <span className="font-mono text-slate-500 dark:text-slate-400">
+                                Email Address
+                              </span>
+                              <span className="font-mono font-medium text-slate-900 dark:text-white break-all">
+                                {details.email}
+                              </span>
+                            </div>
+                          )}
+                          {linkedSub &&
+                            Object.entries(linkedSub.userData || {})
+                              .filter(
+                                ([k]) =>
+                                  ![
+                                    'upi_id',
+                                    'upi_hash',
+                                    'full_name',
+                                    'name',
+                                    'mobile',
+                                    'mobile_number',
+                                    'email',
+                                    'work_email',
+                                  ].includes(k)
+                              )
+                              .map(([key, val]) => (
+                                <div
+                                  key={key}
+                                  className="flex items-center justify-between gap-3 px-3 py-2"
+                                >
+                                  <span className="font-mono text-slate-500 dark:text-slate-400">
+                                    {key}
+                                  </span>
+                                  <span className="font-mono font-medium text-right text-slate-900 dark:text-white break-all">
+                                    {String(val)}
+                                  </span>
+                                </div>
+                              ))}
+                        </div>
+                      </div>
+
+                      {/* 2. Referral Details if referred */}
+                      {(details?.referrerUpi || details?.referrerName) && (
+                        <div className="rounded-lg border border-emerald-500/25 bg-emerald-500/5 p-3 space-y-1.5 text-xs">
+                          <div className="flex items-center gap-1.5 font-semibold text-emerald-700 dark:text-emerald-300">
+                            <UserCheck className="h-3.5 w-3.5" />
+                            <span>Referral Details (100% Unmasked)</span>
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 font-mono text-[11px]">
+                            <div>
+                              <span className="text-slate-400 block text-[10px]">Referrer Name</span>
+                              <span className="text-slate-900 dark:text-white font-semibold">
+                                {details.referrerName || 'Partner Referrer'}
+                              </span>
+                            </div>
+                            <div>
+                              <span className="text-slate-400 block text-[10px]">Referrer UPI ID</span>
+                              <span className="text-emerald-700 dark:text-emerald-300 font-semibold break-all">
+                                {details.referrerUpi || '—'}
+                              </span>
+                            </div>
+                            <div>
+                              <span className="text-slate-400 block text-[10px]">Referral Code</span>
+                              <span className="text-slate-900 dark:text-white font-semibold">
+                                {linkedSub?.referralId || inspectingConversion.subId || '—'}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
+
+                {/* 3. Postback & Attribution Payload */}
+                <div className="space-y-1.5">
+                  <div className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                    Postback &amp; Attribution Telemetry
                   </div>
-                ))}
+                  <div className="divide-y divide-slate-200 rounded-lg border border-slate-200 bg-white text-xs dark:divide-slate-800 dark:border-slate-800 dark:bg-[#0F1623]">
+                    {[
+                      { label: 'Click ID (click_id / c)', value: inspectingConversion.clickId || '—' },
+                      { label: 'Sub ID (sub_id / x)', value: inspectingConversion.subId || '—' },
+                      {
+                        label: 'Client Offer ID (offer_id)',
+                        value: inspectingConversion.clientOfferId || inspectingConversion.offerId || '—',
+                      },
+                      { label: 'Internal Campaign ID', value: inspectingConversion.campaignId || '—' },
+                      { label: 'Matched Submission ID', value: inspectingConversion.submissionId || '—' },
+                      { label: 'Conversion Event (event)', value: inspectingConversion.eventType || '—' },
+                      { label: 'Transaction ID (txn_id)', value: inspectingConversion.txnId || '—' },
+                      { label: 'Signature (sig)', value: inspectingConversion.signature || '—' },
+                      { label: 'Traffic Source (source)', value: inspectingConversion.source || '—' },
+                      { label: 'Device ID (device_id)', value: inspectingConversion.deviceId || '—' },
+                      { label: 'Google Ad ID (gaid)', value: inspectingConversion.gaid || '—' },
+                      {
+                        label: 'Client IP (Unmasked)',
+                        value:
+                          inspectingConversion.ipAddress ||
+                          clickByToken.get(inspectingConversion.clickId) ||
+                          '—',
+                      },
+                      {
+                        label: 'Timestamp (timestamp)',
+                        value: inspectingConversion.timestamp.replace('T', ' ').replace('Z', '') + ' UTC',
+                      },
+                    ].map((row) => (
+                      <div
+                        key={row.label}
+                        className="flex items-center justify-between gap-3 px-3 py-2"
+                      >
+                        <span className="font-mono text-slate-500 dark:text-slate-400">
+                          {row.label}
+                        </span>
+                        <span className="font-mono font-medium text-right text-slate-900 dark:text-white break-all">
+                          {row.value}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
               </div>
 
               <DialogFooter>

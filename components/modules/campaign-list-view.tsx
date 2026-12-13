@@ -240,6 +240,7 @@ export function CampaignListView() {
       referrerId: defaultAuthorizedReferrerId,
       rates: settings.exchangeRates,
       origin,
+      allCampaigns: campaigns,
     });
 
     const rows = [
@@ -269,7 +270,7 @@ export function CampaignListView() {
               className="inline-flex h-7 items-center gap-1.5 rounded-lg bg-[#E03609] px-2.5 text-[11px] font-medium text-white hover:bg-[#B9160A] transition-colors"
             >
               <ExternalLink className="h-3 w-3" />
-              <span>Open Submission Link (/l/{links.userSubmissionUrl.shortCode})</span>
+              <span>Open Submission Link ({links.userSubmissionUrl.appRoute})</span>
             </a>
             {links.userSubmissionUrl.alternateShortUrl && (
               <Button
@@ -280,12 +281,12 @@ export function CampaignListView() {
                   navigator.clipboard?.writeText(
                     links.userSubmissionUrl.alternateShortUrl!
                   );
-                  toast.success('Copied /go/ short link to clipboard');
+                  toast.success('Copied compact /l/ alias link to clipboard');
                 }}
                 className="h-7 px-2 text-[11px]"
               >
                 <Copy className="h-3 w-3" />
-                <span>Copy /go/</span>
+                <span>Copy Short Alias</span>
               </Button>
             )}
           </div>

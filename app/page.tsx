@@ -1,27 +1,99 @@
 'use client';
 
-import React, { useEffect, useState, memo } from 'react';
+import React, { memo } from 'react';
+import dynamic from 'next/dynamic';
+import { motion, useReducedMotion } from 'motion/react';
 import { AppShell } from '@/components/shared/app-shell';
 import { useCrosXStore, type NavSectionId } from '@/lib/store-context';
 import { DashboardView } from '@/components/modules/dashboard-view';
-import { CampaignCreateView } from '@/components/modules/campaign-create-view';
-import { CampaignListView } from '@/components/modules/campaign-list-view';
-import { ReportsView } from '@/components/modules/reports-view';
-import { TrackerView } from '@/components/modules/tracker-view';
-import { PostbackView } from '@/components/modules/postback-view';
-import { TemplateView } from '@/components/modules/template-view';
-import { ProfileView } from '@/components/modules/profile-view';
-import { ApiView } from '@/components/modules/api-view';
-import { SettingsView } from '@/components/modules/settings-view';
-import { PaymentsView } from '@/components/modules/payments-view';
-import { RevenueView } from '@/components/modules/revenue-view';
 
-type KeepAliveSlot =
+function ModuleLoadingFallback() {
+  return (
+    <div className="space-y-4 py-2 animate-pulse">
+      <div className="h-7 w-56 rounded-xl bg-black/[0.06] dark:bg-white/[0.08]" />
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div className="h-28 rounded-2xl bg-black/[0.04] dark:bg-white/[0.05]" />
+        <div className="h-28 rounded-2xl bg-black/[0.04] dark:bg-white/[0.05]" />
+        <div className="h-28 rounded-2xl bg-black/[0.04] dark:bg-white/[0.05]" />
+      </div>
+      <div className="h-72 rounded-2xl bg-black/[0.04] dark:bg-white/[0.05]" />
+    </div>
+  );
+}
+
+const CampaignCreateView = dynamic(
+  () =>
+    import('@/components/modules/campaign-create-view').then(
+      (m) => m.CampaignCreateView
+    ),
+  { loading: () => <ModuleLoadingFallback /> }
+);
+const CampaignListView = dynamic(
+  () =>
+    import('@/components/modules/campaign-list-view').then(
+      (m) => m.CampaignListView
+    ),
+  { loading: () => <ModuleLoadingFallback /> }
+);
+const ReportsView = dynamic(
+  () =>
+    import('@/components/modules/reports-view').then((m) => m.ReportsView),
+  { loading: () => <ModuleLoadingFallback /> }
+);
+const CrmManagementView = dynamic(
+  () =>
+    import('@/components/modules/crm-management-view').then(
+      (m) => m.CrmManagementView
+    ),
+  { loading: () => <ModuleLoadingFallback /> }
+);
+const TrackerView = dynamic(
+  () =>
+    import('@/components/modules/tracker-view').then((m) => m.TrackerView),
+  { loading: () => <ModuleLoadingFallback /> }
+);
+const PaymentsView = dynamic(
+  () =>
+    import('@/components/modules/payments-view').then((m) => m.PaymentsView),
+  { loading: () => <ModuleLoadingFallback /> }
+);
+const RevenueView = dynamic(
+  () =>
+    import('@/components/modules/revenue-view').then((m) => m.RevenueView),
+  { loading: () => <ModuleLoadingFallback /> }
+);
+const PostbackView = dynamic(
+  () =>
+    import('@/components/modules/postback-view').then((m) => m.PostbackView),
+  { loading: () => <ModuleLoadingFallback /> }
+);
+const TemplateView = dynamic(
+  () =>
+    import('@/components/modules/template-view').then((m) => m.TemplateView),
+  { loading: () => <ModuleLoadingFallback /> }
+);
+const ProfileView = dynamic(
+  () =>
+    import('@/components/modules/profile-view').then((m) => m.ProfileView),
+  { loading: () => <ModuleLoadingFallback /> }
+);
+const ApiView = dynamic(
+  () => import('@/components/modules/api-view').then((m) => m.ApiView),
+  { loading: () => <ModuleLoadingFallback /> }
+);
+const SettingsView = dynamic(
+  () =>
+    import('@/components/modules/settings-view').then((m) => m.SettingsView),
+  { loading: () => <ModuleLoadingFallback /> }
+);
+
+type ActivePanelSlot =
   | 'dashboard'
   | 'campaign-create'
   | 'campaign-all'
   | 'reports-submission'
   | 'reports-conversion'
+  | 'reports-crm'
   | 'management-tracker'
   | 'earning-payments'
   | 'earning-revenue'
@@ -33,24 +105,19 @@ type KeepAliveSlot =
   | 'api'
   | 'settings';
 
-function normalizeSlot(section: NavSectionId): KeepAliveSlot {
+function normalizeSlot(section: NavSectionId): ActivePanelSlot {
   if (section === 'management-referral') return 'dashboard';
   if (section === 'reports-click') return 'reports-submission';
-  return section as KeepAliveSlot;
+  return section as ActivePanelSlot;
 }
 
 const MemoDashboardView = memo(DashboardView);
-const MemoCampaignCreateView = memo(CampaignCreateView);
-const MemoCampaignListView = memo(CampaignListView);
 const MemoSubmissionReportsView = memo(function SubmissionReportsSlot() {
   return <ReportsView reportType="submission" />;
 });
 const MemoConversionReportsView = memo(function ConversionReportsSlot() {
   return <ReportsView reportType="conversion" />;
 });
-const MemoTrackerView = memo(TrackerView);
-const MemoPaymentsView = memo(PaymentsView);
-const MemoRevenueView = memo(RevenueView);
 const MemoPostbackGlobalView = memo(function PostbackGlobalSlot() {
   return <PostbackView subSection="global" />;
 });
@@ -63,96 +130,42 @@ const MemoTemplateCreateView = memo(function TemplateCreateSlot() {
 const MemoTemplateAllView = memo(function TemplateAllSlot() {
   return <TemplateView subSection="all" />;
 });
-const MemoProfileView = memo(ProfileView);
-const MemoApiView = memo(ApiView);
-const MemoSettingsView = memo(SettingsView);
 
-const SLOT_COMPONENTS: Record<KeepAliveSlot, React.ComponentType> = {
+const SLOT_COMPONENTS: Record<ActivePanelSlot, React.ComponentType> = {
   dashboard: MemoDashboardView,
-  'campaign-create': MemoCampaignCreateView,
-  'campaign-all': MemoCampaignListView,
+  'campaign-create': CampaignCreateView,
+  'campaign-all': CampaignListView,
   'reports-submission': MemoSubmissionReportsView,
   'reports-conversion': MemoConversionReportsView,
-  'management-tracker': MemoTrackerView,
-  'earning-payments': MemoPaymentsView,
-  'earning-revenue': MemoRevenueView,
+  'reports-crm': CrmManagementView,
+  'management-tracker': TrackerView,
+  'earning-payments': PaymentsView,
+  'earning-revenue': RevenueView,
   'postback-global': MemoPostbackGlobalView,
   'postback-ip': MemoPostbackIpView,
   'template-create': MemoTemplateCreateView,
   'template-all': MemoTemplateAllView,
-  profile: MemoProfileView,
-  api: MemoApiView,
-  settings: MemoSettingsView,
+  profile: ProfileView,
+  api: ApiView,
+  settings: SettingsView,
 };
 
-// Core modules pre-warmed silently during browser idle time for 0ms instant SPA transitions
-const IDLE_PREWARM_SLOTS: KeepAliveSlot[] = [
-  'dashboard',
-  'campaign-all',
-  'campaign-create',
-  'reports-submission',
-  'reports-conversion',
-  'management-tracker',
-  'earning-payments',
-  'earning-revenue',
-];
-
-export default function CrosXInternalPanelPage() {
+export default function CrosXCampaignPlatformPage() {
   const { activeSection } = useCrosXStore();
+  const prefersReducedMotion = Boolean(useReducedMotion());
   const activeSlot = normalizeSlot(activeSection);
-
-  const [mountedSlots, setMountedSlots] = useState<KeepAliveSlot[]>(() => [
-    activeSlot,
-  ]);
-
-  // Keep every visited section mounted once so switching tabs is 0ms instant (true One-Time Loading SPA)
-  useEffect(() => {
-    setMountedSlots((prev) =>
-      prev.includes(activeSlot) ? prev : [...prev, activeSlot]
-    );
-  }, [activeSlot]);
-
-  // Background idle pre-warming of primary operational views after first paint
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const prewarm = () => {
-      setMountedSlots((prev) => {
-        const next = new Set(prev);
-        for (const slot of IDLE_PREWARM_SLOTS) {
-          next.add(slot);
-        }
-        return next.size === prev.length ? prev : Array.from(next);
-      });
-    };
-
-    const win = window as Window & {
-      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
-      cancelIdleCallback?: (id: number) => void;
-    };
-
-    if (typeof win.requestIdleCallback === 'function') {
-      const id = win.requestIdleCallback(prewarm, { timeout: 1200 });
-      return () => win.cancelIdleCallback?.(id);
-    }
-    const timer = window.setTimeout(prewarm, 450);
-    return () => window.clearTimeout(timer);
-  }, []);
+  const ActiveSlotComponent = SLOT_COMPONENTS[activeSlot] || MemoDashboardView;
 
   return (
     <AppShell>
-      {mountedSlots.map((slot) => {
-        const SlotComponent = SLOT_COMPONENTS[slot];
-        const isActive = slot === activeSlot;
-        return (
-          <section
-            key={slot}
-            aria-hidden={!isActive}
-            className={isActive ? 'block' : 'hidden'}
-          >
-            <SlotComponent />
-          </section>
-        );
-      })}
+      <motion.section
+        key={activeSlot}
+        initial={prefersReducedMotion ? false : { opacity: 0.9, y: 4 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
+      >
+        <ActiveSlotComponent />
+      </motion.section>
     </AppShell>
   );
 }

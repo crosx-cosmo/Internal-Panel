@@ -33,6 +33,8 @@ const SOURCE_HASH_FILE = path.join(ROOT_DIR, '.next', 'SOURCE_HASH');
 const IGNORED_DIRS = new Set([
   '.next',
   '.next-dev',
+  '.playwright-cli',
+  'aistudio',
   'node_modules',
   '.git',
   'coverage',
@@ -56,7 +58,13 @@ const IGNORED_FILES = new Set([
 
 function shouldIgnoreEntry(name) {
   if (IGNORED_DIRS.has(name) || IGNORED_FILES.has(name)) return true;
-  if (name.endsWith('.log') || name.endsWith('.tsbuildinfo')) return true;
+  if (
+    name.endsWith('.log') ||
+    name.endsWith('.tsbuildinfo') ||
+    name.endsWith('.test.ts')
+  ) {
+    return true;
+  }
   return false;
 }
 

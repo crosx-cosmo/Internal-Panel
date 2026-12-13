@@ -986,8 +986,8 @@ export default function ResetPasswordPage() {
       </main>
 
       {/* Clean Warm Footer */}
-      <footer className="w-full border-t border-black/[0.05] bg-white/80 backdrop-blur-xs px-4 sm:px-8 py-3.5 flex flex-col sm:flex-row items-center justify-between gap-2 text-[11px] text-neutral-500">
-        <div>CrosX Internal Panel · crosmo.crosx.in</div>
+      <footer className="w-full border-t border-black/[0.05] bg-white px-4 sm:px-8 py-3.5 flex flex-col sm:flex-row items-center justify-between gap-2 text-[11px] text-neutral-500">
+        <div>CrosX Campaign Platform · crosmo.crosx.in</div>
         <div className="flex items-center gap-4">
           <Link
             href="/login"

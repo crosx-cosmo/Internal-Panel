@@ -3,13 +3,13 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useTheme } from 'next-themes';
 import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
-import gsap from 'gsap';
 import {
   LayoutDashboard,
   Megaphone,
   PlusCircle,
   FileSpreadsheet,
   Repeat,
+  DatabaseZap,
   Radar,
   Globe,
   ShieldCheck,
@@ -118,6 +118,12 @@ export const NAV_GROUPS: NavGroup[] = [
         label: 'Conversion',
         breadcrumb: ['Reports', 'Conversion Ledger'],
         icon: Repeat,
+      },
+      {
+        id: 'reports-crm',
+        label: 'CRM Management',
+        breadcrumb: ['Reports', 'CRM Management'],
+        icon: DatabaseZap,
       },
     ],
   },
@@ -236,8 +242,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [geminiModalOpen, setGeminiModalOpen] = useState(false);
   const [commandQuery, setCommandQuery] = useState('');
 
-  const heroGreetingRef = useRef<HTMLDivElement>(null);
-
   // Server-verified session state
   const [verifiedSession, setVerifiedSession] =
     useState<VerifiedAdminSession | null>(null);
@@ -298,21 +302,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       active = false;
     };
   }, [router]);
-
-  // GSAP Hero Entrance Animation (once after initial auth check)
-  useEffect(() => {
-    if (authChecking || prefersReducedMotion) return;
-    const ctx = gsap.context(() => {
-      if (heroGreetingRef.current) {
-        gsap.fromTo(
-          heroGreetingRef.current,
-          { opacity: 0, y: 14 },
-          { opacity: 1, y: 0, duration: 0.45, ease: 'power3.out' }
-        );
-      }
-    });
-    return () => ctx.revert();
-  }, [authChecking, prefersReducedMotion]);
 
   const handleSignOut = async () => {
     try {
@@ -583,7 +572,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             type="button"
             motionPreset="icon"
             onClick={handleSignOut}
-            aria-label="Sign out of CrosX Internal Panel"
+            aria-label="Sign out of CrosX Campaign Platform"
             title="Sign Out"
             className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-neutral-200 text-neutral-500 hover:bg-rose-50 hover:text-rose-600 hover:border-rose-200 dark:border-neutral-800 dark:text-neutral-400 cursor-pointer"
           >
@@ -904,7 +893,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         {/* Hero Section: Clean Executive Welcome & Slogan on Dashboard */}
         {activeSection === 'dashboard' ? (
           <div className="mx-auto max-w-[1520px] px-4 sm:px-8 pt-6 sm:pt-8 pb-2">
-            <div ref={heroGreetingRef} className="max-w-3xl">
+            <motion.div
+              initial={prefersReducedMotion ? false : { opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+              className="max-w-3xl"
+            >
               <p
                 data-testid="dashboard-hero-slogan"
                 className="text-sm sm:text-base font-medium text-white/90 tracking-normal"
@@ -914,7 +908,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <h1 className="mt-1.5 text-3xl sm:text-5xl font-semibold tracking-tight text-white leading-[1.08]">
                 Welcome Back, {firstName}!
               </h1>
-            </div>
+            </motion.div>
           </div>
         ) : (
           /* Compact Hero Header for Inner Operational Modules */
@@ -1003,7 +997,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             className={cn(
               'min-w-0 transition-colors duration-150',
               activeSection !== 'dashboard' &&
-                'rounded-[20px] sm:rounded-[24px] border border-white/70 bg-[#F7F4EF]/95 backdrop-blur-xl p-3 sm:p-5 lg:p-6 shadow-[0_20px_50px_-15px_rgba(40,12,4,0.1)] dark:border-white/10 dark:bg-[#130E0C]/95'
+                'rounded-[20px] sm:rounded-[24px] border border-white/70 bg-[#F7F4EF] p-3 sm:p-5 lg:p-6 shadow-[0_20px_50px_-15px_rgba(40,12,4,0.1)] dark:border-white/10 dark:bg-[#130E0C]'
             )}
           >
             {children}

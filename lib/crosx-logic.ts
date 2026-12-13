@@ -716,30 +716,57 @@ export function mapConversionsToSubmissionsOneToOne<
   const getConvKey = (conv: TConv, idx: number): string =>
     conv.id || conv.conversionId || `conv_idx_${idx}`;
 
-  // Sort submissions chronologically (earliest first) so first valid submission claims conversion
-  const sortedSubs = [...submissions].sort((a, b) => {
-    const aMs = Date.parse(a.timestamp || '');
-    const bMs = Date.parse(b.timestamp || '');
-    if (Number.isFinite(aMs) && Number.isFinite(bMs)) return aMs - bMs;
-    return 0;
+  // Pre-parse timestamps once and sort submissions chronologically (earliest first) in O(S log S)
+  const subWithTs = submissions.map((sub, idx) => ({
+    sub,
+    idx,
+    ms: Date.parse(sub.timestamp || ''),
+  }));
+  subWithTs.sort((a, b) => {
+    const aValid = Number.isFinite(a.ms);
+    const bValid = Number.isFinite(b.ms);
+    if (aValid && bValid && a.ms !== b.ms) return a.ms - b.ms;
+    return a.idx - b.idx;
   });
 
-  // Pass 1: Exact explicit submissionId link
+  // O(S) hash indices: exact submissionId lookup + (campaignId::click/upi) inverted buckets
+  const subById = new Map<string, TSub>();
+  const subsByCampClick = new Map<string, TSub[]>();
+  const pushBucket = (key: string, sub: TSub) => {
+    const list = subsByCampClick.get(key);
+    if (list) list.push(sub);
+    else subsByCampClick.set(key, [sub]);
+  };
+
+  for (const { sub } of subWithTs) {
+    subById.set(sub.id, sub);
+    const subClick = (sub.clickId || '').trim().toLowerCase();
+    const subUpi = String(sub.userData?.upi_id || '')
+      .trim()
+      .toLowerCase();
+    if (subClick && subClick !== '—') {
+      pushBucket(`${sub.campaignId}::${subClick}`, sub);
+    }
+    if (subUpi && subUpi !== subClick) {
+      pushBucket(`${sub.campaignId}::${subUpi}`, sub);
+    }
+  }
+
+  // Pass 1: O(C) exact explicit submissionId link
   for (let i = 0; i < approvedConversions.length; i++) {
     const conv = approvedConversions[i];
     if (!conv.submissionId) continue;
     const convKey = getConvKey(conv, i);
     if (usedConvKeys.has(convKey)) continue;
-    const matchedSub = sortedSubs.find(
-      (s) => s.id === conv.submissionId && !result.has(s.id)
-    );
-    if (matchedSub) {
+    const matchedSub = subById.get(conv.submissionId);
+    if (matchedSub && !result.has(matchedSub.id)) {
       result.set(matchedSub.id, conv);
       usedConvKeys.add(convKey);
     }
   }
 
-  // Pass 2: Match remaining approved conversions 1:1 by (campaignId, clickId / UPI)
+  // Pass 2: O(C) amortized 1:1 match by (campaignId, clickId / UPI) via inverted bucket cursors
+  const bucketCursor = new Map<string, number>();
   for (let i = 0; i < approvedConversions.length; i++) {
     const conv = approvedConversions[i];
     const convKey = getConvKey(conv, i);
@@ -747,22 +774,20 @@ export function mapConversionsToSubmissionsOneToOne<
     const convClick = (conv.clickId || '').trim().toLowerCase();
     if (!convClick || convClick === '—') continue;
 
-    const matchedSub = sortedSubs.find((s) => {
-      if (result.has(s.id)) return false;
-      if (s.campaignId !== conv.campaignId) return false;
-      const subClick = (s.clickId || '').trim().toLowerCase();
-      const subUpi = String(s.userData?.upi_id || '')
-        .trim()
-        .toLowerCase();
-      return (
-        (Boolean(subClick) && subClick !== '—' && convClick === subClick) ||
-        (Boolean(subUpi) && convClick === subUpi)
-      );
-    });
+    const bucketKey = `${conv.campaignId}::${convClick}`;
+    const bucket = subsByCampClick.get(bucketKey);
+    if (!bucket) continue;
 
-    if (matchedSub) {
-      result.set(matchedSub.id, conv);
+    let cursor = bucketCursor.get(bucketKey) ?? 0;
+    while (cursor < bucket.length && result.has(bucket[cursor].id)) {
+      cursor++;
+    }
+    if (cursor < bucket.length) {
+      result.set(bucket[cursor].id, conv);
       usedConvKeys.add(convKey);
+      bucketCursor.set(bucketKey, cursor + 1);
+    } else {
+      bucketCursor.set(bucketKey, cursor);
     }
   }
 
@@ -1846,6 +1871,140 @@ export function encodeCustomReferralShortCode(params: {
 }
 
 /**
+ * Generates a clean PascalCase alphanumeric URL slug from a campaign name
+ * so campaign submission links read like `https://crosmo.crosx.in/AngelOne/Campaign`
+ * or `https://crosmo.crosx.in/Upstox/Campaign`.
+ * When `allCampaigns` is provided and another campaign collides on the same slug,
+ * appends a compact deterministic suffix to prevent route ambiguity.
+ */
+export function buildCampaignUrlSlug(
+  campaign: Pick<CampaignRecord, 'id' | 'offerId' | 'name'> | string,
+  allCampaigns?: Pick<CampaignRecord, 'id' | 'offerId' | 'name'>[]
+): string {
+  const rawName =
+    typeof campaign === 'string'
+      ? campaign
+      : campaign.name || campaign.offerId || campaign.id || 'Offer';
+
+  const toPascalSlug = (input: string): string => {
+    const words = (input || '')
+      .normalize('NFKD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .split(/[^a-zA-Z0-9]+/)
+      .filter(Boolean);
+    if (words.length === 0) return 'Offer';
+    const joined = words
+      .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+      .join('');
+    return joined.slice(0, 64) || 'Offer';
+  };
+
+  const baseSlug = toPascalSlug(rawName);
+  if (typeof campaign === 'string' || !Array.isArray(allCampaigns) || allCampaigns.length <= 1) {
+    return baseSlug;
+  }
+
+  const lowerBase = baseSlug.toLowerCase();
+  const colliding = allCampaigns.filter(
+    (c) => toPascalSlug(c.name || c.offerId || c.id || 'Offer').toLowerCase() === lowerBase
+  );
+  if (colliding.length <= 1) return baseSlug;
+
+  const index = colliding.findIndex((c) => c.id === campaign.id);
+  if (index <= 0) return baseSlug;
+  return `${baseSlug}${index + 1}`;
+}
+
+/**
+ * Resolves a campaign from a campaign-name URL slug (e.g. `AngelOne`, `angelone`, `upstox`)
+ * used in `/{CampaignName}/Campaign`. Case-insensitive and separator-tolerant, with
+ * deterministic fallback to offerId, campaign ID, or legacy shortCode.
+ */
+export function resolveCampaignBySlug(
+  slug: string,
+  campaigns: CampaignRecord[]
+): CampaignRecord | null {
+  const raw = decodeURIComponent((slug || '').trim());
+  if (!raw || !Array.isArray(campaigns) || campaigns.length === 0) {
+    return null;
+  }
+
+  const normalizeKey = (val: string) =>
+    val
+      .normalize('NFKD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-zA-Z0-9]/g, '')
+      .toLowerCase();
+
+  const targetLower = raw.toLowerCase();
+  const targetNorm = normalizeKey(raw);
+  if (!targetNorm) return null;
+
+  // Prefer active campaigns first when multiple campaigns exist
+  const prioritized = [...campaigns].sort((a, b) => {
+    const aActive = a.status === 'active' ? 0 : 1;
+    const bActive = b.status === 'active' ? 0 : 1;
+    return aActive - bActive;
+  });
+
+  // 1. Exact disambiguated slug match (including collision suffix like Upstox2)
+  for (const camp of prioritized) {
+    const uniqueSlug = buildCampaignUrlSlug(camp, campaigns).toLowerCase();
+    if (uniqueSlug === targetLower || normalizeKey(uniqueSlug) === targetNorm) {
+      return camp;
+    }
+  }
+
+  // 2. Base campaign name slug match (e.g. "Angel One" <-> "AngelOne" / "angelone" / "angel-one")
+  for (const camp of prioritized) {
+    if (normalizeKey(camp.name) === targetNorm) {
+      return camp;
+    }
+  }
+
+  // 3. Brand match (e.g. "/Upstox/Campaign" matching brand "Upstox")
+  for (const camp of prioritized) {
+    if (camp.brand && normalizeKey(camp.brand) === targetNorm) {
+      return camp;
+    }
+  }
+
+  // 4. Prefix match on campaign name (e.g. "/Upstox/Campaign" matching "Upstox Demat")
+  for (const camp of prioritized) {
+    const campNorm = normalizeKey(camp.name);
+    if (campNorm.startsWith(targetNorm) && targetNorm.length >= 3) {
+      return camp;
+    }
+  }
+
+  // 5. Fallback to shortCode, id, or offerId
+  const byShort = resolveCampaignByShortCode(raw, prioritized);
+  if (byShort) return byShort.campaign;
+
+  return null;
+}
+
+/**
+ * Checks whether a pathname is a public user/tracker route that should not trigger
+ * authenticated admin panel API calls.
+ */
+export function isPublicCrosXRoutePath(pathname: string): boolean {
+  const path = (pathname || '').trim();
+  if (!path) return false;
+  if (
+    path === '/login' ||
+    path === '/reset-password' ||
+    path.startsWith('/track/') ||
+    path.startsWith('/l/') ||
+    path.startsWith('/r/') ||
+    path.startsWith('/go/')
+  ) {
+    return true;
+  }
+  return /^\/[^/]+\/campaign\/?$/i.test(path);
+}
+
+/**
  * Resolves a campaign from a short code (/l/[code], /go/[code], or /r/[code]).
  */
 export function resolveCampaignByShortCode(
@@ -1915,15 +2074,15 @@ export function resolveCampaignProcessAndWarning(
     : [];
 
   const customWarning = cleanLine(campaign?.warningNotice || '', 600);
-  const brandLabel = cleanLine(campaign?.brand || campaign?.name || 'the advertiser', 80);
+  const brandLabel = cleanLine(campaign?.brand || campaign?.name || 'the offer partner', 80);
   const eventLabel = campaign
     ? resolveCampaignEventDisplayName(campaign as CampaignRecord, campaign.payableEventId)
-    : 'offer milestone';
+    : 'offer event';
 
   const fallbackSteps = [
     'Enter your valid UPI ID (VPA) and required details accurately in the offer form.',
     `Complete the ${eventLabel} step on ${brandLabel} in the same session without switching devices or clearing cookies.`,
-    'Once verified by partner attribution, your INR cashback is settled directly to your registered UPI ID.',
+    'Once the event is verified, your INR cashback is settled directly to your registered UPI ID.',
   ];
 
   return {
@@ -2226,6 +2385,7 @@ export function buildCampaignPermanentLinks(
     referrerId?: string;
     rates?: Record<string, number | undefined>;
     origin?: string;
+    allCampaigns?: Pick<CampaignRecord, 'id' | 'offerId' | 'name'>[];
   }
 ): CampaignPermanentLinks {
   const offerId = (campaign.offerId || campaign.id).trim();
@@ -2262,14 +2422,15 @@ export function buildCampaignPermanentLinks(
         ? ['click_id={user_upi}', 'sub_id={referral_id}', 'timestamp={timestamp}']
         : ['click_id={user_upi} ({c})', 'sub_id={referral_id} ({x})'];
 
-  // 2. User Submission Short URL (Opens Campaign Lead & UPI Intake Form -> Redirects to Advertiser URL)
+  // 2. User Submission URL (Campaign-name branded URL: /{CampaignName}/Campaign -> Opens Lead & UPI Intake Form)
   const templateExists =
     options?.templateExists ?? Boolean(campaign.templateId && campaign.templateId.trim().length > 0);
   const templateName = options?.templateName ?? null;
   const subShortCode = encodeCampaignShortCode(campaign, 'submission');
-  const campaignTrackerAppRoute = `/l/${subShortCode}`;
+  const campaignSlug = buildCampaignUrlSlug(campaign, options?.allCampaigns);
+  const campaignTrackerAppRoute = `/${campaignSlug}/Campaign`;
   const submissionUrl = templateExists
-    ? `${baseOrigin}/l/${subShortCode}`
+    ? `${baseOrigin}/${campaignSlug}/Campaign`
     : 'Unavailable — No valid Template ID bound to this campaign';
 
   const submissionErrorMessage = !templateExists
@@ -2320,14 +2481,14 @@ export function buildCampaignPermanentLinks(
       label: '2. User Submission URL',
       shortLabel: 'User Submission URL',
       url: submissionUrl,
-      alternateShortUrl: templateExists ? `${baseOrigin}/go/${subShortCode}` : undefined,
+      alternateShortUrl: templateExists ? `${baseOrigin}/l/${subShortCode}` : undefined,
       shortCode: subShortCode,
       appRoute: campaignTrackerAppRoute,
       description: templateExists
-        ? `Compact Submission Short Link (/l/${subShortCode} or /go/${subShortCode}) bound to Template ${campaign.templateId}${templateName ? ` (${templateName})` : ''}. Collects User UPI ID & details, passes Click ID = User UPI ID, and redirects immediately to the Advertiser Destination URL.`
-        : 'User Submission Short Link requires a valid Template ID bound to this campaign.',
+        ? `Branded Campaign Submission Link (/${campaignSlug}/Campaign) bound to Template ${campaign.templateId}${templateName ? ` (${templateName})` : ''}. Collects User UPI ID & details, passes Click ID = User UPI ID, and redirects immediately to the Advertiser Destination URL.`
+        : 'User Submission Link requires a valid Template ID bound to this campaign.',
       statusLabel: templateExists
-        ? `Short Link · /l/${subShortCode}`
+        ? `Campaign Link · /${campaignSlug}/Campaign`
         : 'Not Configured · Missing Template',
       configured: templateExists,
       errorMessage: submissionErrorMessage,
@@ -2344,10 +2505,10 @@ export function buildCampaignPermanentLinks(
       shortCode: refShortCode,
       appRoute: referralTrackerAppRoute,
       description: referralEnabled
-        ? `Compact Referral Generator Short Link (/r/${refShortCode} · Default Referral Pool ${formatINR(refPayoutInr)}${effectiveRef.isCustomOverride ? ' [Custom Override]' : ''} on ${refEvent}). Influencers select campaign, customize User + Referrer payout split, and generate a short /l/<code> submission link.`
+        ? `Referral Generator Link (/r/${refShortCode} · Default Referral Pool ${formatINR(refPayoutInr)}${effectiveRef.isCustomOverride ? ' [Custom Override]' : ''} on ${refEvent}). Influencers select campaign, customize User + Referrer payout split, and generate a branded /${campaignSlug}/Campaign?ref=<code> submission link.`
         : 'Referral attribution is not enabled for this campaign.',
       statusLabel: referralEnabled
-        ? `Short Link · /r/${refShortCode}`
+        ? `Referral Portal · /r/${refShortCode}`
         : 'Not Configured · Referral Disabled',
       configured: referralEnabled,
       errorMessage: referralErrorMessage,
@@ -2487,7 +2648,13 @@ export function evaluateUnifiedPostbackEvent(
       subId?: string;
       timestamp?: string;
     }[];
-    existingConversions: { conversionId: string; clickId: string; eventType: string; campaignId: string }[];
+    existingConversions: {
+      conversionId: string;
+      clickId: string;
+      eventType: string;
+      campaignId: string;
+      status?: string;
+    }[];
     rates?: Record<string, number | undefined>;
   }
 ): UnifiedPostbackEvaluationResult {
@@ -2552,41 +2719,41 @@ export function evaluateUnifiedPostbackEvent(
   const ipDefaulted = !reqNormalizedIp;
   const resolvedSubId = cleanSubId || sanitizeMacroParam(matchedClick?.subId) || 'direct_s2s';
 
-  // 4. Validate Conversion Event
+  // 4. Validate Conversion Event (supports identifier, normalized event name, and standard affiliate goal aliases)
   if (!cleanEvent) {
     validationErrors.push('Conversion event identifier ("event") is required.');
   } else if (campaign && campaign.conversionEvents.length > 0) {
-    const validEvent = campaign.conversionEvents.some(
-      (e) =>
-        e.identifier.toLowerCase() === cleanEvent.toLowerCase() ||
-        e.name.toLowerCase().replace(/\s+/g, '_') === cleanEvent.toLowerCase()
-    );
-    const matchesStandard = [
-      'approved',
-      'verified',
-      'rejected',
-      'kyc_approved',
-      'first_deposit',
-      'trial_activated',
-      'purchase',
-      'lead_qualified',
-    ].includes(cleanEvent.toLowerCase());
-    if (!validEvent && !matchesStandard) {
+    if (!isAuthorizedCampaignEventMatch(cleanEvent, campaign.conversionEvents)) {
       validationErrors.push(
         `Event "${cleanEvent}" is not registered on campaign ${campaign.id} (${campaign.offerId}).`
       );
     }
   }
 
-  // 5. Idempotency check (prevent duplicate conversion & payout processing)
+  // 5. Idempotency check (prevent duplicate conversion & payout processing scoped to the same campaign)
+  const targetCampIdLower = (campaign?.id || cleanCampaignId || '').toLowerCase();
   const idempotencyKey = `${campaign?.id || cleanOfferId}:${cleanClickId || 'noclick'}:${cleanEvent.toLowerCase()}:${cleanTxId}`;
-  const duplicateConversion = context.existingConversions.some(
-    (conv) =>
-      conv.conversionId.toLowerCase() === cleanTxId.toLowerCase() ||
-      (cleanClickId.length > 0 &&
-        conv.clickId.toLowerCase() === cleanClickId.toLowerCase() &&
-        conv.eventType.toLowerCase() === cleanEvent.toLowerCase())
-  );
+  const duplicateConversion = context.existingConversions.some((conv) => {
+    const convStatus = (conv.status || '').toLowerCase();
+    const isRejectedRow = convStatus === 'chargeback' || convStatus === 'rejected';
+    if (conv.conversionId.toLowerCase() === cleanTxId.toLowerCase()) {
+      return true;
+    }
+    if (isRejectedRow) {
+      return false;
+    }
+    const sameCampaign =
+      !targetCampIdLower ||
+      !conv.campaignId ||
+      conv.campaignId.toLowerCase() === targetCampIdLower;
+    return (
+      sameCampaign &&
+      cleanClickId.length > 0 &&
+      conv.clickId.toLowerCase() === cleanClickId.toLowerCase() &&
+      normalizeAffiliateEventToken(conv.eventType) ===
+        normalizeAffiliateEventToken(cleanEvent)
+    );
+  });
 
   if (duplicateConversion) {
     validationErrors.push(
@@ -3657,6 +3824,36 @@ export function maskUpiId(rawOrNormalizedUpi: string): string {
     return `${handle.slice(0, 2)}***@${provider}`;
   }
   return `${handle.slice(0, 2)}***${handle.slice(-1)}@${provider}`;
+}
+
+/**
+ * Masks a person or channel display name so only leading initials are visible
+ * on public referral submission pages (e.g. "Rahul Sharma" -> "Ra*** Sh****").
+ * Strips any "@..." VPA/email suffix before masking so a UPI/email is never leaked.
+ */
+export function formatMaskedPersonName(
+  rawName: string | null | undefined
+): string {
+  const trimmed = (rawName || '').trim();
+  if (!trimmed) return 'Verified Partner';
+  const withoutAtSuffix = trimmed.includes('@')
+    ? trimmed.split('@')[0].trim()
+    : trimmed;
+  const words = withoutAtSuffix
+    .replace(/[._-]+/g, ' ')
+    .split(/\s+/)
+    .filter(Boolean);
+  if (words.length === 0) return 'Verified Partner';
+
+  return words
+    .slice(0, 3)
+    .map((word) => {
+      if (word.length <= 1) return `${word}*`;
+      if (word.length === 2) return `${word[0]}*`;
+      if (word.length <= 4) return `${word.slice(0, 2)}${'*'.repeat(word.length - 2)}`;
+      return `${word.slice(0, 2)}${'*'.repeat(Math.min(5, word.length - 2))}`;
+    })
+    .join(' ');
 }
 
 /**
@@ -5313,6 +5510,933 @@ export function normalizeTemplateTypeValue(
   templateType?: string | null
 ): TemplateTypeValue {
   return resolveTemplateUiTheme(templateType).value;
+}
+
+// ============================================================================
+// Postback Event & Status Normalization Helpers (Affiliate Network Resilient)
+// ============================================================================
+
+export const STANDARD_AFFILIATE_EVENT_TOKENS = new Set([
+  'approved',
+  'verified',
+  'confirmed',
+  'rejected',
+  'conversion',
+  'goal',
+  'complete',
+  'completed',
+  'lead',
+  'lead_qualified',
+  'qualified_lead',
+  'install',
+  'app_install',
+  'register',
+  'registration',
+  'signup',
+  'sign_up',
+  'kyc',
+  'kyc_approved',
+  'kyc_verified',
+  'kyc_complete',
+  'account_open',
+  'account_opened',
+  'demat_open',
+  'demat_opened',
+  'trade',
+  'first_trade',
+  'deposit',
+  'first_deposit',
+  'ftd',
+  'trial_activated',
+  'sale',
+  'purchase',
+  'order',
+  'order_completed',
+  'disbursed',
+  'loan_disbursed',
+  'card_approved',
+  'card_issued',
+]);
+
+export function normalizeAffiliateEventToken(raw: string | null | undefined): string {
+  return String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[+\s-]+/g, '_')
+    .replace(/[^a-z0-9_]/g, '')
+    .replace(/_+/g, '_')
+    .replace(/^_|_$/g, '');
+}
+
+export function isAuthorizedCampaignEventMatch(
+  rawEvent: string | null | undefined,
+  campaignEvents: { identifier: string; name: string }[] = []
+): boolean {
+  const cleanRaw = String(rawEvent || '').trim().toLowerCase();
+  const normalized = normalizeAffiliateEventToken(rawEvent);
+  if (!cleanRaw || !normalized) return false;
+  if (STANDARD_AFFILIATE_EVENT_TOKENS.has(normalized)) return true;
+
+  return campaignEvents.some((ev) => {
+    const idLower = String(ev.identifier || '').trim().toLowerCase();
+    const idNorm = normalizeAffiliateEventToken(ev.identifier);
+    const nameNorm = normalizeAffiliateEventToken(ev.name);
+    return (
+      idLower === cleanRaw ||
+      idNorm === normalized ||
+      nameNorm === normalized ||
+      (idNorm.length >= 3 && (idNorm.includes(normalized) || normalized.includes(idNorm))) ||
+      (nameNorm.length >= 3 && (nameNorm.includes(normalized) || normalized.includes(nameNorm)))
+    );
+  });
+}
+
+export function normalizePostbackStatusAlias(
+  raw: string | number | null | undefined
+): 'approved' | 'pending' | 'rejected' {
+  const token = String(raw ?? '')
+    .trim()
+    .toLowerCase();
+  if (!token) return 'approved';
+  if (
+    token === 'rejected' ||
+    token === 'reject' ||
+    token === 'declined' ||
+    token === 'decline' ||
+    token === 'cancelled' ||
+    token === 'canceled' ||
+    token === 'chargeback' ||
+    token === 'reversed' ||
+    token === 'invalid' ||
+    token === 'fraud' ||
+    token === 'failed' ||
+    token === '0'
+  ) {
+    return 'rejected';
+  }
+  if (
+    token === 'pending' ||
+    token === 'hold' ||
+    token === 'on_hold' ||
+    token === 'processing' ||
+    token === 'under_review' ||
+    token === '2'
+  ) {
+    return 'pending';
+  }
+  return 'approved';
+}
+
+// ============================================================================
+// CRM Management: Offline Client Excel / CSV Report Parser & Auto-Matcher
+// ============================================================================
+
+export type CrmMatchStatus =
+  | 'ready_to_convert'
+  | 'ready_to_reject'
+  | 'already_converted'
+  | 'unmatched';
+
+export type CrmMatchMethod =
+  | 'upi_or_click_id'
+  | 'submission_id'
+  | 'mobile'
+  | 'email'
+  | 'full_name'
+  | 'none';
+
+export interface CrmRawInputRow {
+  rowNumber: number;
+  upiOrClickId: string;
+  submissionId: string;
+  subId: string;
+  mobile: string;
+  email: string;
+  fullName: string;
+  campaignHint: string;
+  event: string;
+  payout: number | null;
+  status: 'approved' | 'pending' | 'rejected';
+  txnId: string;
+  timestamp: string;
+  rawRecord: Record<string, string>;
+}
+
+export interface CrmMatchedPreviewRow {
+  rowKey: string;
+  rowNumber: number;
+  matchStatus: CrmMatchStatus;
+  matchMethod: CrmMatchMethod;
+  reason: string;
+  input: CrmRawInputRow;
+  submissionId: string | null;
+  campaignId: string | null;
+  campaignName: string;
+  offerId: string;
+  userUpiId: string;
+  userFullName: string;
+  userMobile: string;
+  userEmail: string;
+  userIpAddress: string;
+  submittedAt: string | null;
+  referralRecordId: string | null;
+  referralCode: string | null;
+  referrerName: string | null;
+  referrerUpi: string | null;
+  userPayoutInr: number;
+  advertiserRevenueInr: number;
+  referrerPayoutInr: number;
+  resolvedEvent: string;
+  resolvedTxnId: string;
+  resolvedStatus: 'approved' | 'pending' | 'rejected';
+  existingConversionId: string | null;
+}
+
+export interface CrmBatchMatchSummary {
+  totalRows: number;
+  readyToConvertCount: number;
+  readyToRejectCount: number;
+  alreadyConvertedCount: number;
+  unmatchedCount: number;
+  referralLinkedCount: number;
+  totalEstimatedPayoutInr: number;
+  totalEstimatedRevenueInr: number;
+  rows: CrmMatchedPreviewRow[];
+}
+
+export interface CrmCommitItemPayload {
+  submissionId: string;
+  campaignId: string;
+  clickId: string;
+  userUpiId: string;
+  subId?: string;
+  referralRecordId?: string | null;
+  event: string;
+  status: 'approved' | 'pending' | 'rejected';
+  payoutInr?: number;
+  revenueInr?: number;
+  txnId?: string;
+  timestamp?: string;
+}
+
+function normalizeCrmHeaderKey(header: unknown): string {
+  return String(header ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_|_$/g, '');
+}
+
+export function normalizeIndianMobileDigits(raw: string | null | undefined): string {
+  const digits = String(raw || '').replace(/\D+/g, '');
+  if (digits.length === 12 && digits.startsWith('91')) {
+    return digits.slice(2);
+  }
+  if (digits.length === 11 && digits.startsWith('0')) {
+    return digits.slice(1);
+  }
+  return digits.length >= 10 ? digits.slice(-10) : digits;
+}
+
+/**
+ * Pure RFC-4180 CSV & Excel/Google-Sheets TSV parser.
+ */
+export function parseCrmDelimitedText(text: string): {
+  headers: string[];
+  rows: string[][];
+} {
+  const cleaned = String(text || '')
+    .replace(/^\uFEFF/, '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .trim();
+
+  if (!cleaned) {
+    return { headers: [], rows: [] };
+  }
+
+  const firstLine = cleaned.split('\n')[0] || '';
+  const tabCount = (firstLine.match(/\t/g) || []).length;
+  const commaCount = (firstLine.match(/,/g) || []).length;
+  const semicolonCount = (firstLine.match(/;/g) || []).length;
+  const delimiter =
+    tabCount >= commaCount && tabCount > 0
+      ? '\t'
+      : semicolonCount > commaCount && semicolonCount > 0
+        ? ';'
+        : ',';
+
+  const matrix: string[][] = [];
+  let currentRow: string[] = [];
+  let currentCell = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < cleaned.length; i++) {
+    const ch = cleaned[i];
+    const next = cleaned[i + 1];
+
+    if (inQuotes) {
+      if (ch === '"' && next === '"') {
+        currentCell += '"';
+        i++;
+      } else if (ch === '"') {
+        inQuotes = false;
+      } else {
+        currentCell += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === delimiter) {
+      currentRow.push(currentCell.trim());
+      currentCell = '';
+    } else if (ch === '\n') {
+      currentRow.push(currentCell.trim());
+      if (currentRow.some((cell) => cell.length > 0)) {
+        matrix.push(currentRow);
+      }
+      currentRow = [];
+      currentCell = '';
+    } else {
+      currentCell += ch;
+    }
+  }
+  currentRow.push(currentCell.trim());
+  if (currentRow.some((cell) => cell.length > 0)) {
+    matrix.push(currentRow);
+  }
+
+  if (matrix.length === 0) {
+    return { headers: [], rows: [] };
+  }
+
+  const [headers, ...rows] = matrix;
+  return { headers, rows };
+}
+
+function pickCellByAliases(
+  normalizedRow: Record<string, string>,
+  aliases: string[]
+): string {
+  for (const alias of aliases) {
+    const val = normalizedRow[alias];
+    if (val && val.trim()) return val.trim();
+  }
+  for (const [k, v] of Object.entries(normalizedRow)) {
+    if (!v || !v.trim()) continue;
+    for (const alias of aliases) {
+      if (k.includes(alias) || alias.includes(k)) {
+        return v.trim();
+      }
+    }
+  }
+  return '';
+}
+
+export function normalizeCrmUploadedRows(
+  rawHeaders: unknown[],
+  rawRows: unknown[][]
+): CrmRawInputRow[] {
+  const headers = rawHeaders.map((h, idx) => {
+    const clean = String(h ?? '').trim();
+    return clean || `col_${idx + 1}`;
+  });
+  const normHeaderKeys = headers.map((h) => normalizeCrmHeaderKey(h));
+
+  const output: CrmRawInputRow[] = [];
+
+  for (let i = 0; i < rawRows.length; i++) {
+    const row = rawRows[i];
+    if (!Array.isArray(row)) continue;
+
+    const rawRecord: Record<string, string> = {};
+    const normalizedRecord: Record<string, string> = {};
+    let hasAnyValue = false;
+
+    for (let c = 0; c < headers.length; c++) {
+      const cellVal = row[c];
+      let strVal = '';
+      if (cellVal instanceof Date && Number.isFinite(cellVal.getTime())) {
+        strVal = cellVal.toISOString();
+      } else if (cellVal !== null && cellVal !== undefined) {
+        strVal = String(cellVal).trim();
+      }
+      if (strVal) hasAnyValue = true;
+      rawRecord[headers[c]] = strVal;
+      if (normHeaderKeys[c]) {
+        normalizedRecord[normHeaderKeys[c]] = strVal;
+      }
+    }
+
+    if (!hasAnyValue) continue;
+
+    let upiOrClickId = pickCellByAliases(normalizedRecord, [
+      'upi_id',
+      'upi',
+      'user_upi',
+      'user_upi_id',
+      'click_id',
+      'clickid',
+      'aff_click_id',
+      'customer_upi',
+      'vpa',
+    ]);
+    const submissionId = pickCellByAliases(normalizedRecord, [
+      'submission_id',
+      'sub_record_id',
+      'lead_id',
+    ]);
+    const subId = pickCellByAliases(normalizedRecord, [
+      'sub_id',
+      'subid',
+      'referral_code',
+      'ref_code',
+      'referral_id',
+      'aff_sub',
+      'p1',
+    ]);
+    const mobile = pickCellByAliases(normalizedRecord, [
+      'mobile',
+      'mobile_number',
+      'phone',
+      'phone_number',
+      'contact',
+      'contact_number',
+      'whatsapp',
+    ]);
+    const email = pickCellByAliases(normalizedRecord, [
+      'email',
+      'email_id',
+      'email_address',
+      'lead_email',
+      'user_email',
+    ]);
+    const fullName = pickCellByAliases(normalizedRecord, [
+      'full_name',
+      'name',
+      'user_name',
+      'customer_name',
+      'lead_name',
+      'applicant_name',
+    ]);
+    const campaignHint = pickCellByAliases(normalizedRecord, [
+      'campaign_id',
+      'campaign',
+      'campaign_name',
+      'offer_id',
+      'offer',
+      'offer_name',
+      'brand',
+    ]);
+    const event = pickCellByAliases(normalizedRecord, [
+      'event',
+      'event_type',
+      'goal',
+      'goal_name',
+      'conversion_event',
+      'milestone',
+    ]);
+    const rawPayout = pickCellByAliases(normalizedRecord, [
+      'payout',
+      'payout_inr',
+      'amount',
+      'revenue',
+      'commission',
+      'advertiser_payout',
+    ]);
+    const rawStatus = pickCellByAliases(normalizedRecord, [
+      'status',
+      'conversion_status',
+      'lead_status',
+      'result',
+      'state',
+    ]);
+    const txnId = pickCellByAliases(normalizedRecord, [
+      'txn_id',
+      'tx_id',
+      'transaction_id',
+      'conversion_id',
+      'order_id',
+      'reference_id',
+      'utr',
+    ]);
+    const timestamp = pickCellByAliases(normalizedRecord, [
+      'timestamp',
+      'conversion_date',
+      'converted_at',
+      'date',
+      'created_at',
+    ]);
+
+    if (!upiOrClickId) {
+      for (const val of Object.values(rawRecord)) {
+        if (
+          val &&
+          /^[a-z0-9._-]{2,}@[a-z0-9]{2,}$/i.test(val) &&
+          !val.includes('.com') &&
+          !val.includes('.in')
+        ) {
+          upiOrClickId = val;
+          break;
+        }
+      }
+    }
+
+    const parsedPayout = parseOptionalPayoutParam(rawPayout);
+
+    output.push({
+      rowNumber: i + 2,
+      upiOrClickId,
+      submissionId,
+      subId,
+      mobile,
+      email,
+      fullName,
+      campaignHint,
+      event,
+      payout: parsedPayout !== undefined ? parsedPayout : null,
+      status: normalizePostbackStatusAlias(rawStatus || 'approved'),
+      txnId,
+      timestamp,
+      rawRecord,
+    });
+  }
+
+  return output;
+}
+
+export function matchCrmRowsAgainstReports(
+  rows: CrmRawInputRow[],
+  context: {
+    campaigns: CampaignRecord[];
+    submissions: {
+      id: string;
+      campaignId: string;
+      campaignName: string;
+      offerId?: string;
+      clickId: string;
+      subId?: string;
+      leadEmail: string;
+      ipAddress: string;
+      status: string;
+      referralId?: string | null;
+      timestamp: string;
+      userData: Record<string, string | number | boolean>;
+    }[];
+    conversions: {
+      id: string;
+      conversionId: string;
+      clickId: string;
+      campaignId: string;
+      submissionId?: string;
+      status: string;
+      eventType?: string;
+    }[];
+    referrals: ReferralRecord[];
+    rates?: ExchangeRateTable;
+    defaultCampaignId?: string | null;
+    defaultEvent?: string | null;
+  }
+): CrmBatchMatchSummary {
+  const rates = context.rates || DEFAULT_EXCHANGE_RATES_TO_INR;
+  const campaignById = new Map<string, CampaignRecord>();
+  const campaignByExactKey = new Map<string, CampaignRecord>();
+  for (const camp of context.campaigns) {
+    const idLower = camp.id.toLowerCase();
+    campaignById.set(idLower, camp);
+    campaignByExactKey.set(idLower, camp);
+    if (camp.offerId) campaignByExactKey.set(camp.offerId.toLowerCase(), camp);
+    if (camp.name) campaignByExactKey.set(camp.name.toLowerCase(), camp);
+    if (camp.brand) campaignByExactKey.set(camp.brand.toLowerCase(), camp);
+  }
+
+  const campaignHintCache = new Map<string, CampaignRecord | undefined>();
+  const resolveCampaignFromHint = (hint: string): CampaignRecord | undefined => {
+    const clean = (hint || '').trim().toLowerCase();
+    if (!clean) return undefined;
+    const exact = campaignByExactKey.get(clean);
+    if (exact) return exact;
+    if (campaignHintCache.has(clean)) return campaignHintCache.get(clean);
+    const partial = context.campaigns.find((c) => c.name.toLowerCase().includes(clean));
+    campaignHintCache.set(clean, partial);
+    return partial;
+  };
+
+  const existingApprovedBySubmissionId = new Map<string, string>();
+  const existingApprovedByCampAndClick = new Map<string, string>();
+  for (const conv of context.conversions) {
+    const st = (conv.status || '').toLowerCase();
+    if (st === 'chargeback' || st === 'rejected') continue;
+    if (conv.submissionId) {
+      existingApprovedBySubmissionId.set(conv.submissionId, conv.conversionId || conv.id);
+    }
+    const ck = `${(conv.campaignId || '').toLowerCase()}::${(conv.clickId || '').toLowerCase()}`;
+    if (conv.clickId && conv.clickId !== '—' && !existingApprovedByCampAndClick.has(ck)) {
+      existingApprovedByCampAndClick.set(ck, conv.conversionId || conv.id);
+    }
+  }
+
+  // Pre-index referrals in O(F) for O(1) referral resolution per row
+  const referralByCampUpiHash = new Map<string, ReferralRecord>();
+  const referralByCampCode = new Map<string, ReferralRecord>();
+  for (const r of context.referrals) {
+    const campLower = r.campaignId.toLowerCase();
+    if (r.referredUpiHash) {
+      const k = `${campLower}::${r.referredUpiHash}`;
+      if (!referralByCampUpiHash.has(k)) referralByCampUpiHash.set(k, r);
+    }
+    if (r.referrerId) {
+      const k1 = `${campLower}::${r.referrerId.toLowerCase()}`;
+      if (!referralByCampCode.has(k1)) referralByCampCode.set(k1, r);
+    }
+    const k2 = `${campLower}::${r.id.toLowerCase()}`;
+    if (!referralByCampCode.has(k2)) referralByCampCode.set(k2, r);
+  }
+
+  // Pre-extract submission fields ONCE and pre-sort newest-first ONCE in O(S log S)
+  type RawSub = (typeof context.submissions)[number];
+  interface IndexedSub {
+    sub: RawSub;
+    campLower: string;
+    tsMs: number;
+    upi: string;
+    upiLower: string;
+    clickLower: string;
+    name: string;
+    nameLower: string;
+    mob: string;
+    mob10: string;
+    email: string;
+    emailLower: string;
+  }
+
+  const indexedSubs: IndexedSub[] = context.submissions.map((sub) => {
+    const ud = sub.userData || {};
+    const clickClean = sub.clickId && sub.clickId !== '—' ? sub.clickId.trim() : '';
+    const upi = String(ud.upi_id || ud.upi || clickClean || '').trim();
+    const name = String(ud.full_name || ud.name || ud.user_name || '').trim();
+    const mob = String(
+      ud.mobile || ud.mobile_number || ud.phone || ud.phone_number || ''
+    ).trim();
+    const email = String(ud.email || sub.leadEmail || '').trim();
+    return {
+      sub,
+      campLower: sub.campaignId.toLowerCase(),
+      tsMs: Date.parse(sub.timestamp) || 0,
+      upi,
+      upiLower: upi.toLowerCase(),
+      clickLower: clickClean.toLowerCase(),
+      name,
+      nameLower: name.toLowerCase(),
+      mob,
+      mob10: normalizeIndianMobileDigits(mob),
+      email,
+      emailLower: email.toLowerCase(),
+    };
+  });
+  indexedSubs.sort((a, b) => b.tsMs - a.tsMs);
+
+  // Build O(1) inverted hash maps across pre-sorted submissions
+  const subById = new Map<string, IndexedSub>();
+  const subsByUpi = new Map<string, IndexedSub[]>();
+  const subsByMobile = new Map<string, IndexedSub[]>();
+  const subsByEmail = new Map<string, IndexedSub[]>();
+  const subsByName = new Map<string, IndexedSub[]>();
+
+  const pushIndex = (map: Map<string, IndexedSub[]>, key: string, item: IndexedSub) => {
+    if (!key) return;
+    const arr = map.get(key);
+    if (arr) arr.push(item);
+    else map.set(key, [item]);
+  };
+
+  for (const item of indexedSubs) {
+    subById.set(item.sub.id.toLowerCase(), item);
+    if (item.clickLower) pushIndex(subsByUpi, item.clickLower, item);
+    if (item.upiLower && item.upiLower !== item.clickLower) {
+      pushIndex(subsByUpi, item.upiLower, item);
+    }
+    if (item.mob10.length >= 10) pushIndex(subsByMobile, item.mob10, item);
+    if (item.emailLower && item.emailLower.includes('@')) {
+      pushIndex(subsByEmail, item.emailLower, item);
+    }
+    if (item.nameLower.length >= 3) pushIndex(subsByName, item.nameLower, item);
+  }
+
+  const batchClaimedSubmissionIds = new Set<string>();
+  const defaultCamp = context.defaultCampaignId
+    ? campaignById.get(context.defaultCampaignId.toLowerCase())
+    : undefined;
+
+  // Picks the newest unclaimed candidate matching optional campaign filter in O(bucket.length) ~= O(1)
+  const pickBestFromBucket = (
+    bucket: IndexedSub[] | undefined,
+    campFilterLower: string | null
+  ): IndexedSub | undefined => {
+    if (!bucket || bucket.length === 0) return undefined;
+    let firstClaimedMatch: IndexedSub | undefined;
+    for (let i = 0; i < bucket.length; i++) {
+      const cand = bucket[i];
+      if (campFilterLower && cand.campLower !== campFilterLower) continue;
+      const claimed =
+        existingApprovedBySubmissionId.has(cand.sub.id) ||
+        batchClaimedSubmissionIds.has(cand.sub.id);
+      if (!claimed) return cand;
+      if (!firstClaimedMatch) firstClaimedMatch = cand;
+    }
+    return firstClaimedMatch;
+  };
+
+  const matchedRows: CrmMatchedPreviewRow[] = [];
+
+  for (const row of rows) {
+    const hintedCamp = resolveCampaignFromHint(row.campaignHint) || defaultCamp;
+    const campFilterLower = hintedCamp ? hintedCamp.id.toLowerCase() : null;
+
+    let matchedIndexed: IndexedSub | undefined;
+    let matchMethod: CrmMatchMethod = 'none';
+
+    const rowUpiLower = row.upiOrClickId.trim().toLowerCase();
+    const rowSubIdLower = row.submissionId.trim().toLowerCase();
+    const rowMobile10 = normalizeIndianMobileDigits(row.mobile);
+    const rowEmailLower = row.email.trim().toLowerCase();
+    const rowNameLower = row.fullName.trim().toLowerCase();
+
+    if (rowSubIdLower) {
+      const exactSub = subById.get(rowSubIdLower);
+      if (exactSub && (!campFilterLower || exactSub.campLower === campFilterLower)) {
+        matchedIndexed = exactSub;
+        matchMethod = 'submission_id';
+      }
+    }
+
+    if (!matchedIndexed && rowUpiLower) {
+      matchedIndexed = pickBestFromBucket(subsByUpi.get(rowUpiLower), campFilterLower);
+      if (matchedIndexed) matchMethod = 'upi_or_click_id';
+    }
+
+    if (!matchedIndexed && rowMobile10.length >= 10) {
+      matchedIndexed = pickBestFromBucket(subsByMobile.get(rowMobile10), campFilterLower);
+      if (matchedIndexed) matchMethod = 'mobile';
+    }
+
+    if (!matchedIndexed && rowEmailLower && rowEmailLower.includes('@')) {
+      matchedIndexed = pickBestFromBucket(subsByEmail.get(rowEmailLower), campFilterLower);
+      if (matchedIndexed) matchMethod = 'email';
+    }
+
+    if (!matchedIndexed && rowNameLower.length >= 3) {
+      const bucket = subsByName.get(rowNameLower);
+      if (bucket) {
+        const scoped = campFilterLower
+          ? bucket.filter((b) => b.campLower === campFilterLower)
+          : bucket;
+        if (scoped.length === 1) {
+          matchedIndexed = scoped[0];
+          matchMethod = 'full_name';
+        }
+      }
+    }
+
+    if (!matchedIndexed) {
+      matchedRows.push({
+        rowKey: `crm-row-${row.rowNumber}`,
+        rowNumber: row.rowNumber,
+        matchStatus: 'unmatched',
+        matchMethod: 'none',
+        reason: hintedCamp
+          ? `No matching submission found in Reports for ${hintedCamp.name}.`
+          : 'No matching submission found in Reports (check UPI ID, Mobile, Email, or Campaign).',
+        input: row,
+        submissionId: null,
+        campaignId: hintedCamp?.id || null,
+        campaignName: hintedCamp?.name || row.campaignHint || 'Unmatched',
+        offerId: hintedCamp?.offerId || '',
+        userUpiId: row.upiOrClickId || '—',
+        userFullName: row.fullName || '—',
+        userMobile: row.mobile || '—',
+        userEmail: row.email || '—',
+        userIpAddress: '—',
+        submittedAt: null,
+        referralRecordId: null,
+        referralCode: row.subId || null,
+        referrerName: null,
+        referrerUpi: null,
+        userPayoutInr: 0,
+        advertiserRevenueInr: row.payout ?? 0,
+        referrerPayoutInr: 0,
+        resolvedEvent: row.event || context.defaultEvent || 'kyc_approved',
+        resolvedTxnId: row.txnId || `crm_row_${row.rowNumber}`,
+        resolvedStatus: row.status,
+        existingConversionId: null,
+      });
+      continue;
+    }
+
+    const matchedSub = matchedIndexed.sub;
+    const camp = campaignById.get(matchedIndexed.campLower) || hintedCamp;
+    const resolvedUpi = matchedIndexed.upi || row.upiOrClickId || matchedSub.clickId || '—';
+
+    const subRefCode = (
+      matchedSub.referralId ||
+      (matchedSub.subId &&
+      matchedSub.subId !== 'direct' &&
+      matchedSub.subId !== 'direct_s2s'
+        ? matchedSub.subId
+        : '') ||
+      row.subId ||
+      ''
+    ).trim();
+
+    const upiCheck = validateAndNormalizeUpiId(resolvedUpi);
+    const matchedReferral =
+      (upiCheck.valid
+        ? referralByCampUpiHash.get(`${matchedIndexed.campLower}::${upiCheck.upiHash}`)
+        : undefined) ||
+      (subRefCode
+        ? referralByCampCode.get(`${matchedIndexed.campLower}::${subRefCode.toLowerCase()}`)
+        : undefined);
+
+    const referrerUpiFromSub = String(
+      matchedSub.userData?.referrer_upi ||
+        matchedSub.userData?.referrerUpi ||
+        matchedReferral?.referrerId ||
+        ''
+    ).trim();
+    const referrerNameFromSub = String(
+      matchedSub.userData?.referrer_name ||
+        matchedSub.userData?.referrerName ||
+        matchedReferral?.referrerName ||
+        ''
+    ).trim();
+
+    const baseUserPayoutInr = camp ? getCampaignUnitPayoutInINR(camp, rates) : 0;
+    const baseAdvRevInr = camp
+      ? getCampaignAdvertiserPayoutInINR(camp, rates)
+      : baseUserPayoutInr;
+    const resolvedAdvRevInr =
+      row.payout !== null && row.payout > 0 ? roundPaise(row.payout) : baseAdvRevInr;
+    const baseRefPayoutInr = matchedReferral
+      ? roundPaise(
+          (matchedReferral.payoutAmount || 0) * (matchedReferral.exchangeRateToInr || 1)
+        )
+      : camp && (subRefCode || referrerUpiFromSub)
+        ? roundPaise((camp.referralPayout || 0) * (camp.exchangeRateToInr || 1))
+        : 0;
+
+    const resolvedEvent =
+      row.event ||
+      context.defaultEvent ||
+      camp?.payableEventId ||
+      camp?.conversionEvents?.[0]?.identifier ||
+      'kyc_approved';
+
+    const resolvedTxnId =
+      row.txnId ||
+      `crm_${matchedSub.id.toLowerCase()}_${normalizeAffiliateEventToken(resolvedEvent) || 'conv'}`;
+
+    const campClickKey = `${matchedIndexed.campLower}::${resolvedUpi.toLowerCase()}`;
+    const existingConvId =
+      existingApprovedBySubmissionId.get(matchedSub.id) ||
+      existingApprovedByCampAndClick.get(campClickKey) ||
+      null;
+
+    const duplicateInBatch = batchClaimedSubmissionIds.has(matchedSub.id);
+
+    let matchStatus: CrmMatchStatus;
+    let reason: string;
+
+    if (duplicateInBatch) {
+      matchStatus = 'already_converted';
+      reason = `Duplicate row inside uploaded file for submission ${matchedSub.id} (1:1 deduplication enforced).`;
+    } else if (existingConvId && row.status !== 'rejected') {
+      matchStatus = 'already_converted';
+      reason = `Already converted (${existingConvId}) — skipped to prevent duplicate payout.`;
+    } else if (row.status === 'rejected') {
+      matchStatus = 'ready_to_reject';
+      reason = existingConvId
+        ? `Will mark existing conversion ${existingConvId} as rejected/chargeback.`
+        : `Will log rejected/chargeback CRM report entry for ${matchedSub.id}.`;
+      batchClaimedSubmissionIds.add(matchedSub.id);
+    } else {
+      matchStatus = 'ready_to_convert';
+      reason =
+        matchedReferral || subRefCode
+          ? `Matched submission ${matchedSub.id} + Referral (${referrerNameFromSub || subRefCode}). Ready to trigger user & referral conversion.`
+          : `Matched submission ${matchedSub.id} in Reports. Ready to trigger conversion.`;
+      batchClaimedSubmissionIds.add(matchedSub.id);
+    }
+
+    matchedRows.push({
+      rowKey: `crm-row-${row.rowNumber}-${matchedSub.id}`,
+      rowNumber: row.rowNumber,
+      matchStatus,
+      matchMethod,
+      reason,
+      input: row,
+      submissionId: matchedSub.id,
+      campaignId: matchedSub.campaignId,
+      campaignName: camp?.name || matchedSub.campaignName,
+      offerId: camp?.offerId || matchedSub.offerId || '',
+      userUpiId: resolvedUpi,
+      userFullName: matchedIndexed.name || row.fullName || '—',
+      userMobile: matchedIndexed.mob || row.mobile || '—',
+      userEmail: matchedIndexed.email || row.email || '—',
+      userIpAddress: matchedSub.ipAddress || '—',
+      submittedAt: matchedSub.timestamp,
+      referralRecordId: matchedReferral?.id || null,
+      referralCode: subRefCode || matchedReferral?.referrerId || null,
+      referrerName: referrerNameFromSub || null,
+      referrerUpi: referrerUpiFromSub || null,
+      userPayoutInr: row.status === 'rejected' ? 0 : baseUserPayoutInr,
+      advertiserRevenueInr: row.status === 'rejected' ? 0 : resolvedAdvRevInr,
+      referrerPayoutInr: row.status === 'rejected' ? 0 : baseRefPayoutInr,
+      resolvedEvent,
+      resolvedTxnId,
+      resolvedStatus: row.status,
+      existingConversionId: existingConvId,
+    });
+  }
+
+  let readyToConvertCount = 0;
+  let readyToRejectCount = 0;
+  let alreadyConvertedCount = 0;
+  let unmatchedCount = 0;
+  let referralLinkedCount = 0;
+  let totalEstimatedPayoutInr = 0;
+  let totalEstimatedRevenueInr = 0;
+
+  for (const r of matchedRows) {
+    if (r.matchStatus === 'ready_to_convert') {
+      readyToConvertCount++;
+      totalEstimatedPayoutInr = roundPaise(
+        totalEstimatedPayoutInr + r.userPayoutInr + r.referrerPayoutInr
+      );
+      totalEstimatedRevenueInr = roundPaise(
+        totalEstimatedRevenueInr + r.advertiserRevenueInr
+      );
+      if (r.referralRecordId || r.referralCode || r.referrerUpi) {
+        referralLinkedCount++;
+      }
+    } else if (r.matchStatus === 'ready_to_reject') {
+      readyToRejectCount++;
+    } else if (r.matchStatus === 'already_converted') {
+      alreadyConvertedCount++;
+    } else {
+      unmatchedCount++;
+    }
+  }
+
+  return {
+    totalRows: matchedRows.length,
+    readyToConvertCount,
+    readyToRejectCount,
+    alreadyConvertedCount,
+    unmatchedCount,
+    referralLinkedCount,
+    totalEstimatedPayoutInr,
+    totalEstimatedRevenueInr,
+    rows: matchedRows,
+  };
 }
 
 

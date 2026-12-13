@@ -14,6 +14,10 @@ import {
   signClickAttributionToken,
   validateConversionIntegrityAgainstFakeEvents,
 } from './security-shield';
+import type {
+  CustomReferralShortLinkConfig,
+  HydratedPublicCatalog,
+} from './public-catalog-types';
 import {
   type SubmissionRecord,
   type ClickRecord,
@@ -67,6 +71,8 @@ import {
   buildAdvertiserRedirectUrl,
   deduplicateSubmissions,
   reconcileCampaignMetricsFromLedger,
+  normalizePostbackStatusAlias,
+  formatMaskedPersonName,
   type CampaignRecord,
   type ReferralRecord,
   type ReferralStatus,
@@ -81,6 +87,7 @@ import {
   type SupportedCurrency,
   type ExchangeRateTable,
   type UnifiedPostbackEvaluationResult,
+  type CrmCommitItemPayload,
 } from './crosx-logic';
 
 export class BackendDatabaseFetchError extends Error {
@@ -287,9 +294,9 @@ function readDiskOperationalVault(): BackendOperationalStore | null {
 }
 
 const L1_STORE_TTL_MS = 12_000;
-const L1_PUBLIC_CATALOG_TTL_MS = 30_000;
+const L1_PUBLIC_CATALOG_TTL_MS = 60_000;
 const L2_REDIS_STORE_TTL_SECONDS = 45;
-const L2_REDIS_PUBLIC_CATALOG_TTL_SECONDS = 60;
+const L2_REDIS_PUBLIC_CATALOG_TTL_SECONDS = 180;
 let l1CachedStore: { data: BackendOperationalStore; expiresAt: number } | null = null;
 let inflightStoreLoad: Promise<BackendOperationalStore> | null = null;
 
@@ -307,14 +314,17 @@ export interface PublicCatalogSnapshot {
   }>;
 }
 
-let l1PublicCatalogCache: {
-  data: PublicCatalogSnapshot;
-  expiresAt: number;
-} | null = null;
+const globalCatalogCacheHolder = globalThis as typeof globalThis & {
+  __crosxL1PublicCatalog?: {
+    data: PublicCatalogSnapshot;
+    expiresAt: number;
+  } | null;
+  __crosxInflightPublicCatalog?: Promise<PublicCatalogSnapshot> | null;
+};
 
 export function invalidateBackendMemoryCache(): void {
   l1CachedStore = null;
-  l1PublicCatalogCache = null;
+  globalCatalogCacheHolder.__crosxL1PublicCatalog = null;
 }
 
 function writeDiskOperationalVault(store: BackendOperationalStore): void {
@@ -322,6 +332,27 @@ function writeDiskOperationalVault(store: BackendOperationalStore): void {
   l1CachedStore = {
     data: structuredClone(store),
     expiresAt: Date.now() + L1_STORE_TTL_MS,
+  };
+  // Immediately write-through slim L1 & L2 public catalog so new campaigns, templates,
+  // and freshly generated custom referral links appear at 0ms across all 4 public pages
+  const freshCatalog: PublicCatalogSnapshot = {
+    campaigns: store.campaigns,
+    templates: store.templates,
+    exchangeRates: store.settings.exchangeRates,
+    referralTrackers: store.trackers
+      .filter((t) => t.postbackCallbackUrl?.startsWith('crosx-refsplit://'))
+      .map((t) => ({
+        id: t.id,
+        campaignId: t.campaignId,
+        offerId: t.offerId,
+        partnerSource: t.partnerSource,
+        postbackCallbackUrl: t.postbackCallbackUrl,
+        createdAt: t.createdAt,
+      })),
+  };
+  globalCatalogCacheHolder.__crosxL1PublicCatalog = {
+    data: freshCatalog,
+    expiresAt: Date.now() + L1_PUBLIC_CATALOG_TTL_MS,
   };
   try {
     fs.writeFileSync(
@@ -337,6 +368,13 @@ function writeDiskOperationalVault(store: BackendOperationalStore): void {
     REDIS_CACHE_KEYS.BACKEND_SNAPSHOT,
     store,
     L2_REDIS_STORE_TTL_SECONDS
+  ).catch(() => {
+    // Ignore when Redis env is unavailable in local tests
+  });
+  setRedisCache(
+    REDIS_CACHE_KEYS.PUBLIC_CATALOG,
+    freshCatalog,
+    L2_REDIS_PUBLIC_CATALOG_TTL_SECONDS
   ).catch(() => {
     // Ignore when Redis env is unavailable in local tests
   });
@@ -2132,7 +2170,43 @@ export async function processReferralRegistration(
     };
   }
 
-  const referrerCheck = validateAndNormalizeUpiId(input.referrerUpi);
+  // Server-side authoritative referrer resolution by referralCode (so public pages never receive raw referrer PII)
+  let resolvedReferrerUpi = (input.referrerUpi || '').trim();
+  let resolvedReferrerUser = (input.referrerUser || '').trim();
+  const normalizedRefCode = (input.referralCode || '').trim().toLowerCase();
+  if (normalizedRefCode && (!resolvedReferrerUpi || !resolvedReferrerUser || resolvedReferrerUser.includes('*'))) {
+    for (const trk of store.trackers) {
+      if (!trk.postbackCallbackUrl?.startsWith('crosx-refsplit://')) continue;
+      try {
+        const rawJson = decodeURIComponent(
+          trk.postbackCallbackUrl.replace('crosx-refsplit://', '')
+        );
+        const parsed = JSON.parse(rawJson) as {
+          shortCode?: string;
+          referralId?: string;
+          referrerUpi?: string;
+          referrerName?: string;
+        };
+        const codeMatch =
+          parsed.shortCode?.toLowerCase() === normalizedRefCode ||
+          parsed.referralId?.toLowerCase() === normalizedRefCode;
+        if (codeMatch) {
+          if (!resolvedReferrerUpi && parsed.referrerUpi) {
+            resolvedReferrerUpi = parsed.referrerUpi;
+          }
+          if ((!resolvedReferrerUser || resolvedReferrerUser.includes('*')) && parsed.referrerName) {
+            resolvedReferrerUser = parsed.referrerName;
+          }
+          break;
+        }
+      } catch {
+        // ignore malformed metadata
+      }
+    }
+  }
+  input.referrerUser = resolvedReferrerUser || input.referrerUser;
+
+  const referrerCheck = validateAndNormalizeUpiId(resolvedReferrerUpi);
   if (!referrerCheck.valid) {
     return {
       ok: false,
@@ -2344,50 +2418,141 @@ export async function processTrackingPostbackIngestion(
   const cleanSignature = sanitizeMacroParam(input.providedSignature || undefined);
   const cleanPayout = parseOptionalPayoutParam(input.payout);
 
-  // Match Click or Submission first so Campaign auto-resolves even when client passes their own foreign offer_id
+  // Resolve campaign & submission with multi-campaign accuracy:
+  // 1. Explicit internal campaignId match
+  // 2. Internal offerId match OR advertiser destination URL containing external client offer_id
+  // 3. Unconverted submission matching clickId (+ subId if present)
+  // 4. Most recent matching submission / click
   const clickLookupKey = (cleanClickId || cleanUpiId).toLowerCase();
-  const matchedClickRecord = clickLookupKey
-    ? store.clicks.find((clk) => clk.clickId.toLowerCase() === clickLookupKey)
-    : undefined;
-  const matchedSubmissionRecord = clickLookupKey
-    ? store.submissions.find(
-        (sub) =>
-          (sub.clickId !== '—' && sub.clickId.toLowerCase() === clickLookupKey) ||
-          (sub.userData?.upi_id &&
-            String(sub.userData.upi_id).trim().toLowerCase() === clickLookupKey)
-      )
-    : undefined;
+  const cleanSubIdLower = cleanSubId.toLowerCase();
 
-  // Resolve internal CrosX campaign:
-  // 1. Explicit internal campaignId match (if provided)
-  // 2. Submission / Click attribution match (PRIMARY for postbacks since client offer_id is foreign!)
-  // 3. Fallback match against internal offerId only if no click/submission match found
+  const claimedSubmissionIdsPre = new Set(
+    store.conversions
+      .filter(
+        (c) =>
+          (c.status || '').toLowerCase() === 'approved' && Boolean(c.submissionId)
+      )
+      .map((c) => c.submissionId as string)
+  );
+  const convertedCampClickKeysPre = new Set(
+    store.conversions
+      .filter((c) => (c.status || '').toLowerCase() === 'approved')
+      .map(
+        (c) =>
+          `${(c.campaignId || '').toLowerCase()}::${(c.clickId || '').toLowerCase()}`
+      )
+  );
+
   const explicitCampMatch = cleanCampaignId
     ? store.campaigns.find(
         (c) => c.id.toLowerCase() === cleanCampaignId.toLowerCase()
       )
     : undefined;
-  const subMatchedCamp = matchedSubmissionRecord
-    ? store.campaigns.find(
-        (c) => c.id.toLowerCase() === matchedSubmissionRecord.campaignId.toLowerCase()
-      )
-    : undefined;
-  const clickMatchedCamp = matchedClickRecord
-    ? store.campaigns.find(
-        (c) => c.id.toLowerCase() === matchedClickRecord.campaignId.toLowerCase()
-      )
-    : undefined;
-  const offerIdFallbackCamp = cleanOfferId
+
+  const internalOfferCampMatch = cleanOfferId
     ? store.campaigns.find(
         (c) => c.offerId.toLowerCase() === cleanOfferId.toLowerCase()
       )
     : undefined;
 
+  const externalOfferUrlCampMatch =
+    !internalOfferCampMatch && cleanOfferId
+      ? store.campaigns.find((c) => {
+          const urls = [c.trackingUrl].filter(Boolean);
+          const escapedOffer = cleanOfferId.replace(
+            /[.*+?^${}()|[\]\\]/g,
+            '\\$&'
+          );
+          const boundaryPattern = new RegExp(
+            `(?:[?&](?:offer_id|o|oid|campaign_id|cid|offer)=|/)${escapedOffer}(?:[&/#?]|$)`,
+            'i'
+          );
+          return urls.some((u) => boundaryPattern.test(String(u)));
+        })
+      : undefined;
+
+  const preferredCampIdLower = (
+    explicitCampMatch?.id ||
+    internalOfferCampMatch?.id ||
+    externalOfferUrlCampMatch?.id ||
+    ''
+  ).toLowerCase();
+
+  const matchingSubmissions = clickLookupKey
+    ? store.submissions.filter(
+        (sub) =>
+          (sub.clickId !== '—' && sub.clickId.toLowerCase() === clickLookupKey) ||
+          (sub.userData?.upi_id &&
+            String(sub.userData.upi_id).trim().toLowerCase() === clickLookupKey)
+      )
+    : [];
+
+  const scoreSubmissionCandidate = (sub: SubmissionRecord): number => {
+    let score = 0;
+    if (
+      preferredCampIdLower &&
+      sub.campaignId.toLowerCase() === preferredCampIdLower
+    ) {
+      score += 100;
+    }
+    const isAlreadyConverted =
+      claimedSubmissionIdsPre.has(sub.id) ||
+      convertedCampClickKeysPre.has(
+        `${sub.campaignId.toLowerCase()}::${clickLookupKey}`
+      );
+    if (!isAlreadyConverted) {
+      score += 50;
+    }
+    if (
+      cleanSubIdLower &&
+      cleanSubIdLower !== 'direct' &&
+      cleanSubIdLower !== 'direct_s2s' &&
+      ((sub.subId && sub.subId.toLowerCase() === cleanSubIdLower) ||
+        (sub.referralId && sub.referralId.toLowerCase() === cleanSubIdLower))
+    ) {
+      score += 30;
+    }
+    return score;
+  };
+
+  const matchedSubmissionRecord =
+    matchingSubmissions.length > 0
+      ? [...matchingSubmissions].sort((a, b) => {
+          const diff = scoreSubmissionCandidate(b) - scoreSubmissionCandidate(a);
+          if (diff !== 0) return diff;
+          return Date.parse(b.timestamp) - Date.parse(a.timestamp);
+        })[0]
+      : undefined;
+
+  const matchedClickRecord = clickLookupKey
+    ? store.clicks.find(
+        (clk) =>
+          clk.clickId.toLowerCase() === clickLookupKey &&
+          (!preferredCampIdLower ||
+            clk.campaignId.toLowerCase() === preferredCampIdLower)
+      ) ||
+      store.clicks.find((clk) => clk.clickId.toLowerCase() === clickLookupKey)
+    : undefined;
+
+  const subMatchedCamp = matchedSubmissionRecord
+    ? store.campaigns.find(
+        (c) =>
+          c.id.toLowerCase() === matchedSubmissionRecord.campaignId.toLowerCase()
+      )
+    : undefined;
+  const clickMatchedCamp = matchedClickRecord
+    ? store.campaigns.find(
+        (c) =>
+          c.id.toLowerCase() === matchedClickRecord.campaignId.toLowerCase()
+      )
+    : undefined;
+
   const matchedCamp =
     explicitCampMatch ||
+    internalOfferCampMatch ||
+    externalOfferUrlCampMatch ||
     subMatchedCamp ||
     clickMatchedCamp ||
-    offerIdFallbackCamp ||
     store.campaigns[0];
 
   // Keep internal CrosX campaignId distinct from client-provided offer_id
@@ -2399,7 +2564,9 @@ export async function processTrackingPostbackIngestion(
     matchedCamp?.conversionEvents?.[0]?.identifier ||
     'kyc_approved';
   const resolvedTxId =
-    cleanTxIdInput || `tx_${cleanClickId || 's2s'}_${Date.now()}`;
+    cleanTxIdInput ||
+    `tx_${cleanClickId || 's2s'}_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
+  const normalizedStatus = normalizePostbackStatusAlias(input.status || 'approved');
 
   // Dual-stack IPv4 & IPv6 resolution:
   // - serverRequestIp is always checked for IP Whitelist ACL
@@ -2412,8 +2579,19 @@ export async function processTrackingPostbackIngestion(
     normalizeClientIp(matchedSubmissionRecord?.ipAddress) ||
     serverRequestIp;
 
-  const shouldEnforceIp = Boolean(input.enforceIpWhitelist);
-  const ipVerification = verifyPostbackIpWhitelist(serverRequestIp, store.ipWhitelist);
+  const hasActiveWhitelistRules = store.ipWhitelist.some(
+    (r) => r.status === 'active'
+  );
+  const shouldEnforceIp =
+    input.enforceIpWhitelist === true ||
+    (input.enforceIpWhitelist !== false &&
+      mode === 'production' &&
+      Boolean(store.postbackConfig.ipWhitelistEnforced) &&
+      hasActiveWhitelistRules);
+  const ipVerification = verifyPostbackIpWhitelist(
+    serverRequestIp,
+    store.ipWhitelist
+  );
 
   const ipCheckObj = {
     enforced: shouldEnforceIp,
@@ -2440,7 +2618,7 @@ export async function processTrackingPostbackIngestion(
       campaignId: resolvedCampaignId,
       subId: cleanSubId || matchedClickRecord?.subId || matchedSubmissionRecord?.subId,
       event: resolvedEvent,
-      status: input.status || 'approved',
+      status: normalizedStatus,
       payout: cleanPayout,
       currency: 'INR',
       txId: resolvedTxId,
@@ -2468,7 +2646,7 @@ export async function processTrackingPostbackIngestion(
     offerId: resolvedOfferId,
     event: resolvedEvent,
     txId: resolvedTxId,
-    status: input.status || 'approved',
+    status: normalizedStatus,
     subId: cleanSubId || undefined,
     upiId: cleanUpiId || undefined,
     offerCode: cleanOfferCode || undefined,
@@ -2693,7 +2871,7 @@ export async function processTrackingPostbackIngestion(
           : norm.contractualPayoutInr;
 
     const convRecord: ConversionRecord = {
-      id: `CNV-${31050 + store.conversions.length}`,
+      id: `CNV-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
       conversionId: norm.txId,
       clickId: norm.clickId,
       campaignId: matchedCamp?.id || norm.campaignId,
@@ -2790,17 +2968,39 @@ export async function processTrackingPostbackIngestion(
       }
 
       const normSubId = (convRecord.subId || '').trim().toLowerCase();
+      const matchedSubRefCode = (
+        matchedSubmission?.referralId ||
+        matchedSubmission?.subId ||
+        ''
+      )
+        .trim()
+        .toLowerCase();
       for (const ref of store.referrals) {
         const sameCampaign = ref.campaignId === convRecord.campaignId;
-        const hashMatches = targetUpiHash && ref.referredUpiHash === targetUpiHash;
+        const hashMatches = Boolean(
+          targetUpiHash &&
+            ref.referredUpiHash &&
+            ref.referredUpiHash === targetUpiHash
+        );
         const subIdMatches =
-          normSubId &&
+          normSubId.length > 0 &&
           normSubId !== 'direct' &&
           normSubId !== 'direct_s2s' &&
           (ref.referrerId.toLowerCase() === normSubId ||
-            ref.id.toLowerCase() === normSubId);
-        const pendingInCampaign = !targetUpiHash && ref.status === 'pending';
-        if (sameCampaign && (hashMatches || subIdMatches || pendingInCampaign)) {
+            ref.id.toLowerCase() === normSubId) &&
+          (!targetUpiHash ||
+            !ref.referredUpiHash ||
+            ref.referredUpiHash === targetUpiHash);
+        const submissionRefMatches =
+          matchedSubRefCode.length > 0 &&
+          matchedSubRefCode !== 'direct' &&
+          matchedSubRefCode !== 'direct_s2s' &&
+          (ref.referrerId.toLowerCase() === matchedSubRefCode ||
+            ref.id.toLowerCase() === matchedSubRefCode) &&
+          (!targetUpiHash ||
+            !ref.referredUpiHash ||
+            ref.referredUpiHash === targetUpiHash);
+        if (sameCampaign && (hashMatches || subIdMatches || submissionRefMatches)) {
           ref.conversionCompleted = true;
           if (ref.status === 'pending') {
             ref.status = 'approved';
@@ -3058,40 +3258,94 @@ export async function recordServerTrackerOpenEvent(
 }
 
 /**
- * Ultra-fast slim public catalog resolver (L1 memory -> L2 Redis -> Store).
- * Avoids serializing heavy clicks/submissions/conversions/logs for public submission & tracker pages.
+ * Ultra-fast slim public catalog resolver (L1 globalThis memory -> In-flight coalescing -> L2 Upstash Redis -> Slim 4-table Supabase query).
+ * Avoids loading heavy clicks/submissions/conversions/logs tables so all 4 public pages & dropdowns render in milliseconds.
  */
 export async function getPublicCatalogSnapshot(
   contextStore?: BackendOperationalStore
 ): Promise<PublicCatalogSnapshot> {
   const now = Date.now();
-  if (!contextStore && l1PublicCatalogCache && now < l1PublicCatalogCache.expiresAt) {
-    return l1PublicCatalogCache.data;
+  const cachedL1 = globalCatalogCacheHolder.__crosxL1PublicCatalog;
+  if (!contextStore && cachedL1 && now < cachedL1.expiresAt) {
+    return cachedL1.data;
   }
 
-  if (!contextStore) {
+  if (contextStore) {
+    return {
+      campaigns: contextStore.campaigns,
+      templates: contextStore.templates,
+      exchangeRates: contextStore.settings.exchangeRates,
+      referralTrackers: contextStore.trackers
+        .filter((t) => t.postbackCallbackUrl?.startsWith('crosx-refsplit://'))
+        .map((t) => ({
+          id: t.id,
+          campaignId: t.campaignId,
+          offerId: t.offerId,
+          partnerSource: t.partnerSource,
+          postbackCallbackUrl: t.postbackCallbackUrl,
+          createdAt: t.createdAt,
+        })),
+    };
+  }
+
+  if (globalCatalogCacheHolder.__crosxInflightPublicCatalog) {
+    return globalCatalogCacheHolder.__crosxInflightPublicCatalog;
+  }
+
+  const runCatalogLoad = async (): Promise<PublicCatalogSnapshot> => {
     try {
       const cached = await getRedisCache<PublicCatalogSnapshot>(
         REDIS_CACHE_KEYS.PUBLIC_CATALOG
       );
       if (cached && Array.isArray(cached.campaigns)) {
-        l1PublicCatalogCache = {
+        globalCatalogCacheHolder.__crosxL1PublicCatalog = {
           data: cached,
-          expiresAt: now + L1_PUBLIC_CATALOG_TTL_MS,
+          expiresAt: Date.now() + L1_PUBLIC_CATALOG_TTL_MS,
         };
         return cached;
       }
     } catch {
-      // Fall through to store load when Redis is unpopulated or unavailable
+      // Fall through cleanly when Redis is unpopulated or unavailable
     }
-  }
 
-  const store = contextStore || (await loadBackendStoreFromSupabase());
-  const catalog: PublicCatalogSnapshot = {
-    campaigns: store.campaigns,
-    templates: store.templates,
-    exchangeRates: store.settings.exchangeRates,
-    referralTrackers: store.trackers
+    // Fast path: if full L1 operational store is already warm in memory, derive catalog in 0ms
+    if (l1CachedStore && Date.now() < l1CachedStore.expiresAt) {
+      const store = l1CachedStore.data;
+      const derived: PublicCatalogSnapshot = {
+        campaigns: store.campaigns,
+        templates: store.templates,
+        exchangeRates: store.settings.exchangeRates,
+        referralTrackers: store.trackers
+          .filter((t) => t.postbackCallbackUrl?.startsWith('crosx-refsplit://'))
+          .map((t) => ({
+            id: t.id,
+            campaignId: t.campaignId,
+            offerId: t.offerId,
+            partnerSource: t.partnerSource,
+            postbackCallbackUrl: t.postbackCallbackUrl,
+            createdAt: t.createdAt,
+          })),
+      };
+      globalCatalogCacheHolder.__crosxL1PublicCatalog = {
+        data: derived,
+        expiresAt: Date.now() + L1_PUBLIC_CATALOG_TTL_MS,
+      };
+      setRedisCache(
+        REDIS_CACHE_KEYS.PUBLIC_CATALOG,
+        derived,
+        L2_REDIS_PUBLIC_CATALOG_TTL_SECONDS
+      ).catch(() => {});
+      return derived;
+    }
+
+    const diskVault = readDiskOperationalVault();
+    let campaigns: CampaignRecord[] = diskVault?.campaigns || [...INITIAL_CAMPAIGNS];
+    let templates: TemplateRecord[] = diskVault?.templates || [...INITIAL_TEMPLATES];
+    let exchangeRates: ExchangeRateTable =
+      diskVault?.settings?.exchangeRates || { ...DEFAULT_EXCHANGE_RATES_TO_INR };
+    let referralTrackers: PublicCatalogSnapshot['referralTrackers'] = (
+      diskVault?.trackers || []
+    )
       .filter((t) => t.postbackCallbackUrl?.startsWith('crosx-refsplit://'))
       .map((t) => ({
         id: t.id,
@@ -3100,11 +3354,121 @@ export async function getPublicCatalogSnapshot(
         partnerSource: t.partnerSource,
         postbackCallbackUrl: t.postbackCallbackUrl,
         createdAt: t.createdAt,
-      })),
-  };
+      }));
 
-  if (!contextStore) {
-    l1PublicCatalogCache = {
+    const supabase = getSupabaseServerClient();
+    if (supabase) {
+      try {
+        const [campaignsRes, templatesRes, trackersRes, settingsRes] =
+          await Promise.all([
+            supabase
+              .from('campaigns')
+              .select('*')
+              .order('created_at', { ascending: false })
+              .limit(200),
+            supabase
+              .from('templates')
+              .select('*')
+              .order('created_at', { ascending: false })
+              .limit(100),
+            supabase
+              .from('trackers')
+              .select(
+                'id, campaign_id, offer_id, partner_source, postback_callback_url, created_at, record_json'
+              )
+              .like('postback_callback_url', 'crosx-refsplit://%')
+              .order('created_at', { ascending: false })
+              .limit(300),
+            supabase
+              .from('system_settings')
+              .select('*')
+              .eq('id', 'global')
+              .maybeSingle(),
+          ]);
+
+        if (Array.isArray(campaignsRes.data) && campaignsRes.data.length > 0) {
+          campaigns = mergeById(
+            campaignsRes.data.map((r) =>
+              mapRowToCampaign(r as Record<string, unknown>)
+            ),
+            campaigns
+          );
+        }
+
+        if (Array.isArray(templatesRes.data) && templatesRes.data.length > 0) {
+          templates = mergeById(
+            templatesRes.data.map((r) => {
+              const row = r as Record<string, unknown>;
+              const fromJson = parseRecordJson<TemplateRecord>(row);
+              if (fromJson && fromJson.id) return fromJson;
+              const rawCategory = String(row.category || '').trim();
+              const hydratedType = (
+                rawCategory === 'Editorial Studio' ||
+                rawCategory === 'Cobalt FinTech' ||
+                rawCategory === 'Obsidian Neon' ||
+                rawCategory === 'Aurora Glass'
+                  ? rawCategory
+                  : 'Aurora Glass'
+              ) as TemplateRecord['type'];
+              return {
+                id: String(row.id || ''),
+                name: String(row.name || 'Template'),
+                type: hydratedType,
+                status: (row.status as TemplateRecord['status']) || 'active',
+                usageCount: 0,
+                fields: Array.isArray(row.fields)
+                  ? (row.fields as TemplateRecord['fields'])
+                  : [],
+                updatedAt: String(row.updated_at || new Date().toISOString()),
+              };
+            }),
+            templates
+          );
+        }
+
+        if (Array.isArray(trackersRes.data) && trackersRes.data.length > 0) {
+          const mappedRefTrackers = trackersRes.data.map((r) => {
+            const trk = mapRowToTracker(r as Record<string, unknown>);
+            return {
+              id: trk.id,
+              campaignId: trk.campaignId,
+              offerId: trk.offerId,
+              partnerSource: trk.partnerSource,
+              postbackCallbackUrl: trk.postbackCallbackUrl,
+              createdAt: trk.createdAt,
+            };
+          });
+          referralTrackers = mergeById(mappedRefTrackers, referralTrackers);
+        }
+
+        if (settingsRes.data && typeof settingsRes.data === 'object') {
+          const sRow = settingsRes.data as Record<string, unknown>;
+          const fromJson = parseRecordJson<BackendSystemSettings>(sRow);
+          if (fromJson?.exchangeRates) {
+            exchangeRates = { ...exchangeRates, ...fromJson.exchangeRates };
+          } else if (
+            sRow.exchange_rates &&
+            typeof sRow.exchange_rates === 'object'
+          ) {
+            exchangeRates = {
+              ...exchangeRates,
+              ...(sRow.exchange_rates as ExchangeRateTable),
+            };
+          }
+        }
+      } catch {
+        // Fallback to diskVault / initial data cleanly without hanging SSR
+      }
+    }
+
+    const catalog: PublicCatalogSnapshot = {
+      campaigns,
+      templates,
+      exchangeRates,
+      referralTrackers,
+    };
+
+    globalCatalogCacheHolder.__crosxL1PublicCatalog = {
       data: catalog,
       expiresAt: Date.now() + L1_PUBLIC_CATALOG_TTL_MS,
     };
@@ -3115,9 +3479,62 @@ export async function getPublicCatalogSnapshot(
     ).catch(() => {
       // Non-fatal
     });
+
+    return catalog;
+  };
+
+  const pending = runCatalogLoad().finally(() => {
+    globalCatalogCacheHolder.__crosxInflightPublicCatalog = null;
+  });
+  globalCatalogCacheHolder.__crosxInflightPublicCatalog = pending;
+  return pending;
+}
+
+/**
+ * Server-Component helper that hydrates the 4 public pages directly in SSR HTML
+ * so there is ZERO loading screen and dropdowns/offers appear at 0ms on first paint.
+ */
+export async function getHydratedPublicCatalogForSSR(
+  shortCode?: string
+): Promise<HydratedPublicCatalog> {
+  const catalog = await getPublicCatalogSnapshot();
+  const customReferralLinks: Record<string, CustomReferralShortLinkConfig> = {};
+
+  for (const trk of catalog.referralTrackers) {
+    if (!trk.postbackCallbackUrl?.startsWith('crosx-refsplit://')) continue;
+    try {
+      const rawJson = decodeURIComponent(
+        trk.postbackCallbackUrl.replace('crosx-refsplit://', '')
+      );
+      const parsed = JSON.parse(rawJson) as CustomReferralShortLinkConfig;
+      if (parsed && parsed.shortCode && parsed.campaignId) {
+        const normalizedCode = parsed.shortCode.toLowerCase();
+        const maskedName = formatMaskedPersonName(parsed.referrerName);
+        customReferralLinks[normalizedCode] = {
+          ...parsed,
+          referrerName: maskedName,
+          maskedReferrerName: maskedName,
+          referrerUpi: '',
+          maskedReferrerUpi: '',
+        };
+      }
+    } catch {
+      // Ignore malformed metadata
+    }
   }
 
-  return catalog;
+  const normalizedShort = (shortCode || '').trim().toLowerCase();
+  const matchedCustomReferral = normalizedShort
+    ? customReferralLinks[normalizedShort] || null
+    : null;
+
+  return {
+    campaigns: catalog.campaigns,
+    templates: catalog.templates,
+    exchangeRates: catalog.exchangeRates,
+    customReferralLinks,
+    matchedCustomReferral,
+  };
 }
 
 export async function getBackendStateSnapshot(
@@ -3645,6 +4062,334 @@ async function executeBackendStoreActionSwitch(
       );
       await safeInvalidateRedisCaches();
       return { ok: true, statusCode: 200, message: 'Conversion deleted.' };
+    }
+
+    case 'import_crm_conversions': {
+      const rawItems = Array.isArray(payload.items)
+        ? (payload.items as CrmCommitItemPayload[])
+        : [];
+      const fileName = sanitizeUntrustedString(
+        String(payload.fileName || 'CRM Offline Sheet'),
+        140
+      );
+
+      if (rawItems.length === 0) {
+        return {
+          ok: false,
+          statusCode: 400,
+          message: 'No CRM conversion items provided.',
+        };
+      }
+      if (rawItems.length > 500) {
+        return {
+          ok: false,
+          statusCode: 400,
+          message: 'Maximum 500 rows allowed per CRM import batch.',
+        };
+      }
+
+      // O(1) hash indices built once before batch commit loop (replaces O(I*(S+K+C+F+T)) scans)
+      const submissionById = new Map<string, SubmissionRecord>();
+      for (const s of store.submissions) submissionById.set(s.id, s);
+
+      const campaignById = new Map<string, CampaignRecord>();
+      for (const c of store.campaigns) campaignById.set(c.id, c);
+
+      const claimedSubIds = new Set<string>();
+      const activeConvBySubId = new Map<string, ConversionRecord>();
+      const activeConvByCampClick = new Map<string, ConversionRecord>();
+      for (const c of store.conversions) {
+        const st = (c.status || '').toLowerCase();
+        if (st === 'chargeback' || st === 'rejected') continue;
+        if (c.submissionId) {
+          claimedSubIds.add(c.submissionId);
+          if (!activeConvBySubId.has(c.submissionId)) {
+            activeConvBySubId.set(c.submissionId, c);
+          }
+        }
+        if (c.clickId && c.clickId !== '—') {
+          const key = `${c.campaignId}::${c.clickId.toLowerCase()}`;
+          if (!activeConvByCampClick.has(key)) activeConvByCampClick.set(key, c);
+        }
+      }
+
+      const referralById = new Map<string, ReferralRecord>();
+      const referralByCampUpiHash = new Map<string, ReferralRecord>();
+      const referralByCampCode = new Map<string, ReferralRecord[]>();
+      for (const ref of store.referrals) {
+        referralById.set(ref.id, ref);
+        if (ref.referredUpiHash) {
+          const hk = `${ref.campaignId}::${ref.referredUpiHash}`;
+          if (!referralByCampUpiHash.has(hk)) referralByCampUpiHash.set(hk, ref);
+        }
+        const addCode = (code: string) => {
+          const ck = `${ref.campaignId}::${code.toLowerCase()}`;
+          const list = referralByCampCode.get(ck);
+          if (list) list.push(ref);
+          else referralByCampCode.set(ck, [ref]);
+        };
+        if (ref.referrerId) addCode(ref.referrerId);
+        addCode(ref.id);
+      }
+
+      const trackersByCampaignId = new Map<string, typeof store.trackers>();
+      for (const trk of store.trackers) {
+        const list = trackersByCampaignId.get(trk.campaignId);
+        if (list) list.push(trk);
+        else trackersByCampaignId.set(trk.campaignId, [trk]);
+      }
+
+      const createdConversions: ConversionRecord[] = [];
+      const updatedConversions: ConversionRecord[] = [];
+      const updatedSubmissions: SubmissionRecord[] = [];
+      const updatedReferrals: ReferralRecord[] = [];
+      const affectedCampaignIds = new Set<string>();
+      let rejectedCount = 0;
+      let skippedCount = 0;
+
+      for (const item of rawItems) {
+        const sub = submissionById.get(String(item.submissionId || '').trim());
+        if (!sub) {
+          skippedCount++;
+          continue;
+        }
+
+        const camp =
+          campaignById.get(sub.campaignId) ||
+          (item.campaignId ? campaignById.get(item.campaignId) : undefined);
+        if (!camp) {
+          skippedCount++;
+          continue;
+        }
+
+        const normalizedStatus = normalizePostbackStatusAlias(
+          item.status || 'approved'
+        );
+        const subUpi = String(
+          sub.userData?.upi_id ||
+            sub.userData?.upi ||
+            (sub.clickId !== '—' ? sub.clickId : '') ||
+            item.userUpiId ||
+            item.clickId ||
+            ''
+        ).trim();
+
+        if (normalizedStatus === 'rejected') {
+          const existingConv =
+            activeConvBySubId.get(sub.id) ||
+            (subUpi
+              ? activeConvByCampClick.get(`${camp.id}::${subUpi.toLowerCase()}`)
+              : undefined);
+          if (existingConv && (existingConv.status || '').toLowerCase() !== 'chargeback') {
+            existingConv.status = 'chargeback';
+            activeConvBySubId.delete(sub.id);
+            claimedSubIds.delete(sub.id);
+            updatedConversions.push(existingConv);
+            affectedCampaignIds.add(camp.id);
+            rejectedCount++;
+            continue;
+          }
+        } else if (claimedSubIds.has(sub.id)) {
+          skippedCount++;
+          continue;
+        }
+
+        const convStatus: ConversionRecord['status'] =
+          normalizedStatus === 'rejected'
+            ? 'chargeback'
+            : normalizedStatus === 'pending'
+              ? 'pending'
+              : 'approved';
+
+        const userPayoutInr =
+          convStatus === 'chargeback'
+            ? 0
+            : getCampaignUnitPayoutInINR(camp, store.settings.exchangeRates);
+        const advRevenueInr =
+          convStatus === 'chargeback'
+            ? 0
+            : typeof item.revenueInr === 'number' && item.revenueInr > 0
+              ? roundPaise(item.revenueInr)
+              : getCampaignAdvertiserPayoutInINR(
+                  camp,
+                  store.settings.exchangeRates
+                );
+
+        const resolvedEvent =
+          sanitizeUntrustedString(
+            String(
+              item.event ||
+                camp.payableEventId ||
+                camp.conversionEvents?.[0]?.identifier ||
+                'kyc_approved'
+            ),
+            64
+          ) || 'kyc_approved';
+
+        const txnId =
+          sanitizeUntrustedString(String(item.txnId || ''), 96) ||
+          `crm_${sub.id.toLowerCase()}_${Date.now().toString(36)}`;
+
+        const parsedTs =
+          item.timestamp && Number.isFinite(Date.parse(item.timestamp))
+            ? new Date(item.timestamp).toISOString()
+            : new Date().toISOString();
+
+        const resolvedSubId =
+          sanitizeUntrustedString(
+            String(item.subId || sub.referralId || sub.subId || 'direct_crm'),
+            64
+          ) || 'direct_crm';
+
+        const convRecord: ConversionRecord = {
+          id: `CNV-${Date.now().toString(36).toUpperCase()}-${crypto
+            .randomBytes(2)
+            .toString('hex')
+            .toUpperCase()}`,
+          conversionId: txnId,
+          submissionId: sub.id,
+          clickId: subUpi || sub.clickId || sub.id,
+          campaignId: camp.id,
+          offerId: camp.offerId,
+          campaignName: camp.name,
+          source: 'crm_offline_excel',
+          subId: resolvedSubId,
+          txnId,
+          eventType: resolvedEvent,
+          payout: userPayoutInr,
+          revenue: advRevenueInr,
+          sourceCurrency: 'INR',
+          exchangeRateToInr: 1,
+          status: convStatus,
+          postbackFired: true,
+          trackingMethod: 'CRM',
+          trackingStatus: 'Delivered',
+          ipAddress: sub.ipAddress || '—',
+          timestamp: parsedTs,
+        };
+
+        store.conversions.unshift(convRecord);
+        createdConversions.push(convRecord);
+        affectedCampaignIds.add(camp.id);
+
+        if (convStatus === 'approved') {
+          claimedSubIds.add(sub.id);
+          activeConvBySubId.set(sub.id, convRecord);
+          if (subUpi) {
+            activeConvByCampClick.set(`${camp.id}::${subUpi.toLowerCase()}`, convRecord);
+          }
+          sub.status = 'verified';
+          updatedSubmissions.push(sub);
+
+          // O(1) auto-unlock of linked Referral record (strict 1:1 isolation)
+          const upiCheck = validateAndNormalizeUpiId(subUpi);
+          const subRefCode = (sub.referralId || sub.subId || '').trim().toLowerCase();
+          let matchedRef: ReferralRecord | undefined;
+          if (item.referralRecordId) {
+            const byIdRef = referralById.get(item.referralRecordId);
+            if (byIdRef && byIdRef.campaignId === camp.id) matchedRef = byIdRef;
+          }
+          if (!matchedRef && upiCheck.valid) {
+            matchedRef = referralByCampUpiHash.get(`${camp.id}::${upiCheck.upiHash}`);
+          }
+          if (
+            !matchedRef &&
+            subRefCode &&
+            subRefCode !== 'direct' &&
+            subRefCode !== 'direct_s2s'
+          ) {
+            const candidates = referralByCampCode.get(`${camp.id}::${subRefCode}`);
+            if (candidates) {
+              matchedRef = candidates.find(
+                (ref) =>
+                  !upiCheck.valid ||
+                  !ref.referredUpiHash ||
+                  ref.referredUpiHash === upiCheck.upiHash
+              );
+            }
+          }
+
+          if (matchedRef) {
+            matchedRef.conversionCompleted = true;
+            if (matchedRef.status === 'pending') {
+              matchedRef.status = 'approved';
+            }
+            updatedReferrals.push(matchedRef);
+          }
+
+          const campTrackers = trackersByCampaignId.get(camp.id);
+          if (campTrackers) {
+            for (const trk of campTrackers) {
+              trk.conversions += 1;
+              trk.trackedPayoutInr = roundPaise(
+                trk.trackedPayoutInr + convRecord.payout
+              );
+              trk.lastPingAt = 'Just now (CRM import)';
+            }
+          }
+        } else if (convStatus === 'chargeback') {
+          rejectedCount++;
+        }
+      }
+
+      store.campaigns = reconcileCampaignMetricsFromLedger(
+        store.campaigns,
+        store.submissions,
+        store.conversions,
+        store.settings.exchangeRates
+      );
+
+      if (supabase) {
+        try {
+          const allConvRows = [
+            ...createdConversions.map((c) => mapConversionToRow(c, c.submissionId)),
+            ...updatedConversions.map((c) => mapConversionToRow(c, c.submissionId)),
+          ];
+          if (allConvRows.length > 0) {
+            await supabase.from('conversions').upsert(allConvRows);
+          }
+          if (updatedSubmissions.length > 0) {
+            await supabase
+              .from('submissions')
+              .upsert(updatedSubmissions.map((s) => mapSubmissionToRow(s)));
+          }
+          if (updatedReferrals.length > 0) {
+            await supabase
+              .from('referrals')
+              .upsert(updatedReferrals.map((r) => mapReferralToRow(r)));
+          }
+          const updatedCampRows = store.campaigns
+            .filter((c) => affectedCampaignIds.has(c.id))
+            .map((c) => mapCampaignToRow(c));
+          if (updatedCampRows.length > 0) {
+            await supabase.from('campaigns').upsert(updatedCampRows);
+          }
+        } catch {
+          // Non-fatal fallback; disk vault persists synchronously below
+        }
+      }
+
+      await persistActivityLogToSupabase(
+        actor,
+        `CRM Sheet Import (${fileName})`,
+        `+${createdConversions.length} converted · ${updatedReferrals.length} referrals · ${rejectedCount} rejected · ${skippedCount} skipped`,
+        'postback',
+        contextStore
+      );
+      await safeInvalidateRedisCaches();
+
+      return {
+        ok: true,
+        statusCode: 200,
+        message: `Imported ${createdConversions.length} conversion(s) from ${fileName}.`,
+        data: {
+          createdCount: createdConversions.filter((c) => c.status !== 'chargeback')
+            .length,
+          rejectedCount,
+          referralsQualifiedCount: updatedReferrals.length,
+          skippedCount,
+        },
+      };
     }
 
     case 'update_postback_config': {

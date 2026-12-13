@@ -21,6 +21,9 @@ import {
   calculatePaymentSummaryMetrics,
   calculateRevenueSummaryMetrics,
   buildReconciledFinancialLedger,
+  mapConversionsToSubmissionsOneToOne,
+  normalizeCrmUploadedRows,
+  matchCrmRowsAgainstReports,
   type CampaignRecord,
   type PaymentRecord,
   type BillingTransactionRecord,
@@ -411,9 +414,10 @@ test('validateTemplatePreviewSubmission and buildDefaultTemplatePreviewValues va
   assert.equal(emptyResult.missingFields.length, 5);
 });
 
-test('buildCampaignPermanentLinks generates Main Advertiser URL, compact User Submission Short URL (/l/<code>), Referral Short URL (/r/<code>), and buildAdvertiserRedirectUrl maps Click ID to User UPI ID and Sub ID to Referral ID', async () => {
+test('buildCampaignPermanentLinks generates Main Advertiser URL, campaign-name User Submission URL (/{CampaignName}/Campaign), Referral Short URL (/r/<code>), and buildAdvertiserRedirectUrl maps Click ID to User UPI ID and Sub ID to Referral ID', async () => {
   const {
     buildCampaignPermanentLinks,
+    buildCampaignUrlSlug,
     encodeCampaignShortCode,
     encodeCustomReferralShortCode,
     resolveCampaignByShortCode,
@@ -432,15 +436,16 @@ test('buildCampaignPermanentLinks generates Main Advertiser URL, compact User Su
   assert.equal(links.trackingUrl.url.includes('CMP-101'), true);
 
   const expectedSubCode = encodeCampaignShortCode(sampleCampaigns[0], 'submission');
+  const expectedSlug = buildCampaignUrlSlug(sampleCampaigns[0]);
   assert.equal(expectedSubCode.length, 8);
   assert.equal(links.userSubmissionUrl.label, '2. User Submission URL');
   assert.equal(links.userSubmissionUrl.shortLabel, 'User Submission URL');
   assert.equal(links.userSubmissionUrl.configured, true);
-  assert.equal(links.userSubmissionUrl.appRoute, `/l/${expectedSubCode}`);
-  assert.equal(links.userSubmissionUrl.url, `https://crosmo.crosx.in/l/${expectedSubCode}`);
+  assert.equal(links.userSubmissionUrl.appRoute, `/${expectedSlug}/Campaign`);
+  assert.equal(links.userSubmissionUrl.url, `https://crosmo.crosx.in/${expectedSlug}/Campaign`);
   assert.equal(
     links.userSubmissionUrl.alternateShortUrl,
-    `https://crosmo.crosx.in/go/${expectedSubCode}`
+    `https://crosmo.crosx.in/l/${expectedSubCode}`
   );
   assert.equal(links.userSubmissionUrl.url.includes('?'), false);
 
@@ -3115,7 +3120,11 @@ test('subdomain defaults to crosmo.crosx.in and setting referralPayout > 0 auto-
     templateExists: true,
   });
   assert.equal(
-    links.userSubmissionUrl.url.startsWith('https://crosmo.crosx.in/l/'),
+    links.userSubmissionUrl.url.endsWith('/Campaign'),
+    true
+  );
+  assert.equal(
+    links.userSubmissionUrl.url.startsWith('https://crosmo.crosx.in/'),
     true
   );
   assert.equal(
@@ -3614,4 +3623,687 @@ test('Live KPI reconciliation, zero-mock charts, permanent deduplication, 1:1 co
   assert.equal(reconciled[0].conversions, 0);
   assert.equal(reconciled[0].revenue, 0);
 });
+
+test('Campaign-name clean URLs (/{CampaignName}/Campaign) handle PascalCase slugs, collision disambiguation, case-insensitive resolution, and public route detection', async () => {
+  const {
+    buildCampaignUrlSlug,
+    resolveCampaignBySlug,
+    isPublicCrosXRoutePath,
+    buildCampaignPermanentLinks,
+  } = await import('./crosx-logic.ts');
+
+  const angelOne: CampaignRecord = {
+    ...sampleCampaigns[0],
+    id: 'CMP-701',
+    name: 'Angel One',
+    status: 'active',
+  };
+  const upstoxPrimary: CampaignRecord = {
+    ...sampleCampaigns[0],
+    id: 'CMP-702',
+    name: 'Upstox',
+    status: 'active',
+  };
+  const upstoxDuplicate: CampaignRecord = {
+    ...sampleCampaigns[0],
+    id: 'CMP-703',
+    name: 'Upstox',
+    status: 'paused',
+  };
+  const all = [angelOne, upstoxPrimary, upstoxDuplicate];
+
+  assert.equal(buildCampaignUrlSlug(angelOne, all), 'AngelOne');
+  assert.equal(buildCampaignUrlSlug(upstoxPrimary, all), 'Upstox');
+  assert.equal(buildCampaignUrlSlug(upstoxDuplicate, all), 'Upstox2');
+
+  const angelLinks = buildCampaignPermanentLinks(angelOne, {
+    origin: 'https://crosmo.crosx.in',
+    allCampaigns: all,
+    templateExists: true,
+  });
+  assert.equal(angelLinks.userSubmissionUrl.url, 'https://crosmo.crosx.in/AngelOne/Campaign');
+  assert.equal(angelLinks.userSubmissionUrl.appRoute, '/AngelOne/Campaign');
+
+  // Case-insensitive & separator-tolerant slug resolution
+  assert.equal(resolveCampaignBySlug('AngelOne', all)?.id, 'CMP-701');
+  assert.equal(resolveCampaignBySlug('angelone', all)?.id, 'CMP-701');
+  assert.equal(resolveCampaignBySlug('angel-one', all)?.id, 'CMP-701');
+  assert.equal(resolveCampaignBySlug('upstox', all)?.id, 'CMP-702');
+  assert.equal(resolveCampaignBySlug('Upstox2', all)?.id, 'CMP-703');
+
+  // Public route detection
+  assert.equal(isPublicCrosXRoutePath('/AngelOne/Campaign'), true);
+  assert.equal(isPublicCrosXRoutePath('/upstox/campaign'), true);
+  assert.equal(isPublicCrosXRoutePath('/Upstox/Campaign/'), true);
+  assert.equal(isPublicCrosXRoutePath('/AngelOne/Invalid'), false);
+  assert.equal(isPublicCrosXRoutePath('/'), false);
+  assert.equal(isPublicCrosXRoutePath('/track/campaign'), true);
+  assert.equal(isPublicCrosXRoutePath('/l/abc12345'), true);
+  assert.equal(isPublicCrosXRoutePath('/r/abc12345'), true);
+});
+
+test('CRM Management parser & Reports auto-matcher fetches unmasked User & Referral details and blocks 1:1 duplicates', async () => {
+  const {
+    parseCrmDelimitedText,
+    normalizeCrmUploadedRows,
+    matchCrmRowsAgainstReports,
+    hashUpiId,
+  } = await import('./crosx-logic.ts');
+
+  const csvSheet = [
+    'UPI ID,Mobile,Email,Campaign,Event,Status,Payout,Transaction ID',
+    'shyam@okaxis,,shyam@example.com,Angel One,Account Opened,APPROVED,500,CRM-101',
+    ',+91 98765-43211,neha@example.com,Angel One,Account Opened,confirmed,500,CRM-102',
+    'shyam@okaxis,9876543210,shyam@example.com,Angel One,Account Opened,1,500,CRM-103',
+    'ghost@okicici,9000000000,ghost@example.com,Angel One,Account Opened,approved,500,CRM-104',
+  ].join('\n');
+
+  const parsed = parseCrmDelimitedText(csvSheet);
+  assert.equal(parsed.headers.length, 8);
+  assert.equal(parsed.rows.length, 4);
+
+  const normalized = normalizeCrmUploadedRows(parsed.headers, parsed.rows);
+  assert.equal(normalized.length, 4);
+  assert.equal(normalized[0].status, 'approved');
+  assert.equal(normalized[1].status, 'approved');
+  assert.equal(normalized[2].status, 'approved');
+
+  const campAngel: CampaignRecord = {
+    ...sampleCampaigns[0],
+    id: 'CMP-CRM-1',
+    offerId: 'OFR-CRM-1',
+    name: 'Angel One',
+    brand: 'Angel One',
+    currency: 'INR',
+    exchangeRateToInr: 1,
+    advertiserPayout: 500,
+    payoutAmount: 200,
+    referralPayout: 100,
+    status: 'active',
+  };
+
+  const mockSubmissions: {
+    id: string;
+    campaignId: string;
+    campaignName: string;
+    offerId?: string;
+    clickId: string;
+    subId?: string;
+    leadEmail: string;
+    ipAddress: string;
+    status: string;
+    referralId?: string | null;
+    timestamp: string;
+    userData: Record<string, string | number | boolean>;
+  }[] = [
+    {
+      id: 'SUB-CRM-1',
+      campaignId: 'CMP-CRM-1',
+      campaignName: 'Angel One',
+      offerId: 'OFR-CRM-1',
+      clickId: 'shyam@okaxis',
+      subId: 'REF-RAM-01',
+      leadEmail: 'shyam@example.com',
+      ipAddress: '103.42.19.10',
+      status: 'pending',
+      referralId: 'REF-RAM-01',
+      timestamp: '2026-12-10T10:00:00.000Z',
+      userData: {
+        upi_id: 'shyam@okaxis',
+        full_name: 'Shyam Verma',
+        mobile: '9876543210',
+        email: 'shyam@example.com',
+        referrer_name: 'Ram Kumar',
+        referrer_upi: 'ram@ybl',
+      },
+    },
+    {
+      id: 'SUB-CRM-2',
+      campaignId: 'CMP-CRM-1',
+      campaignName: 'Angel One',
+      offerId: 'OFR-CRM-1',
+      clickId: 'neha@oksbi',
+      subId: 'direct',
+      leadEmail: 'neha@example.com',
+      ipAddress: '103.42.19.11',
+      status: 'pending',
+      referralId: null,
+      timestamp: '2026-12-10T11:00:00.000Z',
+      userData: {
+        upi_id: 'neha@oksbi',
+        full_name: 'Neha Singh',
+        mobile: '9876543211',
+        email: 'neha@example.com',
+      },
+    },
+  ];
+
+  const mockReferrals = [
+    {
+      id: 'REF-REC-1',
+      campaignId: 'CMP-CRM-1',
+      offerId: 'OFR-CRM-1',
+      campaignName: 'Angel One',
+      referrerId: 'REF-RAM-01',
+      referrerName: 'Ram Kumar',
+      referrerEmail: 'ram@example.com',
+      referredUserName: 'Shyam Verma',
+      referredUserEmail: 'shyam@example.com',
+      referredUpiHash: hashUpiId('shyam@okaxis'),
+      sameUpiFlagged: false,
+      linkedEventIdentifier: 'account_opened',
+      attributionModel: 'first_referrer' as const,
+      conversionCompleted: false,
+      payoutAmount: 100,
+      currency: 'INR' as const,
+      exchangeRateToInr: 1,
+      status: 'pending' as const,
+      notes: '',
+      createdAt: '2026-12-10T09:50:00.000Z',
+    },
+  ];
+
+  const summary = matchCrmRowsAgainstReports(normalized, {
+    campaigns: [campAngel],
+    submissions: mockSubmissions,
+    conversions: [],
+    referrals: mockReferrals,
+  });
+
+  assert.equal(summary.readyToConvertCount, 2);
+  assert.equal(summary.referralLinkedCount, 1);
+  assert.equal(summary.alreadyConvertedCount, 1); // 3rd row is duplicate of Shyam within same sheet
+  assert.equal(summary.unmatchedCount, 1);
+
+  const rowShyam = summary.rows[0];
+  assert.equal(rowShyam.matchStatus, 'ready_to_convert');
+  assert.equal(rowShyam.userUpiId, 'shyam@okaxis');
+  assert.equal(rowShyam.userFullName, 'Shyam Verma');
+  assert.equal(rowShyam.referrerName, 'Ram Kumar');
+  assert.equal(rowShyam.referrerUpi, 'ram@ybl');
+  assert.equal(rowShyam.referralRecordId, 'REF-REC-1');
+
+  const rowNeha = summary.rows[1];
+  assert.equal(rowNeha.matchStatus, 'ready_to_convert');
+  assert.equal(rowNeha.matchMethod, 'mobile');
+  assert.equal(rowNeha.userUpiId, 'neha@oksbi');
+  assert.equal(rowNeha.userFullName, 'Neha Singh');
+});
+
+test('Backend import_crm_conversions triggers conversions, unlocks referrals, and updates campaign KPIs', async () => {
+  const { hashUpiId } = await import('./crosx-logic.ts');
+  const { applyBackendStoreAction } = await import('./backend-tracking-engine.ts');
+
+  const camp: CampaignRecord = {
+    ...sampleCampaigns[0],
+    id: 'CMP-CRM-BE',
+    offerId: 'OFR-CRM-BE',
+    name: 'Upstox Demat',
+    brand: 'Upstox',
+    currency: 'INR',
+    exchangeRateToInr: 1,
+    advertiserPayout: 400,
+    payoutAmount: 150,
+    referralPayout: 75,
+    status: 'active',
+    clicks: 1,
+    conversions: 0,
+    revenue: 0,
+    payoutTotal: 0,
+  };
+
+  const mockStore: any = {
+    campaigns: [camp],
+    submissions: [
+      {
+        id: 'SUB-BE-1',
+        campaignId: 'CMP-CRM-BE',
+        campaignName: 'Upstox Demat',
+        offerId: 'OFR-CRM-BE',
+        clickId: 'shyam@okaxis',
+        subId: 'RAM123',
+        leadEmail: 'shyam@example.com',
+        ipAddress: '103.42.19.10',
+        status: 'pending',
+        referralId: 'RAM123',
+        timestamp: '2026-12-10T10:00:00.000Z',
+        userData: {
+          upi_id: 'shyam@okaxis',
+          full_name: 'Shyam Verma',
+        },
+      },
+    ],
+    clicks: [],
+    conversions: [],
+    referrals: [
+      {
+        id: 'REF-BE-1',
+        campaignId: 'CMP-CRM-BE',
+        offerId: 'OFR-CRM-BE',
+        campaignName: 'Upstox Demat',
+        referrerId: 'RAM123',
+        referrerName: 'Ram Kumar',
+        referrerEmail: 'ram@example.com',
+        referrerUpi: 'ram@ybl',
+        referredUserName: 'Shyam Verma',
+        referredEmail: 'shyam@example.com',
+        referredUpi: 'shyam@okaxis',
+        referredUpiHash: hashUpiId('shyam@okaxis'),
+        referralCode: 'RAM123',
+        rewardAmount: 75,
+        currency: 'INR',
+        exchangeRateToInr: 1,
+        status: 'pending',
+        conversionCompleted: false,
+        sameUpiFlagged: false,
+        createdAt: '2026-12-10T09:55:00.000Z',
+      },
+    ],
+    trackers: [],
+    trackerOpenEvents: [],
+    postbackConfig: {
+      enabled: true,
+      url: 'https://crosmo.crosx.in/api/tracking/engine',
+      canonicalIngestUrl: 'https://crosmo.crosx.in/api/tracking/engine',
+      ipWhitelistEnforced: false,
+      parameters: [],
+    },
+    ipWhitelist: [],
+    templates: [],
+    apiKeys: [],
+    payments: [],
+    billings: [],
+    activityLogs: [],
+    trackingTelemetryLogs: [],
+    settings: {
+      exchangeRates: { INR: 1, USD: 84, EUR: 90, GBP: 105 },
+      strictFraudFiltering: false,
+    },
+    engineBootTimestamp: new Date().toISOString(),
+    totalProcessedEvents: 0,
+  };
+
+  const res = await applyBackendStoreAction(
+    'import_crm_conversions',
+    {
+      fileName: 'upstox-december.xlsx',
+      items: [
+        {
+          submissionId: 'SUB-BE-1',
+          campaignId: 'CMP-CRM-BE',
+          clickId: 'shyam@okaxis',
+          userUpiId: 'shyam@okaxis',
+          subId: 'RAM123',
+          referralRecordId: 'REF-BE-1',
+          event: 'account_opened',
+          status: 'approved',
+          revenueInr: 400,
+          txnId: 'CRM-UPSTOX-01',
+        },
+      ],
+    },
+    mockStore
+  );
+
+  assert.equal(res.ok, true);
+  assert.equal(mockStore.conversions.length, 1);
+  assert.equal(mockStore.conversions[0].trackingMethod, 'CRM');
+  assert.equal(mockStore.conversions[0].submissionId, 'SUB-BE-1');
+  assert.equal(mockStore.submissions[0].status, 'verified');
+  assert.equal(mockStore.referrals[0].status, 'approved');
+  assert.equal(mockStore.referrals[0].conversionCompleted, true);
+  assert.equal(mockStore.campaigns[0].conversions, 1);
+  assert.equal(mockStore.campaigns[0].revenue, 400);
+});
+
+test('Postback engine hardening: cross-campaign same UPI, flexible event names, strict referral isolation, auto IP whitelist, and collision-proof IDs', async () => {
+  const {
+    normalizePostbackStatusAlias,
+    isAuthorizedCampaignEventMatch,
+    hashUpiId,
+  } = await import('./crosx-logic.ts');
+  const { processTrackingPostbackIngestion } = await import(
+    './backend-tracking-engine.ts'
+  );
+
+  // 1. Status aliases & flexible event names
+  assert.equal(normalizePostbackStatusAlias('APPROVED'), 'approved');
+  assert.equal(normalizePostbackStatusAlias('confirmed'), 'approved');
+  assert.equal(normalizePostbackStatusAlias(1), 'approved');
+  assert.equal(normalizePostbackStatusAlias('declined'), 'rejected');
+  assert.equal(normalizePostbackStatusAlias('0'), 'rejected');
+  assert.equal(normalizePostbackStatusAlias('hold'), 'pending');
+
+  const customEvts = [{ identifier: 'evt_demat_01', name: 'Account Opened' }];
+  assert.equal(isAuthorizedCampaignEventMatch('Account Opened', customEvts), true);
+  assert.equal(isAuthorizedCampaignEventMatch('account_opened', customEvts), true);
+  assert.equal(isAuthorizedCampaignEventMatch('Lead', customEvts), true);
+  assert.equal(isAuthorizedCampaignEventMatch('sale', customEvts), true);
+  assert.equal(isAuthorizedCampaignEventMatch('evt_demat_01', customEvts), true);
+  assert.equal(isAuthorizedCampaignEventMatch('malicious_xyz_fake', customEvts), false);
+
+  const campA: CampaignRecord = {
+    ...sampleCampaigns[0],
+    id: 'CMP-PB-A',
+    offerId: 'OFR-PB-A',
+    name: 'Paytm Money',
+    trackingUrl: 'https://adv.example.com/click?offer_id=EXT111&c={c}&x={x}',
+    currency: 'INR',
+    exchangeRateToInr: 1,
+    advertiserPayout: 300,
+    payoutAmount: 120,
+    referralPayout: 50,
+    conversionEvents: [
+      {
+        id: 'e1',
+        name: 'Account Opened',
+        identifier: 'evt_paytm_open',
+        description: 'Open',
+        active: true,
+        payoutMappingInr: 120,
+      },
+    ],
+    payableEventId: 'evt_paytm_open',
+    status: 'active',
+    conversions: 0,
+    revenue: 0,
+    payoutTotal: 0,
+  };
+
+  const campB: CampaignRecord = {
+    ...campA,
+    id: 'CMP-PB-B',
+    offerId: 'OFR-PB-B',
+    name: 'Angel One',
+    trackingUrl: 'https://adv.example.com/click?offer_id=EXT222&c={c}&x={x}',
+    conversionEvents: [
+      {
+        id: 'e2',
+        name: 'Account Opened',
+        identifier: 'evt_angel_open',
+        description: 'Open',
+        active: true,
+        payoutMappingInr: 120,
+      },
+    ],
+    payableEventId: 'evt_angel_open',
+  };
+
+  const store: any = {
+    campaigns: [campA, campB],
+    submissions: [
+      {
+        id: 'SUB-A',
+        campaignId: 'CMP-PB-A',
+        campaignName: 'Paytm Money',
+        offerId: 'OFR-PB-A',
+        clickId: 'sameuser@okaxis',
+        subId: 'direct',
+        leadEmail: 'same@example.com',
+        ipAddress: '103.10.10.1',
+        status: 'pending',
+        timestamp: '2026-12-10T10:00:00.000Z',
+        userData: { upi_id: 'sameuser@okaxis' },
+      },
+      {
+        id: 'SUB-B',
+        campaignId: 'CMP-PB-B',
+        campaignName: 'Angel One',
+        offerId: 'OFR-PB-B',
+        clickId: 'sameuser@okaxis',
+        subId: 'direct',
+        leadEmail: 'same@example.com',
+        ipAddress: '103.10.10.1',
+        status: 'pending',
+        timestamp: '2026-12-10T11:00:00.000Z',
+        userData: { upi_id: 'sameuser@okaxis' },
+      },
+    ],
+    clicks: [],
+    conversions: [],
+    referrals: [
+      {
+        id: 'REF-UNRELATED',
+        campaignId: 'CMP-PB-A',
+        offerId: 'OFR-PB-A',
+        campaignName: 'Paytm Money',
+        referrerId: 'OTHER-REF',
+        referrerName: 'Someone Else',
+        referrerEmail: 'other@example.com',
+        referrerUpi: 'other@ybl',
+        referredUserName: 'Different Person',
+        referredEmail: 'diff@example.com',
+        referredUpi: 'different@okaxis',
+        referredUpiHash: hashUpiId('different@okaxis'),
+        referralCode: 'OTHER-REF',
+        rewardAmount: 50,
+        currency: 'INR',
+        exchangeRateToInr: 1,
+        status: 'pending',
+        conversionCompleted: false,
+        sameUpiFlagged: false,
+        createdAt: '2026-12-10T09:00:00.000Z',
+      },
+    ],
+    trackers: [],
+    trackerOpenEvents: [],
+    postbackConfig: {
+      enabled: true,
+      url: 'https://crosmo.crosx.in/api/tracking/engine',
+      canonicalIngestUrl: 'https://crosmo.crosx.in/api/tracking/engine',
+      ipWhitelistEnforced: false,
+      parameters: [],
+    },
+    ipWhitelist: [
+      {
+        id: 'IP-1',
+        ipAddress: '203.0.113.10/32',
+        label: 'Advertiser Server',
+        status: 'active',
+        addedDate: '2026-12-01',
+      },
+    ],
+    templates: [],
+    apiKeys: [],
+    payments: [],
+    billings: [],
+    activityLogs: [],
+    trackingTelemetryLogs: [],
+    settings: {
+      exchangeRates: { INR: 1, USD: 84, EUR: 90, GBP: 105 },
+      strictFraudFiltering: false,
+    },
+    engineBootTimestamp: new Date().toISOString(),
+    totalProcessedEvents: 0,
+  };
+
+  // 2. Postback for Campaign A using external offer_id EXT111 + space-separated event "Account Opened"
+  const pbA = await processTrackingPostbackIngestion(
+    {
+      protocol: 'GET',
+      mode: 'production',
+      clickId: 'sameuser@okaxis',
+      offerId: 'EXT111',
+      event: 'Account Opened',
+      status: 'approved',
+      ip: '203.0.113.10',
+    },
+    store
+  );
+  assert.equal(pbA.ok, true);
+  assert.equal(pbA.statusCode, 200);
+  assert.equal(pbA.conversion?.campaignId, 'CMP-PB-A');
+  assert.equal(pbA.matchedSubmissionId, 'SUB-A');
+  // Unrelated pending referral must NOT be falsely approved!
+  assert.equal(pbA.unlockedReferralId, null);
+  assert.equal(store.referrals[0].status, 'pending');
+
+  // 3. Same UPI completes Campaign B ("Account Opened") -> must NOT be 409 blocked!
+  const pbB = await processTrackingPostbackIngestion(
+    {
+      protocol: 'GET',
+      mode: 'production',
+      clickId: 'sameuser@okaxis',
+      offerId: 'EXT222',
+      event: 'Account Opened',
+      status: 'approved',
+      ip: '203.0.113.10',
+    },
+    store
+  );
+  assert.equal(pbB.ok, true);
+  assert.equal(pbB.statusCode, 200);
+  assert.equal(pbB.conversion?.campaignId, 'CMP-PB-B');
+  assert.equal(pbB.matchedSubmissionId, 'SUB-B');
+
+  // 4. Duplicate postback for Campaign A must still be blocked 409
+  const pbADup = await processTrackingPostbackIngestion(
+    {
+      protocol: 'GET',
+      mode: 'production',
+      clickId: 'sameuser@okaxis',
+      offerId: 'EXT111',
+      event: 'Account Opened',
+      status: 'approved',
+      ip: '203.0.113.10',
+    },
+    store
+  );
+  assert.equal(pbADup.ok, false);
+  assert.equal(pbADup.statusCode, 409);
+
+  // 5. Auto IP Whitelist enforcement when postbackConfig.ipWhitelistEnforced is true
+  store.postbackConfig.ipWhitelistEnforced = true;
+  const pbBlockedIp = await processTrackingPostbackIngestion(
+    {
+      protocol: 'GET',
+      mode: 'production',
+      clickId: 'another@okaxis',
+      campaignId: 'CMP-PB-A',
+      event: 'lead',
+      ip: '198.51.100.77',
+    },
+    store
+  );
+  assert.equal(pbBlockedIp.ok, false);
+  assert.equal(pbBlockedIp.statusCode, 403);
+  assert.equal(pbBlockedIp.ipCheck.enforced, true);
+  assert.equal(pbBlockedIp.ipCheck.allowed, false);
+
+  // 6. Collision-proof conversion IDs even after deleting an earlier conversion
+  store.postbackConfig.ipWhitelistEnforced = false;
+  const firstId = store.conversions[0].id;
+  store.conversions = store.conversions.filter((c: any) => c.id !== firstId);
+  const pbC = await processTrackingPostbackIngestion(
+    {
+      protocol: 'GET',
+      mode: 'production',
+      clickId: 'freshuser@okaxis',
+      campaignId: 'CMP-PB-A',
+      event: 'lead',
+      ip: '203.0.113.10',
+    },
+    store
+  );
+  assert.equal(pbC.ok, true);
+  assert.notEqual(pbC.conversion?.id, firstId);
+  assert.notEqual(pbC.conversion?.id, store.conversions[1]?.id);
+});
+
+test('DSA performance & correctness: hash-indexed 1:1 mapping and 500-row CRM matching over 1,000 submissions', () => {
+  const camp: CampaignRecord = {
+    id: 'CMP-DSA-1',
+    offerId: 'OFR-DSA-1',
+    name: 'AngelOne Scale',
+    brand: 'AngelOne',
+    category: 'Fintech',
+    status: 'active',
+    payoutModel: 'CPA',
+    payoutAmount: 250,
+    advertiserPayout: 500,
+    referralPayout: 100,
+    sourceCurrency: 'INR',
+    exchangeRateToInr: 1,
+    trackingUrl: 'https://example.com/offer?c={c}',
+    payableEventId: 'kyc_approved',
+    conversionEvents: [{ id: 'ev1', name: 'KYC Approved', identifier: 'kyc_approved', payout: 250 }],
+    clicks: 1000,
+    conversions: 0,
+    revenue: 0,
+    payoutTotal: 0,
+    createdAt: '2026-12-01T00:00:00.000Z',
+  } as unknown as CampaignRecord;
+
+  const subs = Array.from({ length: 1000 }, (_, i) => ({
+    id: `SUB-${1000 + i}`,
+    campaignId: 'CMP-DSA-1',
+    campaignName: 'AngelOne Scale',
+    offerId: 'OFR-DSA-1',
+    clickId: `user${i}@okaxis`,
+    subId: 'direct',
+    leadEmail: `user${i}@example.com`,
+    ipAddress: '103.21.1.1',
+    status: 'pending',
+    referralId: null,
+    timestamp: new Date(Date.UTC(2026, 11, 1, 0, i)).toISOString(),
+    userData: {
+      upi_id: `user${i}@okaxis`,
+      full_name: `User Name ${i}`,
+      mobile: `98765${String(i).padStart(5, '0')}`,
+      email: `user${i}@example.com`,
+    },
+  }));
+
+  const convs = Array.from({ length: 200 }, (_, i) => ({
+    id: `CNV-${i}`,
+    conversionId: `TXN-${i}`,
+    clickId: `user${i}@okaxis`,
+    campaignId: 'CMP-DSA-1',
+    submissionId: i < 100 ? `SUB-${1000 + i}` : undefined,
+    status: 'approved',
+    eventType: 'kyc_approved',
+  }));
+
+  const t0 = performance.now();
+  const oneToOne = mapConversionsToSubmissionsOneToOne(subs, convs);
+  const crmRows = normalizeCrmUploadedRows(
+    ['UPI ID', 'Campaign', 'Event', 'Status'],
+    Array.from({ length: 500 }, (_, i) => [
+      `user${i}@okaxis`,
+      'AngelOne Scale',
+      'kyc_approved',
+      'approved',
+    ])
+  );
+  const summary = matchCrmRowsAgainstReports(crmRows, {
+    campaigns: [camp],
+    submissions: subs,
+    conversions: convs,
+    referrals: [],
+    defaultCampaignId: 'CMP-DSA-1',
+    defaultEvent: 'kyc_approved',
+  });
+  const elapsedMs = performance.now() - t0;
+
+  assert.equal(oneToOne.size, 200);
+  assert.equal(summary.alreadyConvertedCount, 200);
+  assert.equal(summary.readyToConvertCount, 300);
+  assert.equal(summary.unmatchedCount, 0);
+  assert.ok(elapsedMs < 500, `Expected linear hash-indexed matching under 500ms, took ${elapsedMs.toFixed(1)}ms`);
+});
+
+test('formatMaskedPersonName masks referrer names strictly for public submission page privacy', async () => {
+  const { formatMaskedPersonName } = await import('./crosx-logic.ts');
+
+  assert.equal(formatMaskedPersonName('Rahul Sharma'), 'Ra*** Sh****');
+  assert.equal(formatMaskedPersonName('Santanu'), 'Sa*****');
+  assert.equal(formatMaskedPersonName('A B'), 'A* B*');
+  assert.equal(formatMaskedPersonName('Al Jo'), 'A* J*');
+  assert.equal(formatMaskedPersonName('rahul.partner@okaxis'), 'ra*** pa*****');
+  assert.equal(formatMaskedPersonName('   '), 'Verified Partner');
+  assert.equal(formatMaskedPersonName(null), 'Verified Partner');
+  assert.equal(formatMaskedPersonName(undefined), 'Verified Partner');
+});
+
+
 

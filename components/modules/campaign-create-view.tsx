@@ -38,6 +38,7 @@ import {
   calculateProfitMargins,
   MACRO_TOKEN_LIBRARY,
   encodeCampaignShortCode,
+  buildCampaignUrlSlug,
   generateUniqueOfferId,
   isOfferIdUnique,
   isValidIPv4OrCIDR,
@@ -213,8 +214,8 @@ export function CampaignCreateView() {
       ? editingCampaign.processSteps
       : [
           'Enter your active UPI ID and submit the required lead details.',
-          'Complete the advertiser offer milestone in the same session without switching devices.',
-          'Wait for automatic attribution confirmation to receive instant INR cashback in your UPI account.',
+          'Complete the offer event step in the same session without switching devices.',
+          'Wait for automatic event confirmation to receive instant INR cashback in your UPI account.',
         ]
   );
   const [conversionEvents, setConversionEvents] = useState<CampaignConversionEvent[]>(
@@ -331,8 +332,8 @@ export function CampaignCreateView() {
           ? editingCampaign.processSteps
           : [
               'Enter your active UPI ID and submit the required lead details.',
-              'Complete the advertiser offer milestone in the same session without switching devices.',
-              'Wait for automatic attribution confirmation to receive instant INR cashback in your UPI account.',
+              'Complete the offer event step in the same session without switching devices.',
+              'Wait for automatic event confirmation to receive instant INR cashback in your UPI account.',
             ]
       );
       setConversionEvents(editingCampaign.conversionEvents ?? []);
@@ -1464,7 +1465,7 @@ export function CampaignCreateView() {
                       {...form.register('trackingUrl')}
                     />
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Enter your real Advertiser Offer / Tracking Link. Upon submission on <code className="font-mono">/l/&#123;code&#125;</code>, users are routed here via a zero-referrer stealth deep-link tunnel with <code className="font-mono">&#123;c&#125;</code> = User UPI ID and <code className="font-mono">&#123;x&#125;</code> = Referral ID.
+                      Enter your real Advertiser Offer / Tracking Link. Upon submission on <code className="font-mono">/&#123;CampaignName&#125;/Campaign</code>, users are routed here via a zero-referrer stealth deep-link tunnel with <code className="font-mono">&#123;c&#125;</code> = User UPI ID and <code className="font-mono">&#123;x&#125;</code> = Referral ID.
                     </p>
                   </div>
 
@@ -2060,7 +2061,7 @@ export function CampaignCreateView() {
                               onFieldValueChange={handleUpdatePreviewField}
                               onSimulateSubmit={handleTestTemplateSubmission}
                               payoutLabel={formatINR(userConversion.amountInInr).replace('₹', '')}
-                              offerTag={`/l/${encodeCampaignShortCode({ id: watched.offerId || 'preview', offerId: watched.offerId || 'preview' })}`}
+                              offerTag={`/${buildCampaignUrlSlug(watched.name || watched.offerId || 'Offer')}/Campaign`}
                               submitLabel="Verify & Simulate Lead Submission"
                               viewport={templatePreviewViewport}
                             />
@@ -2918,12 +2919,16 @@ export function CampaignCreateView() {
                     </div>
                   </div>
 
-                  {/* Section 6: Generated Short Links Preview (Submission & Referral) */}
+                  {/* Section 6: Generated Campaign & Referral Links Preview */}
                   {(() => {
                     const previewId = editingCampaign?.id || watched.offerId || 'CMP-NEW';
-                    const subShort = encodeCampaignShortCode(
-                      { id: previewId, offerId: watched.offerId || previewId },
-                      'submission'
+                    const campaignSlug = buildCampaignUrlSlug(
+                      {
+                        id: previewId,
+                        offerId: watched.offerId || previewId,
+                        name: watched.name || watched.offerId || 'Offer',
+                      },
+                      campaigns
                     );
                     const refShort = encodeCampaignShortCode(
                       { id: previewId, offerId: watched.offerId || previewId },
@@ -2933,7 +2938,7 @@ export function CampaignCreateView() {
                       typeof window !== 'undefined' && window.location.origin
                         ? window.location.origin
                         : 'https://crosmo.crosx.in';
-                    const subUrl = `${baseOrigin}/l/${subShort}`;
+                    const subUrl = `${baseOrigin}/${campaignSlug}/Campaign`;
                     const refUrl = `${baseOrigin}/r/${refShort}`;
 
                     return (
@@ -2942,7 +2947,7 @@ export function CampaignCreateView() {
                           <div className="flex items-center gap-2">
                             <Link2 className="h-4 w-4 text-[#D92D10] dark:text-[#FB7A24]" />
                             <span className="font-semibold text-slate-900 dark:text-white">
-                              06. Generated Compact Short Links (Submission &amp; Referral)
+                              06. Generated Campaign &amp; Referral Links
                             </span>
                           </div>
                           <span className="font-mono text-[10px] text-emerald-600 dark:text-emerald-400">
@@ -2954,14 +2959,14 @@ export function CampaignCreateView() {
                           <div className="rounded-lg border border-slate-200 bg-white p-3 space-y-1.5 dark:border-slate-800 dark:bg-[#0F1623]">
                             <div className="flex items-center justify-between">
                               <span className="text-[11px] font-bold text-slate-900 dark:text-white">
-                                1. User Submission Short Link
+                                1. User Submission Campaign Link
                               </span>
                               <MotionActionButton
                                 type="button"
                                 motionPreset="subtle"
                                 onClick={() => {
                                   navigator.clipboard?.writeText(subUrl);
-                                  toast.success('Copied User Submission Short Link');
+                                  toast.success('Copied User Submission Campaign Link');
                                 }}
                                 className="inline-flex items-center gap-1 rounded bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200 cursor-pointer"
                               >
@@ -2987,7 +2992,7 @@ export function CampaignCreateView() {
                                 motionPreset="subtle"
                                 onClick={() => {
                                   navigator.clipboard?.writeText(refUrl);
-                                  toast.success('Copied Referral Short Link');
+                                  toast.success('Copied Referral Generator Link');
                                 }}
                                 className="inline-flex items-center gap-1 rounded bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200 cursor-pointer"
                               >
@@ -2999,7 +3004,7 @@ export function CampaignCreateView() {
                               {refUrl}
                             </div>
                             <p className="text-[10px] text-slate-500 dark:text-slate-400">
-                              Influencers select campaign, customize User + Referrer payout split, and generate a short /l/&lt;code&gt; link.
+                              Influencers select campaign, customize User + Referrer payout split, and generate a /{campaignSlug}/Campaign?ref=&lt;code&gt; link.
                             </p>
                           </div>
                         </div>

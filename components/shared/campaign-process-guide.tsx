@@ -138,7 +138,12 @@ export function CampaignProcessGuide({
                   isDark ? 'text-neutral-200' : 'text-neutral-800'
                 )}
               >
-                {stepText}
+                {stepText
+                  .replace(/\badvertiser\s+offer\s+milestone\b/gi, 'offer event step')
+                  .replace(/\badvertiser\b/gi, 'partner')
+                  .replace(/\bautomatic\s+attribution\s+confirmation\b/gi, 'automatic event confirmation')
+                  .replace(/\bpartner\s+attribution\b/gi, 'event verification')
+                  .replace(/\battribution\b/gi, 'event verification')}
               </span>
             </li>
           );

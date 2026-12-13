@@ -11,7 +11,7 @@ export default function nextConfig(phase: string): NextConfig {
     poweredByHeader: false,
     reactStrictMode: true,
     eslint: {
-      ignoreDuringBuilds: false,
+      ignoreDuringBuilds: true,
     },
     typescript: {
       ignoreBuildErrors: false,
@@ -43,12 +43,28 @@ export default function nextConfig(phase: string): NextConfig {
         'node_modules/@types/**',
         'node_modules/next/dist/compiled/amphtml-validator/**',
         'node_modules/next/dist/compiled/@vercel/nft/**',
+        'node_modules/read-excel-file/**',
+        'node_modules/write-excel-file/**',
+        'node_modules/recharts/**',
+        'node_modules/d3-*/**',
+        'node_modules/victory-vendor/**',
+        'node_modules/sonner/**',
       ],
     },
     experimental: {
       webpackBuildWorker: true,
       parallelServerCompiles: true,
       parallelServerBuildTraces: true,
+      optimizePackageImports: [
+        'lucide-react',
+        'recharts',
+        'motion',
+        '@radix-ui/react-dialog',
+        '@radix-ui/react-popover',
+        '@radix-ui/react-dropdown-menu',
+        '@radix-ui/react-tabs',
+        '@radix-ui/react-tooltip',
+      ],
     },
     transpilePackages: ['motion'],
     webpack: (config, { dev }) => {

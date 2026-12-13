@@ -77,6 +77,7 @@ const ACTION_ACCESS_POLICY: Record<
   update_submission_status: { permission: 'submissions:write', apiKeyScope: 'submissions:write' },
   update_conversion_status: { permission: 'conversions:write', apiKeyScope: 'conversions:write' },
   delete_conversion: { permission: 'conversions:write', apiKeyScope: 'conversions:write' },
+  import_crm_conversions: { permission: 'conversions:write', apiKeyScope: 'conversions:write' },
   update_postback_config: { permission: 'postback:manage', apiKeyScope: 'postbacks:trigger' },
   add_ip_whitelist: { permission: 'postback:manage', apiKeyScope: 'postbacks:trigger' },
   toggle_ip_status: { permission: 'postback:manage', apiKeyScope: 'postbacks:trigger' },

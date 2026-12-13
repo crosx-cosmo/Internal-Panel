@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useDeferredValue } from 'react';
 import {
   useReactTable,
   getCoreRowModel,
@@ -121,21 +121,23 @@ export function DataTable<T extends Record<string, unknown>>({
   const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 10 });
   const [tableRefreshing, setTableRefreshing] = useState(false);
 
+  const deferredSearchQuery = useDeferredValue(searchQuery);
+
   // Reset pagination to page 0 when filters or search change
   const facetsKey = JSON.stringify(activeFacets);
   useEffect(() => {
     setPagination((prev) => (prev.pageIndex === 0 ? prev : { ...prev, pageIndex: 0 }));
-  }, [searchQuery, facetsKey, datePreset]);
+  }, [deferredSearchQuery, facetsKey, datePreset]);
 
   const filteredData = useMemo(() => {
     return filterRecordsByQueryAndFacets(data, {
-      searchQuery,
+      searchQuery: deferredSearchQuery,
       searchKeys,
       facets: activeFacets,
       dateKey,
       datePreset,
     });
-  }, [data, searchQuery, searchKeys, activeFacets, dateKey, datePreset]);
+  }, [data, deferredSearchQuery, searchKeys, activeFacets, dateKey, datePreset]);
 
   const table = useReactTable({
     data: filteredData,
@@ -234,7 +236,7 @@ export function DataTable<T extends Record<string, unknown>>({
   return (
     <div className="w-full space-y-[1.35rem]">
       {/* Filter & Controls Bento Toolbar */}
-      <div className="flex w-full flex-col gap-3 rounded-2xl border border-black/[0.04] bg-white/95 backdrop-blur-md p-3 sm:p-4 shadow-[0_8px_22px_-10px_rgba(32,12,4,0.04)] lg:flex-row lg:items-center lg:justify-between dark:border-white/[0.06] dark:bg-[#171210]/95">
+      <div className="flex w-full flex-col gap-3 rounded-2xl border border-black/[0.04] bg-white p-3 sm:p-4 shadow-[0_8px_22px_-10px_rgba(32,12,4,0.04)] lg:flex-row lg:items-center lg:justify-between dark:border-white/[0.06] dark:bg-[#171210]">
         <div className="flex flex-1 flex-wrap items-center gap-[0.75rem]">
           <div className="relative w-full sm:w-[22rem] max-w-full">
             <Search className="pointer-events-none absolute left-[1.125rem] top-1/2 h-[1.05rem] w-[1.05rem] -translate-y-1/2 text-[#D95B16]" />

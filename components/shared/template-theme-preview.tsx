@@ -48,7 +48,7 @@ export function TemplateThemePreview({
   onFieldValueChange,
   onSimulateSubmit,
   payoutLabel = '500',
-  offerTag = '/l/preview',
+  offerTag = '/AngelOne/Campaign',
   submitLabel = 'Submit & Proceed',
   viewport = 'desktop',
 }: TemplateThemePreviewProps) {

@@ -10,9 +10,9 @@ export type ButtonMotionPreset = 'default' | 'subtle' | 'icon' | 'none';
 
 export const ACTION_BUTTON_SPRING: Transition = {
   type: 'spring',
-  stiffness: 460,
-  damping: 26,
-  mass: 0.65,
+  stiffness: 540,
+  damping: 36,
+  mass: 0.45,
 };
 
 export function getActionButtonMotion(
@@ -30,29 +30,29 @@ export function getActionButtonMotion(
 
   if (preset === 'icon') {
     return {
-      whileHover: { scale: 1.07, y: -0.5 },
-      whileTap: { scale: 0.92, y: 0.5 },
+      whileHover: { scale: 1.055 },
+      whileTap: { scale: 0.93 },
       transition: ACTION_BUTTON_SPRING,
     };
   }
 
   if (preset === 'subtle') {
     return {
-      whileHover: { y: -1, scale: 1.012 },
-      whileTap: { scale: 0.965, y: 0 },
+      whileHover: { y: -0.5 },
+      whileTap: { scale: 0.98 },
       transition: ACTION_BUTTON_SPRING,
     };
   }
 
   return {
-    whileHover: { y: -1.5, scale: 1.018 },
-    whileTap: { scale: 0.96, y: 0.5 },
+    whileHover: { y: -1 },
+    whileTap: { scale: 0.975 },
     transition: ACTION_BUTTON_SPRING,
   };
 }
 
 const buttonVariants = cva(
-  'inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-full text-sm font-semibold transition-[color,background-color,border-color,box-shadow,filter,opacity] duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E03609]/45 disabled:pointer-events-none disabled:opacity-45 shrink-0 cursor-pointer will-change-transform',
+  'inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-full text-sm font-semibold transition-[color,background-color,border-color,box-shadow,filter,opacity] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E03609]/45 disabled:pointer-events-none disabled:opacity-45 shrink-0 cursor-pointer',
   {
     variants: {
       variant: {
@@ -165,7 +165,7 @@ const MotionActionButton = React.forwardRef<
       whileHover={motionProps.whileHover}
       whileTap={motionProps.whileTap}
       transition={motionProps.transition}
-      className={cn('will-change-transform', className)}
+      className={cn(className)}
       {...(props as Record<string, unknown>)}
     />
   );

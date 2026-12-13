@@ -124,6 +124,7 @@ export interface GlobalPostbackConfig {
     onConversionApproved: boolean;
     onConversionRejected: boolean;
   };
+  ipWhitelistEnforced?: boolean;
   lastVerifiedAt: string;
 }
 
@@ -192,14 +193,6 @@ export { DEFAULT_ADVANCED_OPTIONS, buildPaymentIdempotencyKey };
  * All operational state is managed and persisted by the backend tracking engine and Supabase PostgreSQL.
  */
 export const INITIAL_CAMPAIGNS: CampaignRecord[] = [];
-
-export const PERFORMANCE_TIME_SERIES: {
-  date: string;
-  revenue: number;
-  payout: number;
-  clicks: number;
-  conversions: number;
-}[] = [];
 
 export const INITIAL_SUBMISSIONS: SubmissionRecord[] = [];
 

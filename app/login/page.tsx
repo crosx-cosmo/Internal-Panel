@@ -9,7 +9,6 @@ import {
   useReducedMotion,
   type Variants,
 } from 'motion/react';
-import gsap from 'gsap';
 import {
   Lock,
   Mail,
@@ -62,8 +61,8 @@ const loginFormStaggerVariants: Variants = {
   visible: {
     opacity: 1,
     transition: {
-      delayChildren: 0.12,
-      staggerChildren: 0.08,
+      delayChildren: 0.04,
+      staggerChildren: 0.045,
     },
   },
 };
@@ -71,16 +70,14 @@ const loginFormStaggerVariants: Variants = {
 const loginFieldItemVariants: Variants = {
   hidden: {
     opacity: 0,
-    y: 14,
-    filter: 'blur(3px)',
+    y: 8,
   },
   visible: {
     opacity: 1,
     y: 0,
-    filter: 'blur(0px)',
     transition: {
-      duration: 0.45,
-      ease: [0.16, 1, 0.3, 1],
+      duration: 0.24,
+      ease: [0.22, 1, 0.36, 1],
     },
   },
 };
@@ -88,10 +85,6 @@ const loginFieldItemVariants: Variants = {
 export default function CrosXLoginPage() {
   const router = useRouter();
   const prefersReducedMotion = useReducedMotion();
-  const cardRef = useRef<HTMLDivElement>(null);
-  const heroShellRef = useRef<HTMLDivElement>(null);
-  const heroTextRef = useRef<HTMLDivElement>(null);
-  const footerRef = useRef<HTMLElement>(null);
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -123,34 +116,6 @@ export default function CrosXLoginPage() {
     dispatchedTo: string;
     message: string;
   } | null>(null);
-
-  // Smooth GSAP entrance choreography
-  useEffect(() => {
-    const ctx = gsap.context(() => {
-      if (heroTextRef.current) {
-        gsap.fromTo(
-          heroTextRef.current,
-          { opacity: 0, y: 18 },
-          { opacity: 1, y: 0, duration: 0.65, ease: 'power3.out' }
-        );
-      }
-      if (cardRef.current) {
-        gsap.fromTo(
-          cardRef.current,
-          { opacity: 0, y: 26, scale: 0.985 },
-          {
-            opacity: 1,
-            y: 0,
-            scale: 1,
-            duration: 0.72,
-            delay: 0.08,
-            ease: 'power3.out',
-          }
-        );
-      }
-    });
-    return () => ctx.revert();
-  }, []);
 
   // Forward Supabase recovery callbacks sent to /login directly to /reset-password
   useEffect(() => {
@@ -443,44 +408,40 @@ export default function CrosXLoginPage() {
     <div className="relative min-h-screen w-full bg-[#F5F1EC] text-[#111111] flex flex-col justify-between selection:bg-[#E03609] selection:text-white overflow-hidden">
 
       {/* Top Crimson -> Vermilion -> Warm Peach Hero Backdrop */}
-      <div
-        ref={heroShellRef}
-        className="crosx-hero-shell w-full pb-20 sm:pb-24 will-change-transform"
-      >
+      <div className="crosx-hero-shell w-full pb-20 sm:pb-24">
         <header className="mx-auto max-w-[1380px] px-4 sm:px-8 h-18 sm:h-20 flex items-center justify-between gap-3">
           <CrosXLogo onDarkHero />
 
           <div className="flex items-center gap-2 shrink-0">
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-black/20 backdrop-blur-md px-3 sm:px-3.5 py-1.5 font-mono text-[11px] font-medium text-white/90">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-black/20 px-3 sm:px-3.5 py-1.5 font-mono text-[11px] font-medium text-white/90">
               <Globe className="h-3 w-3 text-[#FDBA74]" />
               crosmo.crosx.in
             </span>
           </div>
         </header>
 
-        <div
-          ref={heroTextRef}
+        <motion.div
+          initial={prefersReducedMotion ? false : { opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
           className="mx-auto max-w-[1380px] px-4 sm:px-8 pt-4 sm:pt-6 text-center"
         >
           <p className="text-xs sm:text-sm text-white/85 font-medium">
-            Track Your Campaigns, Reports &amp; Revenue · crosmo.crosx.in
+            India&apos;s One Of The Best Trusted Campaign Platforms · crosmo.crosx.in
           </p>
           <h1 className="mt-1.5 text-3xl sm:text-5xl font-semibold tracking-tight text-white">
             Welcome Back, CrosX!
           </h1>
-        </div>
+        </motion.div>
       </div>
 
       {/* Overlapping Crisp White Bento Login Card */}
       <main className="relative z-30 flex-1 flex items-start justify-center px-3.5 sm:px-4 -mt-12 sm:-mt-16 pb-12">
         <motion.div
-          ref={cardRef}
           initial={prefersReducedMotion ? false : 'hidden'}
           animate="visible"
           variants={loginFormStaggerVariants}
-          whileHover={{ y: -2 }}
-          transition={{ duration: 0.2 }}
-          className="crosx-bento-card relative overflow-hidden w-full max-w-md rounded-[24px] sm:rounded-[28px] border border-black/[0.04] bg-white p-5 sm:p-9 will-change-transform"
+          className="crosx-bento-card relative overflow-hidden w-full max-w-md rounded-[24px] sm:rounded-[28px] border border-black/[0.04] bg-white p-5 sm:p-9"
         >
           <motion.div
             variants={loginFieldItemVariants}
@@ -492,7 +453,7 @@ export default function CrosXLoginPage() {
                 <span>CrosX Security · Enterprise Session Protected</span>
               </div>
               <h2 className="text-2xl font-semibold tracking-tight text-[#111111]">
-                Sign in to CrosX Panel
+                Sign in to CrosX Platform
               </h2>
               <p className="mt-1 text-xs leading-relaxed text-neutral-500">
                 Authenticate with your administrator email &amp; password on{' '}
@@ -502,8 +463,13 @@ export default function CrosXLoginPage() {
                 .
               </p>
             </div>
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#111111] text-white font-semibold text-xs shadow-sm">
-              CX
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src="/assets/crosx-logo-transparent.png"
+                alt="CrosX Campaign Platform"
+                className="h-11 w-11 object-contain"
+              />
             </div>
           </motion.div>
 
@@ -874,11 +840,8 @@ export default function CrosXLoginPage() {
       </main>
 
       {/* Clean Warm Footer */}
-      <footer
-        ref={footerRef}
-        className="w-full border-t border-black/[0.05] bg-white/80 backdrop-blur-xs px-4 sm:px-8 py-3.5 flex flex-col sm:flex-row items-center justify-between gap-2 text-[11px] text-neutral-500 will-change-transform"
-      >
-        <div>CrosX Internal Panel · crosmo.crosx.in</div>
+      <footer className="w-full border-t border-black/[0.05] bg-white px-4 sm:px-8 py-3.5 flex flex-col sm:flex-row items-center justify-between gap-2 text-[11px] text-neutral-500">
+        <div>CrosX Campaign Platform · crosmo.crosx.in</div>
         <div className="text-neutral-500">
           Authorized Personnel Only
         </div>

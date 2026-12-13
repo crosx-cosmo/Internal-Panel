@@ -154,7 +154,7 @@ export function TrackerView() {
             rel="noopener noreferrer"
             className="inline-flex h-8 items-center gap-1.5 rounded-md border border-black/[0.06] bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-white/[0.08] dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
           >
-            <span>Universal Campaign Tracker</span>
+            <span>TrackerX</span>
             <ExternalLink className="h-3 w-3 text-[#D92D10] dark:text-[#FB7A24]" />
           </Link>
           <Link
@@ -163,7 +163,7 @@ export function TrackerView() {
             rel="noopener noreferrer"
             className="inline-flex h-8 items-center gap-1.5 rounded-md border border-black/[0.06] bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-white/[0.08] dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
           >
-            <span>Universal Referral Tracker</span>
+            <span>ReferralX</span>
             <ExternalLink className="h-3 w-3 text-amber-600 dark:text-amber-400" />
           </Link>
           <Button
@@ -185,7 +185,7 @@ export function TrackerView() {
         <Card data-testid="kpi-universal-campaign-tracker-clicks">
           <CardContent className="p-4">
             <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400">
-              <span>1. Universal Campaign Tracker Clicks</span>
+              <span>1. TrackerX Clicks</span>
               <MousePointerClick className="h-4 w-4 text-[#D92D10] dark:text-[#FB7A24]" />
             </div>
             <div className="mt-2 font-mono text-2xl font-bold tabular-nums text-slate-900 dark:text-white">
@@ -205,7 +205,7 @@ export function TrackerView() {
         <Card data-testid="kpi-referral-tracker-clicks">
           <CardContent className="p-4">
             <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400">
-              <span>2. Referral Tracker Clicks</span>
+              <span>2. ReferralX Clicks</span>
               <Users className="h-4 w-4 text-amber-600 dark:text-amber-400" />
             </div>
             <div className="mt-2 font-mono text-2xl font-bold tabular-nums text-slate-900 dark:text-white">
@@ -243,7 +243,7 @@ export function TrackerView() {
         </Card>
       </div>
 
-      {/* Directly Shareable Universal Tracker Links */}
+      {/* Directly Shareable TrackerX & ReferralX Links */}
       <Card
         data-testid="shareable-universal-trackers-card"
       >
@@ -255,7 +255,7 @@ export function TrackerView() {
               </div>
               <div>
                 <h2 className="text-sm font-bold text-slate-900 dark:text-white">
-                  Directly Shareable Universal Tracker Links
+                  Directly Shareable TrackerX &amp; ReferralX Links
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
                   Publicly accessible user-facing tracker URLs suitable for sharing on WhatsApp, Telegram, Instagram, and partner websites. Opens directly without admin login.
@@ -269,7 +269,7 @@ export function TrackerView() {
           </div>
 
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-            {/* A. Universal Campaign Tracker */}
+            {/* A. TrackerX */}
             <div
               className="rounded-xl border border-black/[0.04] bg-[#FAF8F5] p-3.5 space-y-2.5 dark:border-white/[0.06] dark:bg-[#090D16]/80"
               data-testid="shareable-campaign-tracker-box"
@@ -277,7 +277,7 @@ export function TrackerView() {
               <div className="flex items-center justify-between gap-2">
                 <div>
                   <div className="text-xs font-bold text-slate-900 dark:text-white">
-                    A. Universal Campaign Tracker
+                    A. TrackerX
                   </div>
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">
                     Allows users to select an eligible campaign, submit their UPI ID, and inspect their live event timeline.
@@ -292,7 +292,7 @@ export function TrackerView() {
                 <input
                   type="text"
                   readOnly
-                  aria-label="Shareable Universal Campaign Tracker URL"
+                  aria-label="Shareable TrackerX URL"
                   data-testid="universal-campaign-tracker-url-input"
                   value={shareableLinks.campaignTrackerUrl}
                   onFocus={(e) => e.currentTarget.select()}
@@ -308,7 +308,7 @@ export function TrackerView() {
                       handleCopyUrl(
                         shareableLinks.campaignTrackerUrl,
                         'shareable-campaign-tracker',
-                        'Universal Campaign Tracker'
+                        'TrackerX'
                       )
                     }
                     className="h-8 px-2.5 text-xs"
@@ -331,14 +331,14 @@ export function TrackerView() {
                     data-testid="open-universal-campaign-tracker-btn"
                     className="inline-flex h-8 items-center gap-1.5 rounded-md bg-[#E03609] px-3 text-xs font-semibold text-white hover:bg-[#B9160A]"
                   >
-                    <span>Open Tracker</span>
+                    <span>Open TrackerX</span>
                     <ExternalLink className="h-3.5 w-3.5" />
                   </Link>
                 </div>
               </div>
             </div>
 
-            {/* B. Universal Referral Tracker */}
+            {/* B. ReferralX */}
             <div
               className="rounded-xl border border-black/[0.04] bg-[#FAF8F5] p-3.5 space-y-2.5 dark:border-white/[0.06] dark:bg-[#090D16]/80"
               data-testid="shareable-referral-tracker-box"
@@ -346,10 +346,10 @@ export function TrackerView() {
               <div className="flex items-center justify-between gap-2">
                 <div>
                   <div className="text-xs font-bold text-slate-900 dark:text-white">
-                    B. Universal Referral Tracker
+                    B. ReferralX
                   </div>
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Allows referrers to select eligible referral campaigns, enroll friends, and track verified INR referral payouts.
+                    Allows referrers to select eligible referral campaigns, check referred participants, and track verified INR referral payouts.
                   </div>
                 </div>
                 <span className="shrink-0 rounded border border-amber-200 bg-amber-50 px-2 py-0.5 font-mono text-[10px] font-semibold text-amber-700 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-400">
@@ -361,7 +361,7 @@ export function TrackerView() {
                 <input
                   type="text"
                   readOnly
-                  aria-label="Shareable Universal Referral Tracker URL"
+                  aria-label="Shareable ReferralX URL"
                   data-testid="universal-referral-tracker-url-input"
                   value={shareableLinks.referralTrackerUrl}
                   onFocus={(e) => e.currentTarget.select()}
@@ -377,7 +377,7 @@ export function TrackerView() {
                       handleCopyUrl(
                         shareableLinks.referralTrackerUrl,
                         'shareable-referral-tracker',
-                        'Universal Referral Tracker'
+                        'ReferralX'
                       )
                     }
                     className="h-8 px-2.5 text-xs"
@@ -400,7 +400,7 @@ export function TrackerView() {
                     data-testid="open-universal-referral-tracker-btn"
                     className="inline-flex h-8 items-center gap-1.5 rounded-md bg-amber-600 px-3 text-xs font-semibold text-white hover:bg-amber-700"
                   >
-                    <span>Open Tracker</span>
+                    <span>Open ReferralX</span>
                     <ExternalLink className="h-3.5 w-3.5" />
                   </Link>
                 </div>

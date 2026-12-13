@@ -11,23 +11,22 @@ import {
   ExternalLink,
   IndianRupee,
   Lock,
-  Sparkles,
   UserCheck,
   RefreshCw,
   Zap,
   Award,
-  Layers,
   CreditCard,
   Plus,
 } from 'lucide-react';
 import {
   formatINR,
+  formatMaskedPersonName,
   getSelectOptionsForTemplateField,
   type CampaignRecord,
   type TemplateUiThemeId,
 } from '@/lib/crosx-logic';
 import type { TemplateRecord, TemplateField } from '@/lib/mock-data';
-import type { CustomReferralShortLinkConfig } from '@/app/api/tracker/context/route';
+import type { CustomReferralShortLinkConfig } from '@/lib/public-catalog-types';
 import { Input, Label } from '@/components/ui/input';
 import { MotionActionButton } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/controls';
@@ -41,11 +40,12 @@ const QUICK_UPI_HANDLES = ['@ybl', '@okaxis', '@okicici', '@paytm', '@okhdfcbank
 export interface PublicOfferThemedViewProps {
   themeId: Exclude<TemplateUiThemeId, 'aurora_glass'>;
   shortCode: string;
+  displayPath?: string;
   resolvedCampaign: CampaignRecord;
   boundTemplate: TemplateRecord | null;
   customReferralConfig: CustomReferralShortLinkConfig | null;
+  maskedReferrerDisplayName?: string | null;
   userRewardInr: number;
-  activeReferralId: string;
   friendlyPayableEventName: string;
   upiInput: string;
   setUpiInput: (val: string) => void;
@@ -64,7 +64,6 @@ export interface PublicOfferThemedViewProps {
   isSubmitting: boolean;
   stealthDeepLinkToken: string | null;
   submittedClickId: string | null;
-  submittedSubId: string | null;
   handleQuickApplyUpiHandle: (handle: string) => void;
   handleSubmitAndRedirect: (e: React.FormEvent) => void;
   executeStealthDeepLinkRedirect: (
@@ -76,11 +75,12 @@ export interface PublicOfferThemedViewProps {
 export function PublicOfferThemedView({
   themeId,
   shortCode,
+  displayPath,
   resolvedCampaign,
   boundTemplate,
   customReferralConfig,
+  maskedReferrerDisplayName,
   userRewardInr,
-  activeReferralId,
   friendlyPayableEventName,
   upiInput,
   setUpiInput,
@@ -97,12 +97,17 @@ export function PublicOfferThemedView({
   isSubmitting,
   stealthDeepLinkToken,
   submittedClickId,
-  submittedSubId,
   handleQuickApplyUpiHandle,
   handleSubmitAndRedirect,
   executeStealthDeepLinkRedirect,
 }: PublicOfferThemedViewProps) {
   const prefersReducedMotion = useReducedMotion();
+  const maskedReferrerName =
+    maskedReferrerDisplayName ||
+    (customReferralConfig
+      ? customReferralConfig.maskedReferrerName ||
+        formatMaskedPersonName(customReferralConfig.referrerName)
+      : null);
   const formattedRewardNumber = formatINR(userRewardInr).replace('₹', '');
   const trackerCampaignHref = `/track/campaign?campaign_id=${encodeURIComponent(
     resolvedCampaign.id
@@ -186,7 +191,7 @@ export function PublicOfferThemedView({
                   isDark ? 'text-neutral-400' : 'text-neutral-500'
                 )}
               >
-                <span>Click ID (Your UPI ID):</span>
+                <span>Your Payout UPI ID:</span>
                 <strong
                   className={cn(
                     'truncate',
@@ -202,7 +207,7 @@ export function PublicOfferThemedView({
                   isDark ? 'text-neutral-400' : 'text-neutral-500'
                 )}
               >
-                <span>Sub ID (Referral ID):</span>
+                <span>Payable Event:</span>
                 <strong
                   className={
                     isCobalt
@@ -212,9 +217,22 @@ export function PublicOfferThemedView({
                         : 'text-[#FF4514]'
                   }
                 >
-                  {submittedSubId}
+                  {friendlyPayableEventName}
                 </strong>
               </div>
+              {maskedReferrerName && (
+                <div
+                  className={cn(
+                    'flex items-center justify-between gap-2',
+                    isDark ? 'text-neutral-400' : 'text-neutral-500'
+                  )}
+                >
+                  <span>Referred by:</span>
+                  <strong className={isDark ? 'text-white' : 'text-[#111111]'}>
+                    {maskedReferrerName}
+                  </strong>
+                </div>
+              )}
               <div
                 className={cn(
                   'pt-2 border-t flex items-center justify-between text-[11px]',
@@ -223,7 +241,7 @@ export function PublicOfferThemedView({
                     : 'border-neutral-100 text-neutral-500'
                 )}
               >
-                <span>Deep-Link Redirect:</span>
+                <span>Offer Redirect:</span>
                 <span
                   className={cn(
                     'inline-flex items-center gap-1 font-semibold',
@@ -231,7 +249,7 @@ export function PublicOfferThemedView({
                   )}
                 >
                   <Lock className="h-3 w-3" />
-                  Direct Deep-Link Active
+                  Direct Redirect Active
                 </span>
               </div>
             </div>
@@ -312,11 +330,11 @@ export function PublicOfferThemedView({
                 ) : (
                   <span
                     className={cn(
-                      'font-mono text-[11px] font-medium',
+                      'text-[11px] font-medium',
                       isDark ? 'text-neutral-400' : 'text-neutral-400'
                     )}
                   >
-                    Click ID = UPI ID
+                    Instant UPI Payout
                   </span>
                 )}
               </div>
@@ -495,6 +513,13 @@ export function PublicOfferThemedView({
                               }))
                             }
                             options={options}
+                            themeVariant={
+                              isDark
+                                ? 'obsidian'
+                                : isCobalt
+                                  ? 'cobalt'
+                                  : 'coral'
+                            }
                           />
                         </div>
                       );
@@ -685,12 +710,17 @@ export function PublicOfferThemedView({
           <header className="flex items-center justify-between gap-4 sm:gap-8 pb-1">
             <Link
               href={trackerCampaignHref}
-              className="inline-flex items-center gap-2 font-display text-base font-extrabold tracking-tight text-[#111111] whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-2.5 font-display text-base font-extrabold tracking-tight text-[#111111] whitespace-nowrap shrink-0"
             >
-              <span className="flex h-7 w-7 items-center justify-center rounded-full bg-[#111111] text-white">
-                <Sparkles className="h-3.5 w-3.5" />
+              <span className="flex h-8 w-8 items-center justify-center shrink-0">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src="/assets/crosx-logo-transparent.png"
+                  alt="CrosX"
+                  className="h-8 w-8 object-contain"
+                />
               </span>
-              <span>CrosX Rewards</span>
+              <span>CrosX</span>
             </Link>
 
             <nav
@@ -703,14 +733,14 @@ export function PublicOfferThemedView({
                 href={trackerCampaignHref}
                 className="hover:text-[#111111] transition-colors whitespace-nowrap shrink-0"
               >
-                Campaign Tracker
+                TrackerX
               </Link>
               <span aria-hidden="true" className="text-neutral-300">·</span>
               <Link
                 href={trackerReferralHref}
                 className="hover:text-[#111111] transition-colors whitespace-nowrap shrink-0"
               >
-                Referral Tracker
+                ReferralX
               </Link>
             </nav>
 
@@ -740,7 +770,7 @@ export function PublicOfferThemedView({
                       {resolvedCampaign.category} · Verified Offer
                     </div>
                     <div className="font-mono text-[11px] text-neutral-600">
-                      /l/{shortCode} · Sub ID: {activeReferralId}
+                      {displayPath || `/l/${shortCode}`}
                     </div>
                   </div>
                 </div>
@@ -764,23 +794,17 @@ export function PublicOfferThemedView({
                   <div className="h-px w-full bg-black/10" />
                 </div>
 
-                {customReferralConfig && (
+                {customReferralConfig && maskedReferrerName && (
                   <div className="rounded-2xl border border-black/10 bg-white/85 px-4 py-3.5 text-xs space-y-1 shadow-2xs">
-                    <div className="flex items-center justify-between font-semibold text-[#111111]">
-                      <span className="inline-flex items-center gap-1.5">
-                        <UserCheck className="h-4 w-4 text-[#FF4514]" />
-                        Partner Referral Bonus Active
-                      </span>
-                      <span className="font-mono text-[11px]">
-                        {customReferralConfig.referralId}
-                      </span>
+                    <div className="flex items-center gap-1.5 font-semibold text-[#111111]">
+                      <UserCheck className="h-4 w-4 text-[#FF4514]" />
+                      <span>Partner Referral Active</span>
                     </div>
                     <p className="text-[11px] text-neutral-600">
-                      Invited by <strong>{customReferralConfig.referrerName}</strong> (
-                      <span className="font-mono">
-                        {customReferralConfig.maskedReferrerUpi}
-                      </span>
-                      )
+                      Referred by{' '}
+                      <strong data-testid="masked-referrer-name">
+                        {maskedReferrerName}
+                      </strong>
                     </p>
                   </div>
                 )}
@@ -850,7 +874,7 @@ export function PublicOfferThemedView({
           {/* Editorial Bottom Bar */}
           <footer className="flex flex-col sm:flex-row items-center justify-between gap-2.5 pt-1 text-xs text-neutral-500 text-center sm:text-left">
             <div className="font-semibold text-[#111111]">
-              CrosX Verified Cashback &amp; Attribution Network
+              CrosX · Verified Instant Cashback Platform
             </div>
             <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1">
               <span className="inline-flex items-center gap-1 whitespace-nowrap">
@@ -859,11 +883,11 @@ export function PublicOfferThemedView({
               </span>
               <span aria-hidden="true">·</span>
               <Link href={trackerCampaignHref} className="hover:text-[#111111] whitespace-nowrap">
-                Campaign Tracker
+                TrackerX
               </Link>
               <span aria-hidden="true">·</span>
               <Link href={trackerReferralHref} className="hover:text-[#111111] whitespace-nowrap">
-                Referral Tracker
+                ReferralX
               </Link>
             </div>
           </footer>
@@ -888,12 +912,17 @@ export function PublicOfferThemedView({
               {/* Top-Left Brand Wordmark on Luminous Sky-White Upper Wash */}
               <Link
                 href={trackerCampaignHref}
-                className="inline-flex items-center gap-2 font-display text-base font-extrabold tracking-tight text-[#0B0D12] whitespace-nowrap"
+                className="inline-flex items-center gap-2.5 font-display text-base font-extrabold tracking-tight text-[#0B0D12] whitespace-nowrap"
               >
-                <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#0B0D12] text-white">
-                  <Layers className="h-4 w-4" />
+                <span className="flex h-8 w-8 items-center justify-center shrink-0">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src="/assets/crosx-logo-transparent.png"
+                    alt="CrosX"
+                    className="h-8 w-8 object-contain"
+                  />
                 </span>
-                <span>CrosX Rewards</span>
+                <span>CrosX</span>
               </Link>
 
               {/* Dark FinTech Cashback Vault Card with Layered Colored Cards */}
@@ -911,7 +940,7 @@ export function PublicOfferThemedView({
                         {resolvedCampaign.name}
                       </div>
                       <div className="font-mono text-[10px] text-blue-200">
-                        /l/{shortCode}
+                        {displayPath || `/l/${shortCode}`}
                       </div>
                     </div>
                   </div>
@@ -943,8 +972,8 @@ export function PublicOfferThemedView({
                     </span>
                   </div>
                   <div className="rounded-xl bg-[#FBCFE8] px-3.5 py-2.5 text-xs font-semibold text-[#0B0D12] flex items-center justify-between gap-2">
-                    <span>Attribution Key</span>
-                    <span className="font-mono font-bold">Click ID = UPI</span>
+                    <span>Payout Channel</span>
+                    <span className="font-mono font-bold">Instant UPI</span>
                   </div>
                   <div className="rounded-xl bg-[#FBBF24] px-3.5 py-2.5 text-xs font-bold text-[#0B0D12] flex items-center justify-between gap-2">
                     <span>Bank Transfer Fee</span>
@@ -953,23 +982,17 @@ export function PublicOfferThemedView({
                 </div>
               </div>
 
-              {customReferralConfig && (
+              {customReferralConfig && maskedReferrerName && (
                 <div className="rounded-2xl border border-white/60 bg-white/90 backdrop-blur-md p-4 text-xs text-[#0B0D12] space-y-1 shadow-xs">
-                  <div className="flex items-center justify-between font-bold">
-                    <span className="inline-flex items-center gap-1.5">
-                      <UserCheck className="h-4 w-4 text-[#1B5CFF]" />
-                      Partner Referral Active
-                    </span>
-                    <span className="font-mono text-[11px] text-[#1B5CFF]">
-                      {customReferralConfig.referralId}
-                    </span>
+                  <div className="flex items-center gap-1.5 font-bold">
+                    <UserCheck className="h-4 w-4 text-[#1B5CFF]" />
+                    <span>Partner Referral Active</span>
                   </div>
                   <p className="text-[11px] text-slate-600">
-                    Invited by <strong>{customReferralConfig.referrerName}</strong> (
-                    <span className="font-mono">
-                      {customReferralConfig.maskedReferrerUpi}
-                    </span>
-                    )
+                    Referred by{' '}
+                    <strong data-testid="masked-referrer-name">
+                      {maskedReferrerName}
+                    </strong>
                   </p>
                 </div>
               )}
@@ -986,7 +1009,7 @@ export function PublicOfferThemedView({
                 <Lock className="h-3.5 w-3.5 text-emerald-300" />
                 NPCI VPA Protected
               </span>
-              <span className="font-mono">Sub ID: {activeReferralId}</span>
+              <span>Instant Event Verification</span>
             </div>
           </aside>
 
@@ -1003,13 +1026,13 @@ export function PublicOfferThemedView({
                     href={trackerReferralHref}
                     className="hidden sm:inline text-xs font-medium text-slate-600 hover:text-[#0B0D12] transition-colors whitespace-nowrap"
                   >
-                    Referral Tracker
+                    ReferralX
                   </Link>
                   <Link
                     href={trackerCampaignHref}
                     className="inline-flex items-center gap-1.5 rounded-full bg-[#0B0D12] hover:bg-[#1B5CFF] px-4 py-1.5 text-xs font-semibold text-white transition-colors whitespace-nowrap shrink-0"
                   >
-                    <span>Track Payout</span>
+                    <span>TrackerX</span>
                   </Link>
                 </div>
               </header>
@@ -1063,7 +1086,7 @@ export function PublicOfferThemedView({
                   {friendlyPayableEventName}
                 </div>
                 <div className="text-xs text-slate-500">
-                  Auto-tracked S2S confirmation
+                  Auto-verified Event confirmation
                 </div>
               </div>
             </div>
@@ -1088,8 +1111,13 @@ export function PublicOfferThemedView({
             href={trackerCampaignHref}
             className="inline-flex items-center gap-2 font-display text-sm font-extrabold tracking-tight text-white whitespace-nowrap shrink-0"
           >
-            <span className="flex h-6 w-6 items-center justify-center rounded-md bg-white text-black font-black text-xs">
-              X
+            <span className="flex h-7 w-7 items-center justify-center shrink-0">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src="/assets/crosx-logo-light.png"
+                alt="CrosX"
+                className="h-7 w-7 object-contain"
+              />
             </span>
             <span>CrosX</span>
           </Link>
@@ -1102,13 +1130,13 @@ export function PublicOfferThemedView({
               href={trackerCampaignHref}
               className="hover:text-white transition-colors whitespace-nowrap"
             >
-              Campaign Tracker
+              TrackerX
             </Link>
             <Link
               href={trackerReferralHref}
               className="hover:text-white transition-colors whitespace-nowrap"
             >
-              Referral Tracker
+              ReferralX
             </Link>
           </nav>
 
@@ -1141,7 +1169,7 @@ export function PublicOfferThemedView({
                   </span>{' '}
                   <span aria-hidden="true">·</span>{' '}
                   <span className="font-mono text-emerald-200">
-                    /l/{shortCode}
+                    {displayPath || `/l/${shortCode}`}
                   </span>
                 </div>
               </div>
@@ -1181,27 +1209,20 @@ export function PublicOfferThemedView({
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Left 5 Columns: Process Guide & Trust */}
           <div className="lg:col-span-5 min-w-0 crosx-obsidian-surface rounded-[26px] p-5 sm:p-7 space-y-6">
-            {customReferralConfig && (
-              <div className="rounded-2xl border border-emerald-400/30 bg-emerald-950/35 p-4 space-y-1.5 text-xs">
-                <div className="flex items-center justify-between font-semibold text-emerald-200">
-                  <span className="inline-flex items-center gap-1.5">
-                    <UserCheck className="h-4 w-4 text-emerald-400" />
-                    Partner Referral Bonus Active
-                  </span>
-                  <span className="font-mono text-[11px]">
-                    {customReferralConfig.referralId}
-                  </span>
+            {customReferralConfig && maskedReferrerName && (
+              <div className="rounded-2xl border border-emerald-400/30 bg-emerald-950/35 p-4 space-y-1 text-xs">
+                <div className="flex items-center gap-1.5 font-semibold text-emerald-200">
+                  <UserCheck className="h-4 w-4 text-emerald-400" />
+                  <span>Partner Referral Active</span>
                 </div>
                 <p className="text-[11px] text-neutral-300">
-                  Invited by{' '}
-                  <strong className="text-white">
-                    {customReferralConfig.referrerName}
-                  </strong>{' '}
-                  (
-                  <span className="font-mono">
-                    {customReferralConfig.maskedReferrerUpi}
-                  </span>
-                  )
+                  Referred by{' '}
+                  <strong
+                    data-testid="masked-referrer-name"
+                    className="text-white"
+                  >
+                    {maskedReferrerName}
+                  </strong>
                 </p>
               </div>
             )}
@@ -1217,7 +1238,7 @@ export function PublicOfferThemedView({
                 <Lock className="h-3.5 w-3.5 text-emerald-400" />
                 NPCI VPA Protected
               </span>
-              <span className="font-mono">Sub ID: {activeReferralId}</span>
+              <span>Instant Event Verification</span>
             </div>
           </div>
 
@@ -1243,14 +1264,14 @@ export function PublicOfferThemedView({
 
       {/* Quiet Obsidian Footer */}
       <footer className="relative z-10 mx-auto w-full max-w-[1140px] px-4 sm:px-6 py-5 border-t border-white/10 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-neutral-400">
-        <div>CrosX Verified Cashback &amp; Attribution Network</div>
+        <div>CrosX · Verified Instant Cashback Platform</div>
         <div className="flex items-center gap-4">
           <Link href={trackerCampaignHref} className="hover:text-white transition-colors">
-            Campaign Tracker
+            TrackerX
           </Link>
           <span>·</span>
           <Link href={trackerReferralHref} className="hover:text-white transition-colors">
-            Referral Tracker
+            ReferralX
           </Link>
         </div>
       </footer>

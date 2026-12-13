@@ -358,7 +358,7 @@ export function TemplateView({ subSection }: TemplateViewProps) {
             {subSection === 'create' ? 'Template Builder' : 'All Templates'}
           </h1>
           <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-            Design luxury user-facing cashback intake templates (/l/code) with
+            Design luxury user-facing cashback intake templates (/&#123;CampaignName&#125;/Campaign) with
             real-time Framer Motion preview and schema validation.
           </p>
         </div>
@@ -645,7 +645,7 @@ export function TemplateView({ subSection }: TemplateViewProps) {
                   Live Luxury Template Preview
                 </CardTitle>
                 <CardDescription>
-                  Real-time rendering of how users see your /l/code offer portal
+                  Real-time rendering of how users see your /&#123;CampaignName&#125;/Campaign offer portal
                 </CardDescription>
               </div>
               <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 dark:border-slate-800 dark:bg-[#090D16] shrink-0">

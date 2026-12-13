@@ -2,6 +2,7 @@
 
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { MotionConfig } from 'motion/react';
 import {
   INITIAL_CAMPAIGNS,
   INITIAL_SUBMISSIONS,
@@ -37,6 +38,7 @@ import {
   deduplicateSubmissions,
   buildSubmissionDeduplicationKey,
   reconcileCampaignMetricsFromLedger,
+  isPublicCrosXRoutePath,
   type CampaignRecord,
   type SupportedCurrency,
   type ExchangeRateTable,
@@ -57,6 +59,7 @@ import {
   evaluateUniversalTrackerOpenEvent,
   type UniversalTrackerOpenEvent,
   type UniversalTrackerOpenEventType,
+  type CrmCommitItemPayload,
 } from './crosx-logic';
 import {
   AUTH_ACTIVITY_LOGS_STORAGE_KEY,
@@ -73,6 +76,7 @@ export type NavSectionId =
   | 'reports-submission'
   | 'reports-click'
   | 'reports-conversion'
+  | 'reports-crm'
   | 'management-referral'
   | 'management-tracker'
   | 'earning-payments'
@@ -148,6 +152,7 @@ const VALID_NAV_SECTIONS: Set<NavSectionId> = new Set([
   'reports-submission',
   'reports-click',
   'reports-conversion',
+  'reports-crm',
   'management-referral',
   'management-tracker',
   'earning-payments',
@@ -249,6 +254,17 @@ interface CrosXStoreContextValue {
   conversions: ConversionRecord[];
   updateConversionStatus: (ids: string[], status: ConversionRecord['status']) => void;
   deleteConversion: (ids: string[]) => void;
+  importCrmConversions: (input: {
+    fileName: string;
+    items: CrmCommitItemPayload[];
+  }) => Promise<{
+    ok: boolean;
+    message: string;
+    createdCount: number;
+    rejectedCount: number;
+    referralsQualifiedCount: number;
+    skippedCount: number;
+  }>;
   dispatchUnifiedPostback: (req: UnifiedPostbackRequest) => UnifiedPostbackEvaluationResult;
   postbackConfig: GlobalPostbackConfig;
   updatePostbackConfig: (config: GlobalPostbackConfig) => void;
@@ -645,13 +661,7 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
     let cancelled = false;
     const currentPath =
       typeof window !== 'undefined' ? window.location.pathname || '' : '';
-    const isPublicRoute =
-      currentPath === '/login' ||
-      currentPath === '/reset-password' ||
-      currentPath.startsWith('/track/') ||
-      currentPath.startsWith('/l/') ||
-      currentPath.startsWith('/r/') ||
-      currentPath.startsWith('/go/');
+    const isPublicRoute = isPublicCrosXRoutePath(currentPath);
 
     if (isPublicRoute) {
       setBackendSyncStatus('ready');
@@ -889,14 +899,7 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
   ) => {
     if (typeof window === 'undefined') return;
     const pathname = window.location.pathname || '';
-    if (
-      pathname === '/login' ||
-      pathname === '/reset-password' ||
-      pathname.startsWith('/track/') ||
-      pathname.startsWith('/l/') ||
-      pathname.startsWith('/r/') ||
-      pathname.startsWith('/go/')
-    ) {
+    if (isPublicCrosXRoutePath(pathname)) {
       return;
     }
     fetch('/api/backend/state', {
@@ -1417,6 +1420,114 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
       ids.join(', '),
       'postback'
     );
+  };
+
+  const importCrmConversions: CrosXStoreContextValue['importCrmConversions'] = async (
+    input
+  ) => {
+    if (!Array.isArray(input.items) || input.items.length === 0) {
+      return {
+        ok: false,
+        message: 'No matched rows selected for CRM conversion import.',
+        createdCount: 0,
+        rejectedCount: 0,
+        referralsQualifiedCount: 0,
+        skippedCount: 0,
+      };
+    }
+
+    try {
+      const res = await fetch('/api/backend/state', {
+        method: 'POST',
+        headers: getClientSessionHeaders({
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'crosx-internal-client',
+        }),
+        body: JSON.stringify({
+          action: 'import_crm_conversions',
+          payload: {
+            fileName: input.fileName,
+            items: input.items,
+          },
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json?.ok) {
+        return {
+          ok: false,
+          message:
+            json?.error ||
+            json?.message ||
+            'Failed to commit CRM offline conversion sheet.',
+          createdCount: 0,
+          rejectedCount: 0,
+          referralsQualifiedCount: 0,
+          skippedCount: 0,
+        };
+      }
+
+      const snap = json.snapshot;
+      if (snap && typeof snap === 'object') {
+        const serverConversions: ConversionRecord[] = Array.isArray(
+          snap.conversions
+        )
+          ? snap.conversions
+          : conversions;
+        const serverSubmissions: SubmissionRecord[] = Array.isArray(
+          snap.submissions
+        )
+          ? deduplicateSubmissions(snap.submissions, serverConversions)
+          : submissions;
+        const effectiveRates =
+          snap.settings?.exchangeRates ?? settings.exchangeRates;
+
+        setConversions(serverConversions);
+        setSubmissions(serverSubmissions);
+        if (Array.isArray(snap.campaigns)) {
+          setCampaigns(
+            reconcileCampaignMetricsFromLedger(
+              snap.campaigns,
+              serverSubmissions,
+              serverConversions,
+              effectiveRates
+            )
+          );
+        }
+        if (Array.isArray(snap.referrals)) setReferrals(snap.referrals);
+        if (Array.isArray(snap.trackers)) setTrackers(snap.trackers);
+        if (Array.isArray(snap.activityLogs)) {
+          setActivityLogs((prev) => {
+            const seen = new Set<string>();
+            const merged: ActivityLogItem[] = [];
+            for (const item of [...(snap.activityLogs as ActivityLogItem[]), ...prev]) {
+              if (!item?.id || seen.has(item.id)) continue;
+              seen.add(item.id);
+              merged.push(item);
+            }
+            return merged.slice(0, 60);
+          });
+        }
+      }
+
+      const summary = json.data || {};
+      return {
+        ok: true,
+        message: json.message || 'CRM conversions imported successfully.',
+        createdCount: Number(summary.createdCount || 0),
+        rejectedCount: Number(summary.rejectedCount || 0),
+        referralsQualifiedCount: Number(summary.referralsQualifiedCount || 0),
+        skippedCount: Number(summary.skippedCount || 0),
+      };
+    } catch {
+      return {
+        ok: false,
+        message: 'Network error while committing CRM offline conversions.',
+        createdCount: 0,
+        rejectedCount: 0,
+        referralsQualifiedCount: 0,
+        skippedCount: 0,
+      };
+    }
   };
 
   const dispatchUnifiedPostback: CrosXStoreContextValue['dispatchUnifiedPostback'] = (
@@ -2072,8 +2183,9 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
 
   return (
     <QueryClientProvider client={queryClient}>
-      <CrosXStoreContext.Provider
-        value={{
+      <MotionConfig reducedMotion="user">
+        <CrosXStoreContext.Provider
+          value={{
           backendSyncStatus,
           backendSyncError,
           retryBackendSync,
@@ -2105,6 +2217,7 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
           conversions,
           updateConversionStatus,
           deleteConversion,
+          importCrmConversions,
           dispatchUnifiedPostback,
           postbackConfig,
           updatePostbackConfig,
@@ -2137,6 +2250,7 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
       >
         {children}
       </CrosXStoreContext.Provider>
+      </MotionConfig>
     </QueryClientProvider>
   );
 }

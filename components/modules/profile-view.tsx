@@ -638,7 +638,7 @@ export function ProfileView() {
           Operator Profile &amp; Security
         </h1>
         <p className="mt-[0.2rem] text-[0.875rem] text-slate-500 dark:text-slate-400">
-          Manage your CrosX Internal Panel Profile DP, identity, authentication factors, and biometric passkey audit history.
+          Manage your CrosX Campaign Platform Profile DP, identity, authentication factors, and biometric passkey audit history.
         </p>
       </div>
 

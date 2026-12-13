@@ -1,8 +1,7 @@
 'use client';
 
-import React, { useState, useMemo, useEffect, useRef } from 'react';
-import { motion, useReducedMotion } from 'motion/react';
-import gsap from 'gsap';
+import React, { useState, useMemo } from 'react';
+import { motion } from 'motion/react';
 import {
   ResponsiveContainer,
   BarChart,
@@ -142,8 +141,6 @@ export function DashboardView() {
     authActivityLogs,
     setActiveSection,
   } = useCrosXStore();
-  const prefersReducedMotion = useReducedMotion();
-  const dashboardContainerRef = useRef<HTMLDivElement>(null);
 
   const [periodMode, setPeriodMode] = useState<'Year' | 'Quarter' | 'Month'>(
     'Year'
@@ -180,12 +177,12 @@ export function DashboardView() {
   }, [allFilteredAuthAttempts, safeAuthLogPage]);
 
   const authSummaryCounts = useMemo(() => {
-    const totalSuccess = authActivityLogs.filter(
-      (a) => a.status === 'success'
-    ).length;
-    const totalFailed = authActivityLogs.filter(
-      (a) => a.status === 'failed'
-    ).length;
+    let totalSuccess = 0;
+    let totalFailed = 0;
+    for (const a of authActivityLogs) {
+      if (a.status === 'success') totalSuccess++;
+      else if (a.status === 'failed') totalFailed++;
+    }
     return {
       totalCount: authActivityLogs.length,
       totalSuccess,
@@ -407,25 +404,6 @@ export function DashboardView() {
     );
   }, [revenueScatterSeries]);
 
-  // Snappy GSAP Staggered Bento Card Entrance
-  useEffect(() => {
-    if (prefersReducedMotion || !dashboardContainerRef.current) return;
-    const ctx = gsap.context(() => {
-      gsap.fromTo(
-        '.crosx-bento-item',
-        { opacity: 0, y: 14 },
-        {
-          opacity: 1,
-          y: 0,
-          duration: 0.4,
-          stagger: 0.04,
-          ease: 'power3.out',
-        }
-      );
-    }, dashboardContainerRef);
-    return () => ctx.revert();
-  }, [prefersReducedMotion]);
-
   const revenueParts = splitFormattedMetric(formatINR(kpis.totalRevenue));
   const epcParts = splitFormattedMetric(formatINR(kpis.epc));
 
@@ -436,7 +414,7 @@ export function DashboardView() {
   };
 
   return (
-    <div ref={dashboardContainerRef} className="space-y-6">
+    <div className="space-y-6">
       {/* SECTION 1: SIX PRIMARY CROSX KPI CARDS ON TOP (Total Submission, Total Conversion, Total Campaign, Active Campaign, Average EPC, Total Revenue) */}
       <div
         data-testid="dashboard-kpi-grid"
@@ -444,11 +422,12 @@ export function DashboardView() {
       >
         {/* 1. Total Submission */}
         <motion.div
-          whileHover={{ y: -3, scale: 1.006 }}
-          transition={{ duration: 0.18 }}
+          whileHover={{ y: -2 }}
+          whileTap={{ scale: 0.99 }}
+          transition={{ type: 'spring', stiffness: 520, damping: 36, mass: 0.45 }}
           data-testid="kpi-card-total-submission"
           onClick={() => setActiveSection('reports-submission')}
-          className="crosx-bento-item crosx-bento-card rounded-[26px] border border-black/[0.05] bg-white dark:bg-[#16110F] dark:border-white/[0.08] p-6 sm:p-7 flex flex-col justify-between cursor-pointer"
+          className="crosx-bento-card rounded-[26px] border border-black/[0.05] bg-white dark:bg-[#16110F] dark:border-white/[0.08] p-6 sm:p-7 flex flex-col justify-between cursor-pointer"
         >
           <div className="flex items-center justify-between gap-2">
             <span className="text-base sm:text-[17px] font-semibold text-[#18181B] dark:text-neutral-100">
@@ -481,11 +460,12 @@ export function DashboardView() {
 
         {/* 2. Total Conversion */}
         <motion.div
-          whileHover={{ y: -3, scale: 1.006 }}
-          transition={{ duration: 0.18 }}
+          whileHover={{ y: -2 }}
+          whileTap={{ scale: 0.99 }}
+          transition={{ type: 'spring', stiffness: 520, damping: 36, mass: 0.45 }}
           data-testid="kpi-card-total-conversion"
           onClick={() => setActiveSection('reports-conversion')}
-          className="crosx-bento-item crosx-bento-card rounded-[26px] border border-black/[0.05] bg-white dark:bg-[#16110F] dark:border-white/[0.08] p-6 sm:p-7 flex flex-col justify-between cursor-pointer"
+          className="crosx-bento-card rounded-[26px] border border-black/[0.05] bg-white dark:bg-[#16110F] dark:border-white/[0.08] p-6 sm:p-7 flex flex-col justify-between cursor-pointer"
         >
           <div className="flex items-center justify-between gap-2">
             <span className="text-base sm:text-[17px] font-semibold text-[#18181B] dark:text-neutral-100">
@@ -518,14 +498,12 @@ export function DashboardView() {
 
         {/* 3. Total Campaign */}
         <motion.div
-          initial={{ opacity: 0, y: 16 }}
-          animate={{ opacity: 1, y: 0 }}
-          whileHover={{ y: -4, scale: 1.01 }}
-          whileTap={{ scale: 0.995 }}
-          transition={{ duration: 0.28, delay: 0.08, ease: [0.22, 1, 0.36, 1] }}
+          whileHover={{ y: -2 }}
+          whileTap={{ scale: 0.99 }}
+          transition={{ type: 'spring', stiffness: 520, damping: 36, mass: 0.45 }}
           data-testid="kpi-card-total-campaign"
           onClick={() => setActiveSection('campaign-all')}
-          className="crosx-bento-item crosx-bento-card rounded-[26px] border border-black/[0.05] bg-white dark:bg-[#16110F] dark:border-white/[0.08] p-6 sm:p-7 flex flex-col justify-between cursor-pointer"
+          className="crosx-bento-card rounded-[26px] border border-black/[0.05] bg-white dark:bg-[#16110F] dark:border-white/[0.08] p-6 sm:p-7 flex flex-col justify-between cursor-pointer"
         >
           <div className="flex items-center justify-between gap-2">
             <span className="text-base sm:text-[17px] font-semibold text-[#18181B] dark:text-neutral-100">
@@ -558,14 +536,12 @@ export function DashboardView() {
 
         {/* 4. Active Campaign */}
         <motion.div
-          initial={{ opacity: 0, y: 16 }}
-          animate={{ opacity: 1, y: 0 }}
-          whileHover={{ y: -4, scale: 1.01 }}
-          whileTap={{ scale: 0.995 }}
-          transition={{ duration: 0.28, delay: 0.12, ease: [0.22, 1, 0.36, 1] }}
+          whileHover={{ y: -2 }}
+          whileTap={{ scale: 0.99 }}
+          transition={{ type: 'spring', stiffness: 520, damping: 36, mass: 0.45 }}
           data-testid="kpi-card-active-campaign"
           onClick={() => setActiveSection('campaign-all')}
-          className="crosx-bento-item crosx-bento-card rounded-[26px] border border-black/[0.05] bg-white dark:bg-[#16110F] dark:border-white/[0.08] p-6 sm:p-7 flex flex-col justify-between cursor-pointer"
+          className="crosx-bento-card rounded-[26px] border border-black/[0.05] bg-white dark:bg-[#16110F] dark:border-white/[0.08] p-6 sm:p-7 flex flex-col justify-between cursor-pointer"
         >
           <div className="flex items-center justify-between gap-2">
             <span className="text-base sm:text-[17px] font-semibold text-[#18181B] dark:text-neutral-100">
@@ -602,11 +578,12 @@ export function DashboardView() {
 
         {/* 5. Average EPC */}
         <motion.div
-          whileHover={{ y: -3, scale: 1.006 }}
-          transition={{ duration: 0.18 }}
+          whileHover={{ y: -2 }}
+          whileTap={{ scale: 0.99 }}
+          transition={{ type: 'spring', stiffness: 520, damping: 36, mass: 0.45 }}
           data-testid="kpi-card-average-epc"
           onClick={() => setActiveSection('campaign-all')}
-          className="crosx-bento-item crosx-bento-card rounded-[26px] border border-black/[0.05] bg-white dark:bg-[#16110F] dark:border-white/[0.08] p-6 sm:p-7 flex flex-col justify-between cursor-pointer"
+          className="crosx-bento-card rounded-[26px] border border-black/[0.05] bg-white dark:bg-[#16110F] dark:border-white/[0.08] p-6 sm:p-7 flex flex-col justify-between cursor-pointer"
         >
           <div className="flex items-center justify-between gap-2">
             <span className="text-base sm:text-[17px] font-semibold text-[#18181B] dark:text-neutral-100">
@@ -639,11 +616,12 @@ export function DashboardView() {
 
         {/* 6. Total Revenue */}
         <motion.div
-          whileHover={{ y: -3, scale: 1.006 }}
-          transition={{ duration: 0.18 }}
+          whileHover={{ y: -2 }}
+          whileTap={{ scale: 0.99 }}
+          transition={{ type: 'spring', stiffness: 520, damping: 36, mass: 0.45 }}
           data-testid="kpi-card-total-revenue"
           onClick={() => setActiveSection('earning-revenue')}
-          className="crosx-bento-item crosx-bento-card rounded-[26px] border border-black/[0.05] bg-white dark:bg-[#16110F] dark:border-white/[0.08] p-6 sm:p-7 flex flex-col justify-between cursor-pointer"
+          className="crosx-bento-card rounded-[26px] border border-black/[0.05] bg-white dark:bg-[#16110F] dark:border-white/[0.08] p-6 sm:p-7 flex flex-col justify-between cursor-pointer"
         >
           <div className="flex items-center justify-between gap-2">
             <span className="text-base sm:text-[17px] font-semibold text-[#18181B] dark:text-neutral-100">
@@ -676,11 +654,9 @@ export function DashboardView() {
       </div>
 
       {/* SECTION 2: OVERVIEW SECTION PLACED DIRECTLY UNDER ALL THE CARDS — DEFINED BY SUBMISSION & CONVERSION */}
-      <motion.div
-        whileHover={{ y: -2 }}
-        transition={{ duration: 0.2 }}
+      <div
         data-testid="dashboard-overview-section"
-        className="crosx-bento-item crosx-bento-card rounded-[28px] border border-black/[0.05] bg-white dark:bg-[#16110F] dark:border-white/[0.08] p-6 sm:p-8 flex flex-col justify-between"
+        className="crosx-bento-card rounded-[28px] border border-black/[0.05] bg-white dark:bg-[#16110F] dark:border-white/[0.08] p-6 sm:p-8 flex flex-col justify-between"
       >
         {/* Card Header: Overview defined by Submission & Conversion */}
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
@@ -959,14 +935,12 @@ export function DashboardView() {
             </BarChart>
           </ResponsiveContainer>
         </div>
-      </motion.div>
+      </div>
 
       {/* SECTION 3: REVENUE PERFORMANCE (Full-Width Recharts Multi-Vertical Scatter Graphics Chart) */}
-      <motion.div
-        whileHover={{ y: -2 }}
-        transition={{ duration: 0.2 }}
+      <div
         data-testid="dashboard-revenue-performance"
-        className="crosx-bento-item crosx-bento-card rounded-[28px] border border-black/[0.04] bg-white dark:bg-[#16110F] dark:border-white/[0.08] p-6 sm:p-8 flex flex-col justify-between"
+        className="crosx-bento-card rounded-[28px] border border-black/[0.04] bg-white dark:bg-[#16110F] dark:border-white/[0.08] p-6 sm:p-8 flex flex-col justify-between"
       >
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
           <div>
@@ -1168,14 +1142,12 @@ export function DashboardView() {
             })}
           </div>
         )}
-      </motion.div>
+      </div>
 
       {/* SECTION 4: AUTHENTICATION ACTIVITY LOG MODULE (Last 5 Successful & Failed Login Attempts with Timestamps & Device Identifiers) */}
-      <motion.div
-        whileHover={{ y: -2 }}
-        transition={{ duration: 0.2 }}
+      <div
         data-testid="dashboard-auth-activity-log"
-        className="crosx-bento-item crosx-bento-card rounded-[28px] border border-black/[0.05] bg-white dark:bg-[#16110F] dark:border-white/[0.08] p-6 sm:p-8"
+        className="crosx-bento-card rounded-[28px] border border-black/[0.05] bg-white dark:bg-[#16110F] dark:border-white/[0.08] p-6 sm:p-8"
       >
         {/* Header Bar */}
         <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-4 pb-5 border-b border-black/[0.05] dark:border-white/[0.07]">
@@ -1447,7 +1419,7 @@ export function DashboardView() {
             </div>
           </div>
         )}
-      </motion.div>
+      </div>
     </div>
   );
 }

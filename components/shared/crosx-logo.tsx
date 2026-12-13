@@ -5,12 +5,14 @@ interface CrosXLogoProps {
   className?: string;
   compact?: boolean;
   onDarkHero?: boolean;
+  showPlatformSubtitle?: boolean;
 }
 
 export function CrosXLogo({
   className,
   compact = false,
   onDarkHero = false,
+  showPlatformSubtitle = false,
 }: CrosXLogoProps) {
   return (
     <div
@@ -19,41 +21,52 @@ export function CrosXLogo({
         className
       )}
     >
-      <div
-        className={cn(
-          'relative flex h-9 w-9 items-center justify-center rounded-xl transition-transform duration-200',
-          onDarkHero
-            ? 'bg-white/14 text-white ring-1 ring-white/25 backdrop-blur-md'
-            : 'bg-gradient-to-br from-[#9E0B09] via-[#D92D10] to-[#F9631E] text-white shadow-sm'
+      <div className="relative flex h-9.5 w-9.5 items-center justify-center shrink-0">
+        {onDarkHero ? (
+          /* eslint-disable-next-line @next/next/no-img-element */
+          <img
+            src="/assets/crosx-logo-light.png"
+            alt="CrosX Campaign Platform Logo"
+            className="h-9 w-9 object-contain drop-shadow-[0_2px_8px_rgba(0,0,0,0.35)]"
+          />
+        ) : (
+          <>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src="/assets/crosx-logo-transparent.png"
+              alt="CrosX Campaign Platform Logo"
+              className="h-9 w-9 object-contain dark:hidden"
+            />
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src="/assets/crosx-logo-light.png"
+              alt="CrosX Campaign Platform Logo"
+              className="hidden h-9 w-9 object-contain dark:block"
+            />
+          </>
         )}
-      >
-        {/* Sharp geometric apex monogram matching the reference design */}
-        <svg
-          viewBox="0 0 28 28"
-          fill="none"
-          className="h-5 w-5"
-          aria-hidden="true"
-        >
-          <path
-            d="M14 4L4.5 23.5H9.6L14 13.8L18.4 23.5H23.5L14 4Z"
-            fill="currentColor"
-          />
-          <path
-            d="M11.4 19.2L14 13.8L16.6 19.2H11.4Z"
-            fill="currentColor"
-            fillOpacity="0.35"
-          />
-        </svg>
       </div>
       {!compact && (
-        <span
-          className={cn(
-            'text-[17px] font-semibold tracking-tight whitespace-nowrap',
-            onDarkHero ? 'text-white' : 'text-[#111111] dark:text-white'
+        <div className="flex flex-col leading-none text-left">
+          <span
+            className={cn(
+              'text-[17px] font-bold tracking-tight whitespace-nowrap',
+              onDarkHero ? 'text-white' : 'text-[#111111] dark:text-white'
+            )}
+          >
+            CrosX
+          </span>
+          {showPlatformSubtitle && (
+            <span
+              className={cn(
+                'mt-0.5 text-[10px] font-medium tracking-wide whitespace-nowrap',
+                onDarkHero ? 'text-white/75' : 'text-neutral-500 dark:text-neutral-400'
+              )}
+            >
+              Campaign Platform
+            </span>
           )}
-        >
-          CrosX
-        </span>
+        </div>
       )}
     </div>
   );
