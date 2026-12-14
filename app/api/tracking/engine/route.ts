@@ -33,6 +33,20 @@ const TRANSPARENT_1X1_GIF = Buffer.from(
   'base64'
 );
 
+const PUBLIC_POSTBACK_CORS_HEADERS: Record<string, string> = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type, Accept, X-CrosX-Signature',
+  'Access-Control-Max-Age': '86400',
+};
+
+export async function OPTIONS() {
+  return new NextResponse(null, {
+    status: 204,
+    headers: PUBLIC_POSTBACK_CORS_HEADERS,
+  });
+}
+
 const TrackingPostBodySchema = z
   .object({
     action: z.string().trim().max(64).optional(),
@@ -43,6 +57,8 @@ const TrackingPostBodySchema = z
     campaign_id: z.string().trim().max(128).optional(),
     offerId: z.string().trim().max(128).optional(),
     offer_id: z.string().trim().max(128).optional(),
+    camp_id: z.string().trim().max(128).optional(),
+    campId: z.string().trim().max(128).optional(),
     clickId: z.string().trim().max(128).optional(),
     click_id: z.string().trim().max(128).optional(),
     clickid: z.string().trim().max(128).optional(),
@@ -71,6 +87,7 @@ const TrackingPostBodySchema = z
     tx_id: z.string().trim().max(128).optional(),
     transaction_id: z.string().trim().max(128).optional(),
     txid: z.string().trim().max(128).optional(),
+    txnid: z.string().trim().max(128).optional(),
     offerCode: z.string().trim().max(128).optional(),
     offer_code: z.string().trim().max(128).optional(),
     callbackUrl: z.string().trim().max(512).optional(),
@@ -78,6 +95,7 @@ const TrackingPostBodySchema = z
     sourceIp: z.string().trim().max(64).optional(),
     clientIp: z.string().trim().max(64).optional(),
     client_ip: z.string().trim().max(64).optional(),
+    click_ip: z.string().trim().max(64).optional(),
     ip: z.string().trim().max(64).optional(),
     ipAddress: z.string().trim().max(64).optional(),
     timestamp: z.union([z.string(), z.number()]).optional(),
@@ -138,6 +156,11 @@ export async function GET(req: NextRequest) {
           : 'postback_ingest';
     const rl = await enforceUpstashDistributedRateLimit(meta.ip, bucket);
     const rlHeaders = buildRateLimitResponseHeaders(rl);
+    const isAuthenticatedAction = action === 'telemetry' || action === 'status';
+    const responseHeaders = isAuthenticatedAction
+      ? rlHeaders
+      : { ...PUBLIC_POSTBACK_CORS_HEADERS, ...rlHeaders };
+
     if (!rl.allowed) {
       return NextResponse.json(
         {
@@ -145,7 +168,7 @@ export async function GET(req: NextRequest) {
           error: rl.reason,
           securityShield: 'RATE_LIMIT_OR_DDOS_QUARANTINE',
         },
-        { status: 429, headers: rlHeaders }
+        { status: 429, headers: responseHeaders }
       );
     }
 
@@ -159,7 +182,7 @@ export async function GET(req: NextRequest) {
           threatCategory: wafCheck.threatCategory,
           securityShield: 'WAF_BLOCKED',
         },
-        { status: 403, headers: rlHeaders }
+        { status: 403, headers: responseHeaders }
       );
     }
 
@@ -199,7 +222,7 @@ export async function GET(req: NextRequest) {
           redirectUrl: clickResult.redirectUrl,
           clientContext: meta,
         },
-        { status: clickResult.statusCode, headers: rlHeaders }
+        { status: clickResult.statusCode, headers: responseHeaders }
       );
     }
 
@@ -252,7 +275,7 @@ export async function GET(req: NextRequest) {
       return new NextResponse(TRANSPARENT_1X1_GIF, {
         status: 200,
         headers: {
-          ...rlHeaders,
+          ...responseHeaders,
           'Content-Type': 'image/gif',
           'Cache-Control':
             'no-store, no-cache, must-revalidate, proxy-revalidate',
@@ -326,7 +349,12 @@ export async function GET(req: NextRequest) {
         sp.get('aff_click_id') ||
         sp.get('c') ||
         undefined,
-      offerId: sp.get('offer_id') || sp.get('offerId') || undefined,
+      offerId:
+        sp.get('offer_id') ||
+        sp.get('offerId') ||
+        sp.get('camp_id') ||
+        sp.get('campId') ||
+        undefined,
       campaignId: sp.get('campaign_id') || sp.get('campaignId') || undefined,
       event:
         sp.get('event') ||
@@ -341,6 +369,7 @@ export async function GET(req: NextRequest) {
         sp.get('txn_id') ||
         sp.get('tx_id') ||
         sp.get('txnId') ||
+        sp.get('txnid') ||
         sp.get('transaction_id') ||
         sp.get('txid') ||
         undefined,
@@ -360,7 +389,8 @@ export async function GET(req: NextRequest) {
       offerCode: sp.get('offer_code') || sp.get('offerCode') || undefined,
       callbackUrl: sp.get('callback_url') || sp.get('callbackUrl') || undefined,
       ip: meta.ip,
-      clientIp: sp.get('ip') || sp.get('client_ip') || undefined,
+      clientIp:
+        sp.get('ip') || sp.get('client_ip') || sp.get('click_ip') || undefined,
       timestamp: sp.get('timestamp') || sp.get('ts') || undefined,
       enforceIpWhitelist:
         enforceIpParam === '1'
@@ -382,13 +412,13 @@ export async function GET(req: NextRequest) {
         protocol,
         ...postbackResult,
       },
-      { status: postbackResult.statusCode, headers: rlHeaders }
+      { status: postbackResult.statusCode, headers: responseHeaders }
     );
   } catch (err) {
     if (err instanceof UpstashConfigurationError) {
       return NextResponse.json(
         { ok: false, error: err.message },
-        { status: err.statusCode }
+        { status: err.statusCode, headers: PUBLIC_POSTBACK_CORS_HEADERS }
       );
     }
     return NextResponse.json(
@@ -396,7 +426,7 @@ export async function GET(req: NextRequest) {
         ok: false,
         error: 'Failed to process GET tracking request.',
       },
-      { status: 500 }
+      { status: 500, headers: PUBLIC_POSTBACK_CORS_HEADERS }
     );
   }
 }
@@ -438,7 +468,10 @@ export async function POST(req: NextRequest) {
               : 'postback_ingest';
 
     const rl = await enforceUpstashDistributedRateLimit(meta.ip, bucket);
-    const rlHeaders = buildRateLimitResponseHeaders(rl);
+    const rlHeaders = {
+      ...PUBLIC_POSTBACK_CORS_HEADERS,
+      ...buildRateLimitResponseHeaders(rl),
+    };
     if (!rl.allowed) {
       return NextResponse.json(
         {
@@ -577,8 +610,8 @@ export async function POST(req: NextRequest) {
             )
           : undefined,
       offerId:
-        body.offerId || body.offer_id
-          ? String(body.offerId || body.offer_id)
+        body.offerId || body.offer_id || body.camp_id || body.campId
+          ? String(body.offerId || body.offer_id || body.camp_id || body.campId)
           : undefined,
       campaignId:
         body.campaignId || body.campaign_id
@@ -604,6 +637,7 @@ export async function POST(req: NextRequest) {
         body.txId ||
         body.txnId ||
         body.txn_id ||
+        body.txnid ||
         body.tx_id ||
         body.transaction_id ||
         body.txid
@@ -611,6 +645,7 @@ export async function POST(req: NextRequest) {
               body.txId ||
                 body.txnId ||
                 body.txn_id ||
+                body.txnid ||
                 body.tx_id ||
                 body.transaction_id ||
                 body.txid
@@ -654,8 +689,8 @@ export async function POST(req: NextRequest) {
           : undefined,
       ip: body.sourceIp ? String(body.sourceIp) : meta.ip,
       clientIp:
-        body.clientIp || body.client_ip || body.ip
-          ? String(body.clientIp || body.client_ip || body.ip)
+        body.clientIp || body.client_ip || body.click_ip || body.ip
+          ? String(body.clientIp || body.client_ip || body.click_ip || body.ip)
           : undefined,
       timestamp: body.timestamp ?? body.ts,
       enforceIpWhitelist:
@@ -686,7 +721,7 @@ export async function POST(req: NextRequest) {
     if (err instanceof UpstashConfigurationError) {
       return NextResponse.json(
         { ok: false, error: err.message },
-        { status: err.statusCode }
+        { status: err.statusCode, headers: PUBLIC_POSTBACK_CORS_HEADERS }
       );
     }
     return NextResponse.json(
@@ -694,7 +729,7 @@ export async function POST(req: NextRequest) {
         ok: false,
         error: 'Invalid tracking engine request payload.',
       },
-      { status: 400 }
+      { status: 400, headers: PUBLIC_POSTBACK_CORS_HEADERS }
     );
   }
 }
