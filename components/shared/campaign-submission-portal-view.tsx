@@ -923,6 +923,7 @@ export function CampaignSubmissionPortalView({
                     {/* Step-by-Step Campaign Process & Custom Warning Notice */}
                     <CampaignProcessGuide
                       campaign={resolvedCampaign}
+                      userPayoutInr={userRewardInr}
                       heading="How Your Cashback Works"
                     />
                   </div>

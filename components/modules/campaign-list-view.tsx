@@ -973,7 +973,9 @@ export function CampaignListView() {
               key: 'confirmed',
               label: 'Confirmed Ledger Events',
               value: String(
-                campaignConversions.filter((c) => c.status === 'approved').length
+                campaignConversions.filter(
+                  (c) => c.status === 'approved' && c.isPayableEvent !== false
+                ).length
               ),
               valueClass: 'text-slate-900 dark:text-white',
             },

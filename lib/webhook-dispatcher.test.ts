@@ -163,6 +163,7 @@ test('End-to-end real-time outbound webhooks fire on conversion postbacks, campa
     name: 'Webhook Demat Offer',
     brand: 'CrosX Fin',
     category: 'Finance',
+    description: 'Webhook integration test campaign',
     status: 'active',
     startDate: '2026-01-01',
     endDate: '2027-01-01',

@@ -704,6 +704,13 @@ export function UserCampaignTrackerView({
                   <div className="rounded-2xl border border-neutral-200/80 bg-[#FAF9F6] p-4 sm:p-5">
                     <CampaignProcessGuide
                       campaign={selectedCampaign}
+                      userPayoutInr={
+                        trackerEvaluation?.applicablePayoutInr ??
+                        getCampaignUnitPayoutInINR(
+                          selectedCampaign,
+                          effectiveExchangeRates
+                        )
+                      }
                       heading="Campaign Step-by-Step Process"
                       compact
                     />

@@ -75,6 +75,7 @@ interface DataTableProps<T extends Record<string, unknown>> {
   isLoading?: boolean;
   error?: string | null;
   onRetry?: () => void;
+  onRefresh?: () => Promise<boolean | void> | void;
   enableStateSimulation?: boolean;
 }
 
@@ -110,8 +111,9 @@ export function DataTable<T extends Record<string, unknown>>({
   isLoading = false,
   error = null,
   onRetry,
+  onRefresh,
 }: DataTableProps<T>) {
-  const { settings } = useCrosXStore();
+  const { settings, refreshBackendState } = useCrosXStore();
   const [searchQuery, setSearchQuery] = useState('');
   const [activeFacets, setActiveFacets] = useState<Partial<Record<keyof T, string>>>({});
   const [datePreset, setDatePreset] = useState<'all' | 'today' | '7d' | '30d' | '90d'>('all');
@@ -313,12 +315,23 @@ export function DataTable<T extends Record<string, unknown>>({
             variant="outline"
             size="sm"
             aria-label="Refresh table telemetry"
-            onClick={() => {
+            onClick={async () => {
               setTableRefreshing(true);
-              window.setTimeout(() => {
+              try {
+                if (onRefresh) {
+                  await onRefresh();
+                  toast.success('Live records synchronized from database');
+                } else {
+                  const ok = await refreshBackendState();
+                  if (ok) {
+                    toast.success('Live records synchronized from database');
+                  } else {
+                    toast.error('Unable to refresh live records right now');
+                  }
+                }
+              } finally {
                 setTableRefreshing(false);
-                toast.success('Table telemetry synchronized');
-              }, 380);
+              }
             }}
             className="h-[2.875rem] px-[1.125rem] text-[0.9375rem] border-[0.5px] border-black/[0.03]"
           >

@@ -12,16 +12,71 @@ import {
   Save,
   Check,
   IndianRupee,
+  Database,
+  Trash2,
+  ChevronDown,
+  AlertTriangle,
+  ShieldAlert,
 } from 'lucide-react';
 import { useCrosXStore } from '@/lib/store-context';
+import type { DatabaseClearCategory } from '@/lib/mock-data';
 import type { SupportedCurrency } from '@/lib/crosx-logic';
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '@/components/ui/card';
 import { Button, MotionActionButton } from '@/components/ui/button';
 import { Input, Label } from '@/components/ui/input';
 import { ThemedSelect } from '@/components/ui/themed-select';
-import { Switch, Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/controls';
+import {
+  Switch,
+  Tabs,
+  TabsList,
+  TabsTrigger,
+  TabsContent,
+  DropdownMenu,
+  DropdownMenuTrigger,
+  DropdownMenuContent,
+  DropdownMenuCheckboxItem,
+  DropdownMenuSeparator,
+} from '@/components/ui/controls';
+import { ConfirmActionDialog } from '@/components/shared/confirm-action-dialog';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
+
+const DATABASE_CLEAR_OPTIONS: {
+  id: DatabaseClearCategory;
+  label: string;
+  description: string;
+}[] = [
+  {
+    id: 'postback',
+    label: 'Postback',
+    description:
+      'Outbound webhooks, delivery history, IP whitelist rules, and global postback config reset.',
+  },
+  {
+    id: 'submission',
+    label: 'Submission',
+    description:
+      'All user intake submissions and submission attribution references.',
+  },
+  {
+    id: 'conversion',
+    label: 'Conversion',
+    description:
+      'All conversion records, tracked clicks, and reconciled campaign conversion/revenue metrics.',
+  },
+  {
+    id: 'authentication',
+    label: 'Authentication',
+    description:
+      'Login attempt history, activity logs, API keys, and other sessions (your admin account stays intact).',
+  },
+  {
+    id: 'payment_revenue',
+    label: 'Payment & Revenue',
+    description:
+      'Payout payment records, advertiser billing invoices, and referral ledger records.',
+  },
+];
 
 const SETTLEMENT_CURRENCY_OPTIONS = [
   { label: 'INR (₹ · Indian Rupee — Default)', value: 'INR', description: 'Standardized reporting & payout currency' },
@@ -31,9 +86,61 @@ const SETTLEMENT_CURRENCY_OPTIONS = [
 ];
 
 export function SettingsView() {
-  const { settings, updateSettings } = useCrosXStore();
+  const {
+    settings,
+    updateSettings,
+    submissions,
+    conversions,
+    clicks,
+    outboundWebhooks,
+    webhookDeliveries,
+    ipWhitelist,
+    authActivityLogs,
+    apiKeys,
+    payments,
+    billings,
+    referrals,
+    clearDatabaseRecords,
+  } = useCrosXStore();
   const { resolvedTheme, setTheme } = useTheme();
   const [draft, setDraft] = useState(settings);
+  const [selectedClearCategories, setSelectedClearCategories] = useState<
+    DatabaseClearCategory[]
+  >([]);
+  const [confirmClearOpen, setConfirmClearOpen] = useState(false);
+  const [isClearingDb, setIsClearingDb] = useState(false);
+
+  const categoryRecordCounts: Record<DatabaseClearCategory, number> = {
+    postback:
+      outboundWebhooks.length + webhookDeliveries.length + ipWhitelist.length,
+    submission: submissions.length,
+    conversion: conversions.length + clicks.length,
+    authentication: authActivityLogs.length + apiKeys.length,
+    payment_revenue: payments.length + billings.length + referrals.length,
+  };
+
+  const toggleClearCategory = (cat: DatabaseClearCategory) => {
+    setSelectedClearCategories((prev) =>
+      prev.includes(cat) ? prev.filter((item) => item !== cat) : [...prev, cat]
+    );
+  };
+
+  const handleConfirmDatabaseClear = async () => {
+    if (selectedClearCategories.length === 0) return;
+    setIsClearingDb(true);
+    try {
+      const res = await clearDatabaseRecords(selectedClearCategories);
+      if (res.ok) {
+        toast.success(res.message);
+        setSelectedClearCategories([]);
+        setConfirmClearOpen(false);
+      } else {
+        toast.error(res.message || 'Unable to clear selected database records');
+      }
+    } finally {
+      setIsClearingDb(false);
+    }
+  };
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
@@ -79,6 +186,10 @@ export function SettingsView() {
           <TabsTrigger value="system" className="gap-1.5">
             <Cpu className="h-3.5 w-3.5" />
             <span>System Preferences</span>
+          </TabsTrigger>
+          <TabsTrigger value="database" className="gap-1.5">
+            <Database className="h-3.5 w-3.5" />
+            <span>Database Records</span>
           </TabsTrigger>
         </TabsList>
 
@@ -389,7 +500,214 @@ export function SettingsView() {
             </CardContent>
           </Card>
         </TabsContent>
+
+        {/* 6. CLEAR DATABASE RECORDS */}
+        <TabsContent value="database">
+          <Card className="border-rose-500/20">
+            <CardHeader>
+              <div className="flex items-center gap-2">
+                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-rose-500/10 text-rose-600 dark:text-rose-400">
+                  <Database className="h-4.5 w-4.5" />
+                </div>
+                <div>
+                  <CardTitle>Clear Your Database Records</CardTitle>
+                  <CardDescription>
+                    Select one or more operational data categories from the dropdown to permanently clear all stored database records for those modules.
+                  </CardDescription>
+                </div>
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-5 max-w-2xl">
+              <div className="rounded-2xl border border-amber-300/60 bg-amber-50/75 p-4 text-xs text-amber-950 dark:border-amber-500/25 dark:bg-amber-950/30 dark:text-amber-100 flex items-start gap-2.5">
+                <ShieldAlert className="h-4 w-4 text-amber-700 dark:text-amber-300 shrink-0 mt-0.5" />
+                <div className="space-y-1">
+                  <div className="font-semibold">
+                    Super Admin Permanent Deletion Control
+                  </div>
+                  <p className="leading-relaxed opacity-90">
+                    Clearing records deletes rows directly from your live database and immediately recalculates all dashboard KPIs. Your admin login credentials and campaign configurations remain safe.
+                  </p>
+                </div>
+              </div>
+
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <Label>Select Database Categories to Clear</Label>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSelectedClearCategories(
+                          DATABASE_CLEAR_OPTIONS.map((o) => o.id)
+                        )
+                      }
+                      className="text-[11px] font-semibold text-[#D92D10] hover:underline dark:text-[#FB7A24] cursor-pointer"
+                    >
+                      Select All
+                    </button>
+                    {selectedClearCategories.length > 0 && (
+                      <>
+                        <span className="text-slate-300 dark:text-slate-700">·</span>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedClearCategories([])}
+                          className="text-[11px] font-semibold text-slate-500 hover:underline dark:text-slate-400 cursor-pointer"
+                        >
+                          Clear Selection
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      data-testid="clear-db-category-dropdown"
+                      className="w-full justify-between h-12 rounded-2xl px-4 text-sm font-medium border border-black/[0.08] bg-[#FAF8F5] hover:bg-white dark:border-white/[0.12] dark:bg-[#1B1512]"
+                    >
+                      <span className="truncate">
+                        {selectedClearCategories.length === 0
+                          ? 'Choose categories (Postback, Submission, Conversion, Authentication, Payment & Revenue)...'
+                          : `${selectedClearCategories.length} selected: ${DATABASE_CLEAR_OPTIONS.filter(
+                              (o) => selectedClearCategories.includes(o.id)
+                            )
+                              .map((o) => o.label)
+                              .join(', ')}`}
+                      </span>
+                      <ChevronDown className="h-4 w-4 text-slate-500 shrink-0 ml-2" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent
+                    align="start"
+                    className="w-[var(--radix-dropdown-menu-trigger-width)] min-w-[280px] max-w-[92vw]"
+                  >
+                    {DATABASE_CLEAR_OPTIONS.map((opt) => (
+                      <DropdownMenuCheckboxItem
+                        key={opt.id}
+                        checked={selectedClearCategories.includes(opt.id)}
+                        onSelect={(e) => e.preventDefault()}
+                        onCheckedChange={() => toggleClearCategory(opt.id)}
+                        className="py-2.5 pr-3"
+                      >
+                        <div className="flex w-full items-center justify-between gap-2">
+                          <span className="font-semibold">{opt.label}</span>
+                          <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                            {categoryRecordCounts[opt.id]} rec
+                          </span>
+                        </div>
+                      </DropdownMenuCheckboxItem>
+                    ))}
+                    <DropdownMenuSeparator />
+                    <div className="flex items-center justify-between px-2.5 py-1.5 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSelectedClearCategories(
+                            DATABASE_CLEAR_OPTIONS.map((o) => o.id)
+                          )
+                        }
+                        className="font-semibold text-[#D92D10] hover:underline cursor-pointer"
+                      >
+                        Select all 5
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedClearCategories([])}
+                        className="font-medium text-slate-500 hover:underline cursor-pointer"
+                      >
+                        Reset
+                      </button>
+                    </div>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </div>
+
+              {/* Selected Scope Breakdown */}
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                {DATABASE_CLEAR_OPTIONS.map((opt) => {
+                  const isSelected = selectedClearCategories.includes(opt.id);
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => toggleClearCategory(opt.id)}
+                      className={cn(
+                        'rounded-2xl border p-3.5 text-left transition-all cursor-pointer',
+                        isSelected
+                          ? 'border-rose-500/60 bg-rose-500/[0.06] dark:border-rose-500/50 dark:bg-rose-500/10'
+                          : 'border-[#EDE8E0] bg-[#FAF7F2] hover:border-slate-300 dark:border-neutral-800 dark:bg-neutral-900/50'
+                      )}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-[#111111] dark:text-white">
+                          {opt.label}
+                        </span>
+                        <span
+                          className={cn(
+                            'rounded-full px-2 py-0.5 font-mono text-[10px] font-bold tabular-nums',
+                            isSelected
+                              ? 'bg-rose-600 text-white'
+                              : 'bg-white text-slate-600 border border-black/[0.06] dark:bg-neutral-800 dark:text-neutral-300'
+                          )}
+                        >
+                          {categoryRecordCounts[opt.id]}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-[11px] leading-relaxed text-[#71717A] dark:text-neutral-400">
+                        {opt.description}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-black/[0.06] dark:border-white/[0.08]">
+                <div className="inline-flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+                  <AlertTriangle className="h-3.5 w-3.5 text-rose-500" />
+                  <span>
+                    {selectedClearCategories.length === 0
+                      ? 'Select at least one option to enable deletion.'
+                      : `Ready to clear ${selectedClearCategories.length} selected database group(s).`}
+                  </span>
+                </div>
+                <Button
+                  type="button"
+                  variant="destructive"
+                  size="sm"
+                  data-testid="clear-db-records-btn"
+                  disabled={selectedClearCategories.length === 0 || isClearingDb}
+                  onClick={() => setConfirmClearOpen(true)}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span>
+                    {isClearingDb
+                      ? 'Clearing Database...'
+                      : 'Clear Selected Database Records'}
+                  </span>
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
+        </TabsContent>
       </Tabs>
+
+      <ConfirmActionDialog
+        open={confirmClearOpen}
+        onOpenChange={setConfirmClearOpen}
+        variant="danger"
+        title={`Clear ${selectedClearCategories.length} Database Categor${selectedClearCategories.length === 1 ? 'y' : 'ies'}?`}
+        description="All stored database records inside the selected categories will be permanently deleted and cannot be undone. Your admin login account and campaigns will remain preserved."
+        itemSummary={DATABASE_CLEAR_OPTIONS.filter((o) =>
+          selectedClearCategories.includes(o.id)
+        )
+          .map((o) => `${o.label} (${categoryRecordCounts[o.id]})`)
+          .join(' · ')}
+        confirmLabel={isClearingDb ? 'Clearing...' : 'Yes, Clear Selected Records'}
+        onConfirm={handleConfirmDatabaseClear}
+      />
     </div>
   );
 }

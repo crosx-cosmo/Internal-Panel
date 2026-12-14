@@ -61,6 +61,7 @@ export function ReportsView({ reportType }: ReportsViewProps) {
     clicks,
     conversions,
     referrals,
+    deleteSubmission,
     updateConversionStatus,
     deleteConversion,
     campaigns,
@@ -78,6 +79,11 @@ export function ReportsView({ reportType }: ReportsViewProps) {
     useState<ConversionRecord | null>(null);
   const [pendingConvAction, setPendingConvAction] = useState<{
     mode: 'reject' | 'delete';
+    ids: string[];
+    summary: string;
+    clear?: () => void;
+  } | null>(null);
+  const [pendingSubDelete, setPendingSubDelete] = useState<{
     ids: string[];
     summary: string;
     clear?: () => void;
@@ -101,11 +107,17 @@ export function ReportsView({ reportType }: ReportsViewProps) {
     [conversions]
   );
 
-  // O(1) lookup maps for campaigns & referrals (eliminates O(S*K) and O(S*F) render scans)
-  const campaignById = useMemo(
-    () => new Map(campaigns.map((c) => [c.id, c])),
-    [campaigns]
-  );
+  // O(1) lookup maps for campaigns & referrals (matches by both campaign id and offerId)
+  const campaignById = useMemo(() => {
+    const map = new Map<string, (typeof campaigns)[number]>();
+    for (const c of campaigns) {
+      map.set(c.id, c);
+      if (c.offerId) {
+        map.set(c.offerId, c);
+      }
+    }
+    return map;
+  }, [campaigns]);
 
   const referralByCampAndCode = useMemo(() => {
     const map = new Map<string, (typeof referrals)[number]>();
@@ -240,7 +252,7 @@ export function ReportsView({ reportType }: ReportsViewProps) {
   const campaignOptions = useMemo(
     () =>
       campaigns.map((c) => ({
-        label: `${c.id} · ${c.name}`,
+        label: `${c.offerId || c.id} · ${c.name}`,
         value: c.id,
       })),
     [campaigns]
@@ -265,9 +277,28 @@ export function ReportsView({ reportType }: ReportsViewProps) {
     return map;
   }, [clicks]);
 
-  // Submission Columns — 9-column order (Sub ID, Click ID, and Status removed from primary table; preserved in detail modal)
+  // Submission Columns — includes bulk selection, Offer ID binding, 1:1 status, and row Delete action
   const submissionColumns = useMemo<ColumnDef<SubmissionRecord>[]>(
     () => [
+      {
+        id: 'select',
+        header: ({ table }) => (
+          <Checkbox
+            aria-label="Select all submissions"
+            checked={table.getIsAllPageRowsSelected()}
+            onCheckedChange={(val) => table.toggleAllPageRowsSelected(!!val)}
+          />
+        ),
+        cell: ({ row }) => (
+          <Checkbox
+            aria-label={`Select submission ${row.original.id}`}
+            checked={row.getIsSelected()}
+            onCheckedChange={(val) => row.toggleSelected(!!val)}
+          />
+        ),
+        enableSorting: false,
+        enableHiding: false,
+      },
       // 1. Submission ID
       {
         accessorKey: 'id',
@@ -278,12 +309,16 @@ export function ReportsView({ reportType }: ReportsViewProps) {
           </span>
         ),
       },
-      // 2. Campaign
+      // 2. Campaign & Offer ID
       {
         accessorKey: 'campaignId',
         header: 'Campaign',
         cell: ({ row }) => {
-          const matchedCamp = campaignById.get(row.original.campaignId);
+          const matchedCamp =
+            campaignById.get(row.original.offerId || '') ||
+            campaignById.get(row.original.campaignId);
+          const primaryOfferId =
+            row.original.offerId || matchedCamp?.offerId || row.original.campaignId;
           return (
             <div className="flex items-center gap-2.5">
               <CampaignLogoCircle
@@ -297,7 +332,7 @@ export function ReportsView({ reportType }: ReportsViewProps) {
                   {row.original.campaignName}
                 </div>
                 <div className="font-mono text-[11px] text-slate-400">
-                  {row.original.campaignId} · {row.original.offerId || row.original.campaignId}
+                  Offer ID: {primaryOfferId}
                 </div>
               </div>
             </div>
@@ -508,6 +543,33 @@ export function ReportsView({ reportType }: ReportsViewProps) {
           );
         },
       },
+      // 11. Actions (Delete Submission)
+      {
+        id: 'actions',
+        header: 'Actions',
+        enableSorting: false,
+        cell: ({ row }) => {
+          const rec = row.original;
+          const details = getUnmaskedSubmissionDetails(rec);
+          return (
+            <MotionActionButton
+              type="button"
+              motionPreset="subtle"
+              data-testid={`delete-submission-${rec.id}`}
+              onClick={() =>
+                setPendingSubDelete({
+                  ids: [rec.id],
+                  summary: `${rec.id} · ${rec.campaignName} (${details.upiId || rec.leadEmail || rec.clickId})`,
+                })
+              }
+              className="inline-flex h-7 items-center gap-1 rounded-full border border-rose-500/30 bg-rose-500/10 px-2.5 text-[11px] font-semibold text-rose-700 hover:bg-rose-500/20 dark:text-rose-300 transition-colors cursor-pointer"
+            >
+              <Trash2 className="h-3 w-3" />
+              <span>Delete</span>
+            </MotionActionButton>
+          );
+        },
+      },
     ],
     [campaignById, conversions, oneToOneConversionMap, getUnmaskedSubmissionDetails]
   );
@@ -655,20 +717,27 @@ export function ReportsView({ reportType }: ReportsViewProps) {
           </span>
         ),
       },
-      // 2. Campaign & Client Offer ID
+      // 2. Campaign & Offer ID
       {
         accessorKey: 'campaignId',
         header: 'Campaign & Offer ID',
         cell: ({ row }) => {
           const rec = row.original;
-          const displayOfferId = rec.clientOfferId || rec.offerId || '—';
+          const matchedCamp =
+            campaignById.get(rec.offerId || '') || campaignById.get(rec.campaignId);
+          const primaryOfferId =
+            rec.offerId || matchedCamp?.offerId || rec.campaignId;
+          const hasDistinctClientOffer =
+            Boolean(rec.clientOfferId) &&
+            rec.clientOfferId?.toLowerCase() !== primaryOfferId.toLowerCase();
           return (
             <div>
               <div className="font-medium text-slate-900 dark:text-slate-100">
                 {rec.campaignName}
               </div>
               <div className="font-mono text-[11px] text-slate-400">
-                Campaign: {rec.campaignId} · Client Offer: {displayOfferId}
+                Offer ID: {primaryOfferId}
+                {hasDistinctClientOffer ? ` · Advertiser: ${rec.clientOfferId}` : ''}
               </div>
             </div>
           );
@@ -892,7 +961,7 @@ export function ReportsView({ reportType }: ReportsViewProps) {
         },
       },
     ],
-    [settings.exchangeRates, clickByToken, submissionByConversionId, getUnmaskedSubmissionDetails]
+    [campaignById, settings.exchangeRates, clickByToken, submissionByConversionId, getUnmaskedSubmissionDetails]
   );
 
   // Conversion CSV Export Columns (Includes full unmasked User UPI, Submitted Details, Referral UPI, Client Offer ID & postback macros)
@@ -1120,12 +1189,13 @@ export function ReportsView({ reportType }: ReportsViewProps) {
           columns={
             submissionColumns as unknown as ColumnDef<Record<string, unknown>, unknown>[]
           }
-          searchPlaceholder="Search UPI ID, submission ID, sub_id, template ID, IP, mobile, or email..."
+          searchPlaceholder="Search UPI ID, submission ID, offer ID, sub_id, template ID, IP, mobile, or email..."
           searchKeys={[
             'id',
             'clickId',
             'campaignName',
             'campaignId',
+            'offerId',
             'subId',
             'leadEmail',
             'referralId',
@@ -1142,6 +1212,19 @@ export function ReportsView({ reportType }: ReportsViewProps) {
           facets={[
             { key: 'campaignId', label: 'Campaign', options: campaignOptions },
             { key: 'source', label: 'Source', options: sourceOptions },
+          ]}
+          bulkActions={[
+            {
+              label: 'Delete Submission',
+              variant: 'destructive',
+              onExecute: (rows, clear) => {
+                setPendingSubDelete({
+                  ids: rows.map((r) => String(r.id)),
+                  summary: `${rows.length} selected submission(s)`,
+                  clear,
+                });
+              },
+            },
           ]}
         />
       )}
@@ -1237,8 +1320,8 @@ export function ReportsView({ reportType }: ReportsViewProps) {
                   />
                 </div>
                 <DialogDescription>
-                  {inspectingSubmission.campaignName} ({inspectingSubmission.campaignId} ·{' '}
-                  {inspectingSubmission.offerId})
+                  {inspectingSubmission.campaignName} · Offer ID:{' '}
+                  {inspectingSubmission.offerId || inspectingSubmission.campaignId}
                 </DialogDescription>
               </DialogHeader>
 
@@ -1406,7 +1489,22 @@ export function ReportsView({ reportType }: ReportsViewProps) {
                 })()}
               </div>
 
-              <DialogFooter className="flex-wrap gap-2">
+              <DialogFooter className="flex-wrap justify-between gap-2">
+                <Button
+                  size="sm"
+                  variant="destructive"
+                  onClick={() => {
+                    const target = inspectingSubmission;
+                    setInspectingSubmission(null);
+                    setPendingSubDelete({
+                      ids: [target.id],
+                      summary: `${target.id} · ${target.campaignName} (${target.clickId})`,
+                    });
+                  }}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span>Delete Submission</span>
+                </Button>
                 <Button
                   size="sm"
                   onClick={() => setInspectingSubmission(null)}
@@ -1435,7 +1533,8 @@ export function ReportsView({ reportType }: ReportsViewProps) {
                   <StatusIndicator status={inspectingConversion.status} />
                 </div>
                 <DialogDescription>
-                  {inspectingConversion.campaignName} ({inspectingConversion.campaignId})
+                  {inspectingConversion.campaignName} · Offer ID:{' '}
+                  {inspectingConversion.offerId || inspectingConversion.campaignId}
                 </DialogDescription>
               </DialogHeader>
 
@@ -1570,10 +1669,18 @@ export function ReportsView({ reportType }: ReportsViewProps) {
                       { label: 'Click ID (click_id / c)', value: inspectingConversion.clickId || '—' },
                       { label: 'Sub ID (sub_id / x)', value: inspectingConversion.subId || '—' },
                       {
-                        label: 'Client Offer ID (offer_id)',
-                        value: inspectingConversion.clientOfferId || inspectingConversion.offerId || '—',
+                        label: 'Offer ID (offer_id)',
+                        value: inspectingConversion.offerId || inspectingConversion.campaignId || '—',
                       },
-                      { label: 'Internal Campaign ID', value: inspectingConversion.campaignId || '—' },
+                      ...(inspectingConversion.clientOfferId &&
+                      inspectingConversion.clientOfferId !== inspectingConversion.offerId
+                        ? [
+                            {
+                              label: 'Advertiser Offer ID',
+                              value: inspectingConversion.clientOfferId,
+                            },
+                          ]
+                        : []),
                       { label: 'Matched Submission ID', value: inspectingConversion.submissionId || '—' },
                       { label: 'Conversion Event (event)', value: inspectingConversion.eventType || '—' },
                       { label: 'Transaction ID (txn_id)', value: inspectingConversion.txnId || '—' },
@@ -1655,6 +1762,32 @@ export function ReportsView({ reportType }: ReportsViewProps) {
           }
           pendingConvAction.clear?.();
           setPendingConvAction(null);
+        }}
+      />
+
+      {/* Confirmation Dialog for Delete Submission */}
+      <ConfirmActionDialog
+        open={!!pendingSubDelete}
+        onOpenChange={(open) => !open && setPendingSubDelete(null)}
+        variant="danger"
+        title={`Delete ${pendingSubDelete?.ids.length ?? 0} submission(s)?`}
+        description="This permanently deletes the selected submission record(s) from the database and recalculates campaign submission counts immediately."
+        itemSummary={pendingSubDelete?.summary}
+        confirmLabel="Delete Submission"
+        onConfirm={async () => {
+          if (!pendingSubDelete) return;
+          const targetIds = pendingSubDelete.ids;
+          const clearSelection = pendingSubDelete.clear;
+          setPendingSubDelete(null);
+          const ok = await deleteSubmission(targetIds);
+          if (ok) {
+            toast.success(
+              `Deleted ${targetIds.length} submission(s) permanently`
+            );
+            clearSelection?.();
+          } else {
+            toast.error('Unable to delete submission from database. Please retry.');
+          }
         }}
       />
     </div>

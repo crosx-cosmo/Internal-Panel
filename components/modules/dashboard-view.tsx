@@ -204,8 +204,20 @@ export function DashboardView() {
   const submissionConversionData = useMemo<SubmissionConversionPoint[]>(() => {
     const rawSeries =
       periodMode === 'Month'
-        ? buildMonthlySubmissionConversionSeries(submissions, conversions, 'Weekly')
-        : buildMonthlySubmissionConversionSeries(submissions, conversions, 'Monthly');
+        ? buildMonthlySubmissionConversionSeries(
+            submissions,
+            conversions,
+            'Weekly',
+            undefined,
+            campaigns
+          )
+        : buildMonthlySubmissionConversionSeries(
+            submissions,
+            conversions,
+            'Monthly',
+            undefined,
+            campaigns
+          );
 
     const scopedSeries =
       periodMode === 'Quarter'
@@ -255,7 +267,7 @@ export function DashboardView() {
         periodTitle: `${pt.month} Real Telemetry`,
       };
     });
-  }, [submissions, conversions, periodMode, activeClusterMonth]);
+  }, [submissions, conversions, campaigns, periodMode, activeClusterMonth]);
 
   const highlightedOverviewPoint = useMemo(() => {
     return (

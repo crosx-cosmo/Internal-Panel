@@ -214,13 +214,6 @@ export const SECTION_REQUIRED_PERMISSION: Record<
 };
 
 /**
- * Provisioned internal administrator accounts (zero hardcoded mock accounts).
- * Real administrator identities are verified against Supabase Auth (auth.users & public.admin_profiles)
- * or configured runtime environment credentials.
- */
-export const PROVISIONED_ADMIN_ACCOUNTS: ProvisionedAdminAccount[] = [];
-
-/**
  * Pure function: Check whether a given role has a specific permission.
  */
 export function roleHasPermission(

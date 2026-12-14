@@ -48,6 +48,7 @@ const PUBLIC_TRACKING_ACTIONS = new Set([
 
 const SUPER_ADMIN_ONLY_ACTIONS = new Set([
   'reset_store',
+  'clear_database_records',
   'create_api_key',
   'register_api_key',
   'revoke_api_key',
@@ -76,6 +77,7 @@ const ACTION_ACCESS_POLICY: Record<
   delete_tracker: { permission: 'tracker:write', apiKeyScope: 'tracker:write' },
   record_tracker_open: { permission: 'tracker:write', apiKeyScope: 'tracker:write' },
   update_submission_status: { permission: 'submissions:write', apiKeyScope: 'submissions:write' },
+  delete_submission: { permission: 'submissions:write', apiKeyScope: 'submissions:write' },
   update_conversion_status: { permission: 'conversions:write', apiKeyScope: 'conversions:write' },
   delete_conversion: { permission: 'conversions:write', apiKeyScope: 'conversions:write' },
   import_crm_conversions: { permission: 'conversions:write', apiKeyScope: 'conversions:write' },
@@ -157,11 +159,20 @@ export async function GET(req: NextRequest) {
 
     const rawSnapshot = await getBackendStateSnapshot();
     const snapshot = sanitizeSnapshotForRole(rawSnapshot, session.roleCode);
-    return NextResponse.json({
-      ok: true,
-      timestampUtc: new Date().toISOString(),
-      snapshot,
-    });
+    return NextResponse.json(
+      {
+        ok: true,
+        timestampUtc: new Date().toISOString(),
+        snapshot,
+      },
+      {
+        headers: {
+          'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
+          Pragma: 'no-cache',
+          Expires: '0',
+        },
+      }
+    );
   } catch (err) {
     if (
       err instanceof BackendDatabaseFetchError ||
@@ -386,12 +397,33 @@ export async function POST(req: NextRequest) {
               : undefined,
           upiId: payload.upiId ? String(payload.upiId) : undefined,
           subId: payload.subId ? String(payload.subId) : undefined,
+          source: payload.source ? String(payload.source) : undefined,
+          deviceId: payload.deviceId ? String(payload.deviceId) : undefined,
+          gaid: payload.gaid ? String(payload.gaid) : undefined,
           offerCode: payload.offerCode ? String(payload.offerCode) : undefined,
           callbackUrl: payload.callbackUrl
             ? String(payload.callbackUrl)
             : undefined,
-          ip: payload.ip ? String(payload.ip) : meta.ip,
-          enforceIpWhitelist: Boolean(payload.enforceIpWhitelist),
+          ip: payload.sourceIp ? String(payload.sourceIp) : meta.ip,
+          clientIp:
+            payload.clientIp || payload.ip
+              ? String(payload.clientIp || payload.ip)
+              : undefined,
+          timestamp:
+            typeof payload.timestamp === 'string' ||
+            typeof payload.timestamp === 'number'
+              ? payload.timestamp
+              : undefined,
+          providedSignature:
+            typeof payload.signature === 'string'
+              ? payload.signature
+              : typeof payload.sig === 'string'
+                ? payload.sig
+                : undefined,
+          enforceIpWhitelist:
+            typeof payload.enforceIpWhitelist === 'boolean'
+              ? payload.enforceIpWhitelist
+              : undefined,
         });
         return NextResponse.json(
           {

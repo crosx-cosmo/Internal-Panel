@@ -134,7 +134,10 @@ export async function POST(req: NextRequest) {
           ? String(body.offer_code || body.offerCode)
           : undefined,
       ip: meta.ip,
-      enforceIpWhitelist: Boolean(body.enforce_ip_whitelist),
+      enforceIpWhitelist:
+        typeof body.enforce_ip_whitelist === 'boolean'
+          ? body.enforce_ip_whitelist
+          : undefined,
     });
 
     return NextResponse.json(

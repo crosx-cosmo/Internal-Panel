@@ -583,13 +583,144 @@ export interface LedgerConversionLike {
   conversionId?: string;
   submissionId?: string;
   campaignId: string;
+  offerId?: string;
   clickId: string;
+  eventType?: string;
+  isPayableEvent?: boolean;
   status: string;
   revenue?: number;
   payout?: number;
   sourceCurrency?: string;
   exchangeRateToInr?: number;
   timestamp?: string;
+}
+
+/**
+ * Matches two records/campaigns by either canonical Campaign ID or Offer ID (case-insensitive).
+ * Ensures seamless attribution even when campaigns use unified Offer IDs (e.g. OFR-1) or legacy CMP-* IDs.
+ */
+export function isSameCampaignOrOffer(
+  a?: { id?: string | null; campaignId?: string | null; offerId?: string | null } | null,
+  b?: { id?: string | null; campaignId?: string | null; offerId?: string | null } | null
+): boolean {
+  if (!a || !b) return false;
+  const aKeys = [a.id, a.campaignId, a.offerId]
+    .map((v) => String(v || '').trim().toLowerCase())
+    .filter(Boolean);
+  const bKeys = [b.id, b.campaignId, b.offerId]
+    .map((v) => String(v || '').trim().toLowerCase())
+    .filter(Boolean);
+  if (aKeys.length === 0 || bKeys.length === 0) return false;
+  return aKeys.some((k) => bKeys.includes(k));
+}
+
+const EARLY_NON_PAYABLE_FUNNEL_EVENTS = new Set([
+  'install',
+  'app_install',
+  'complete_install',
+  'appinstall',
+  'first_open',
+  'app_open',
+  'open',
+  'launch',
+  'click',
+  'visit',
+  'impression',
+  'signup',
+  'sign_up',
+  'register',
+  'registration',
+  'user_register',
+  'otp',
+  'otp_verified',
+  'phone_verified',
+  'lead_submit',
+  'form_submit',
+  'initiated',
+  'started',
+  'pending_kyc',
+]);
+
+/**
+ * Checks whether an incoming postback/conversion event qualifies as the campaign's PAYABLE event.
+ * Non-payable intermediate funnel events (e.g. install / complete_install when payableEventId is
+ * a downstream transaction/KYC goal) return false so they NEVER inflate Revenue, Payout, or EPC.
+ */
+export function isPayableCampaignEvent(
+  eventIdentifier: string | null | undefined,
+  campaign?: Pick<CampaignRecord, 'payableEventId' | 'conversionEvents'> | null
+): boolean {
+  if (!campaign) return true;
+  const rawPayableId = (campaign.payableEventId || '').trim();
+  const events = Array.isArray(campaign.conversionEvents)
+    ? campaign.conversionEvents
+    : [];
+  if (!rawPayableId && events.length === 0) return true;
+
+  const incomingToken = normalizeAffiliateEventToken(eventIdentifier || '');
+  if (!incomingToken) return true;
+
+  const payableTargetToken = normalizeAffiliateEventToken(rawPayableId);
+  const payableTokens = new Set<string>();
+  if (payableTargetToken) payableTokens.add(payableTargetToken);
+
+  const nonPayableTokens = new Set<string>();
+  for (const ev of events) {
+    const evIdTok = normalizeAffiliateEventToken(ev.id || '');
+    const evIdentTok = normalizeAffiliateEventToken(ev.identifier || '');
+    const evNameTok = normalizeAffiliateEventToken(ev.name || '');
+    const matchesPayable =
+      !payableTargetToken ||
+      (evIdTok && evIdTok === payableTargetToken) ||
+      (evIdentTok && evIdentTok === payableTargetToken) ||
+      (evNameTok && evNameTok === payableTargetToken);
+    if (matchesPayable) {
+      if (evIdTok) payableTokens.add(evIdTok);
+      if (evIdentTok) payableTokens.add(evIdentTok);
+      if (evNameTok) payableTokens.add(evNameTok);
+    } else {
+      if (evIdTok) nonPayableTokens.add(evIdTok);
+      if (evIdentTok) nonPayableTokens.add(evIdentTok);
+      if (evNameTok) nonPayableTokens.add(evNameTok);
+    }
+  }
+
+  if (payableTokens.size === 0) return true;
+  if (payableTokens.has(incomingToken)) return true;
+
+  // If the incoming event matches an explicit non-payable funnel event on this campaign -> NOT payable
+  if (nonPayableTokens.has(incomingToken)) return false;
+
+  // If incoming is an early-funnel milestone (like install / complete_install / registration)
+  // while the campaign's payable event is NOT that milestone -> NOT payable!
+  if (EARLY_NON_PAYABLE_FUNNEL_EVENTS.has(incomingToken)) {
+    return false;
+  }
+
+  // Check substring/token match against the payable event tokens (e.g. "5_times_rs_100_upi" vs "5_times_100_upi_tx")
+  for (const pt of payableTokens) {
+    if (pt.length >= 4 && (incomingToken.includes(pt) || pt.includes(incomingToken))) {
+      return true;
+    }
+  }
+
+  // Generic final conversion aliases (conversion/sale/approved/purchase) qualify ONLY when
+  // the incoming event is not an early-funnel milestone.
+  const genericPayableAliases = new Set([
+    'conversion',
+    'sale',
+    'approved',
+    'default',
+    'purchase',
+    'goal',
+    'completed',
+    'complete',
+  ]);
+  if (genericPayableAliases.has(incomingToken)) {
+    return true;
+  }
+
+  return false;
 }
 
 /**
@@ -699,15 +830,37 @@ export function deduplicateSubmissions<T extends DeduplicatableSubmissionLike>(
 export function mapConversionsToSubmissionsOneToOne<
   TSub extends DeduplicatableSubmissionLike,
   TConv extends LedgerConversionLike
->(submissions: TSub[], conversions: TConv[]): Map<string, TConv> {
+>(
+  submissions: TSub[],
+  conversions: TConv[],
+  campaigns?: CampaignRecord[]
+): Map<string, TConv> {
   const result = new Map<string, TConv>();
   if (!Array.isArray(submissions) || !Array.isArray(conversions)) {
     return result;
   }
 
-  const approvedConversions = conversions.filter(
-    (c) => (c.status || '').toLowerCase() === 'approved'
-  );
+  const campaignLookup = new Map<string, CampaignRecord>();
+  if (Array.isArray(campaigns)) {
+    for (const camp of campaigns) {
+      if (camp.id) campaignLookup.set(camp.id.trim().toLowerCase(), camp);
+      if (camp.offerId) campaignLookup.set(camp.offerId.trim().toLowerCase(), camp);
+    }
+  }
+
+  const approvedConversions = conversions.filter((c) => {
+    if ((c.status || '').toLowerCase() !== 'approved') return false;
+    if (c.isPayableEvent === false) return false;
+    if (c.isPayableEvent !== true && campaignLookup.size > 0 && c.eventType) {
+      const matchedCamp =
+        campaignLookup.get((c.campaignId || '').trim().toLowerCase()) ||
+        campaignLookup.get((c.offerId || '').trim().toLowerCase());
+      if (matchedCamp && !isPayableCampaignEvent(c.eventType, matchedCamp)) {
+        return false;
+      }
+    }
+    return true;
+  });
   if (approvedConversions.length === 0 || submissions.length === 0) {
     return result;
   }
@@ -729,7 +882,7 @@ export function mapConversionsToSubmissionsOneToOne<
     return a.idx - b.idx;
   });
 
-  // O(S) hash indices: exact submissionId lookup + (campaignId::click/upi) inverted buckets
+  // O(S) hash indices: exact submissionId lookup + (campaignId/offerId::click/upi) inverted buckets
   const subById = new Map<string, TSub>();
   const subsByCampClick = new Map<string, TSub[]>();
   const pushBucket = (key: string, sub: TSub) => {
@@ -744,11 +897,20 @@ export function mapConversionsToSubmissionsOneToOne<
     const subUpi = String(sub.userData?.upi_id || '')
       .trim()
       .toLowerCase();
-    if (subClick && subClick !== '—') {
-      pushBucket(`${sub.campaignId}::${subClick}`, sub);
-    }
-    if (subUpi && subUpi !== subClick) {
-      pushBucket(`${sub.campaignId}::${subUpi}`, sub);
+    const subCampKeys = Array.from(
+      new Set(
+        [sub.campaignId, (sub as { offerId?: string }).offerId]
+          .map((v) => String(v || '').trim().toLowerCase())
+          .filter(Boolean)
+      )
+    );
+    for (const ck of subCampKeys) {
+      if (subClick && subClick !== '—') {
+        pushBucket(`${ck}::${subClick}`, sub);
+      }
+      if (subUpi && subUpi !== subClick) {
+        pushBucket(`${ck}::${subUpi}`, sub);
+      }
     }
   }
 
@@ -765,7 +927,7 @@ export function mapConversionsToSubmissionsOneToOne<
     }
   }
 
-  // Pass 2: O(C) amortized 1:1 match by (campaignId, clickId / UPI) via inverted bucket cursors
+  // Pass 2: O(C) amortized 1:1 match by (campaignId or offerId, clickId / UPI) via inverted bucket cursors
   const bucketCursor = new Map<string, number>();
   for (let i = 0; i < approvedConversions.length; i++) {
     const conv = approvedConversions[i];
@@ -774,20 +936,30 @@ export function mapConversionsToSubmissionsOneToOne<
     const convClick = (conv.clickId || '').trim().toLowerCase();
     if (!convClick || convClick === '—') continue;
 
-    const bucketKey = `${conv.campaignId}::${convClick}`;
-    const bucket = subsByCampClick.get(bucketKey);
-    if (!bucket) continue;
+    const convCampKeys = Array.from(
+      new Set(
+        [conv.campaignId, conv.offerId]
+          .map((v) => String(v || '').trim().toLowerCase())
+          .filter(Boolean)
+      )
+    );
+    for (const ck of convCampKeys) {
+      const bucketKey = `${ck}::${convClick}`;
+      const bucket = subsByCampClick.get(bucketKey);
+      if (!bucket) continue;
 
-    let cursor = bucketCursor.get(bucketKey) ?? 0;
-    while (cursor < bucket.length && result.has(bucket[cursor].id)) {
-      cursor++;
-    }
-    if (cursor < bucket.length) {
-      result.set(bucket[cursor].id, conv);
-      usedConvKeys.add(convKey);
-      bucketCursor.set(bucketKey, cursor + 1);
-    } else {
-      bucketCursor.set(bucketKey, cursor);
+      let cursor = bucketCursor.get(bucketKey) ?? 0;
+      while (cursor < bucket.length && result.has(bucket[cursor].id)) {
+        cursor++;
+      }
+      if (cursor < bucket.length) {
+        result.set(bucket[cursor].id, conv);
+        usedConvKeys.add(convKey);
+        bucketCursor.set(bucketKey, cursor + 1);
+        break;
+      } else {
+        bucketCursor.set(bucketKey, cursor);
+      }
     }
   }
 
@@ -805,13 +977,31 @@ export function reconcileCampaignMetricsFromLedger(
   rates: Record<string, number | undefined> = DEFAULT_EXCHANGE_RATES_TO_INR
 ): CampaignRecord[] {
   const dedupSubs = deduplicateSubmissions(submissions, conversions);
+  const campaignByKey = new Map<string, CampaignRecord>();
+  for (const camp of campaigns) {
+    if (camp.id) campaignByKey.set(camp.id.toLowerCase(), camp);
+    if (camp.offerId) campaignByKey.set(camp.offerId.toLowerCase(), camp);
+  }
+  const resolveCanonicalCampaignId = (rec: {
+    campaignId?: string;
+    offerId?: string;
+  }): string | null => {
+    const byCamp = rec.campaignId
+      ? campaignByKey.get(rec.campaignId.toLowerCase())
+      : undefined;
+    if (byCamp) return byCamp.id;
+    const byOffer = rec.offerId
+      ? campaignByKey.get(rec.offerId.toLowerCase())
+      : undefined;
+    if (byOffer) return byOffer.id;
+    return rec.campaignId || null;
+  };
+
   const subsByCampaign = new Map<string, number>();
   for (const sub of dedupSubs) {
-    if (!sub.campaignId) continue;
-    subsByCampaign.set(
-      sub.campaignId,
-      (subsByCampaign.get(sub.campaignId) || 0) + 1
-    );
+    const canonicalId = resolveCanonicalCampaignId(sub);
+    if (!canonicalId) continue;
+    subsByCampaign.set(canonicalId, (subsByCampaign.get(canonicalId) || 0) + 1);
   }
 
   const convStatsByCampaign = new Map<
@@ -820,7 +1010,19 @@ export function reconcileCampaignMetricsFromLedger(
   >();
   for (const conv of conversions) {
     if ((conv.status || '').toLowerCase() !== 'approved') continue;
-    const entry = convStatsByCampaign.get(conv.campaignId) || {
+    if (conv.isPayableEvent === false) continue;
+    const canonicalId = resolveCanonicalCampaignId(conv);
+    if (!canonicalId) continue;
+    const matchedCamp = campaignByKey.get(canonicalId.toLowerCase());
+    if (
+      conv.isPayableEvent !== true &&
+      matchedCamp &&
+      conv.eventType &&
+      !isPayableCampaignEvent(conv.eventType, matchedCamp)
+    ) {
+      continue;
+    }
+    const entry = convStatsByCampaign.get(canonicalId) || {
       count: 0,
       revenueInr: 0,
       payoutInr: 0,
@@ -840,7 +1042,7 @@ export function reconcileCampaignMetricsFromLedger(
     entry.count += 1;
     entry.revenueInr = roundPaise(entry.revenueInr + revInr);
     entry.payoutInr = roundPaise(entry.payoutInr + payInr);
-    convStatsByCampaign.set(conv.campaignId, entry);
+    convStatsByCampaign.set(canonicalId, entry);
   }
 
   return campaigns.map((camp) => {
@@ -902,12 +1104,21 @@ export function buildMonthlySubmissionConversionSeries(
   submissions: DeduplicatableSubmissionLike[],
   conversions: LedgerConversionLike[],
   periodMode: 'Monthly' | 'Weekly' | 'Yearly' = 'Monthly',
-  referenceDate: Date = new Date()
+  referenceDate: Date = new Date(),
+  campaigns?: CampaignRecord[]
 ): RealSubmissionConversionPoint[] {
   const dedupSubs = deduplicateSubmissions(submissions, conversions);
-  const approvedConvs = conversions.filter(
-    (c) => (c.status || '').toLowerCase() === 'approved'
-  );
+  const approvedConvs = conversions.filter((c) => {
+    if ((c.status || '').toLowerCase() !== 'approved') return false;
+    if (c.isPayableEvent === false) return false;
+    if (c.isPayableEvent !== true && campaigns && campaigns.length > 0 && c.eventType) {
+      const matchedCamp = campaigns.find((camp) => isSameCampaignOrOffer(camp, c));
+      if (matchedCamp && !isPayableCampaignEvent(c.eventType, matchedCamp)) {
+        return false;
+      }
+    }
+    return true;
+  });
 
   if (periodMode === 'Weekly') {
     const buckets: { key: string; label: string; submissions: number; conversions: number }[] = [];
@@ -1133,11 +1344,28 @@ export function calculateDashboardKPIs(
   let totalPayoutInr = 0;
 
   // When live conversion ledger is passed, compute conversions, revenue, and payout
-  // directly from approved conversions so rejecting or deleting a conversion updates
-  // every KPI immediately.
+  // directly from approved PAYABLE conversions so non-payable milestones (like install)
+  // never inflate Revenue, Payout, or EPC.
   if (Array.isArray(options?.conversions)) {
+    const campLookup = new Map<string, CampaignRecord>();
+    for (const c of campaigns) {
+      if (c.id) campLookup.set(c.id.toLowerCase(), c);
+      if (c.offerId) campLookup.set(c.offerId.toLowerCase(), c);
+    }
     for (const conv of options.conversions) {
       if ((conv.status || '').toLowerCase() !== 'approved') continue;
+      if (conv.isPayableEvent === false) continue;
+      const matchedCamp =
+        campLookup.get((conv.campaignId || '').toLowerCase()) ||
+        (conv.offerId ? campLookup.get(conv.offerId.toLowerCase()) : undefined);
+      if (
+        conv.isPayableEvent !== true &&
+        matchedCamp &&
+        conv.eventType &&
+        !isPayableCampaignEvent(conv.eventType, matchedCamp)
+      ) {
+        continue;
+      }
       const currency = (conv.sourceCurrency || 'INR') as SupportedCurrency;
       const rateOverride =
         currency === 'INR'
@@ -1485,8 +1713,10 @@ export interface ReferralRecord {
   referrerName: string;
   referrerId: string;
   referrerEmail: string;
+  referrerUpi?: string;
   referredUserName: string;
   referredUserEmail: string;
+  referredUpi?: string;
   referredUpiHash: string;
   sameUpiFlagged: boolean;
   linkedEventIdentifier: string;
@@ -2049,11 +2279,49 @@ const SINGLE_PASS_REDIRECT_MACRO_REGEX =
  * for consistent display across Campaign Creation, Submission (/l/[code]), Referral (/r/[code]),
  * and Universal Campaign Tracker (/track/campaign) surfaces.
  */
+/**
+ * Formats a user cashback payout amount cleanly (e.g. ₹100 or ₹150 or ₹15.50)
+ * and replaces any case-insensitive {PAYOUT} placeholder inside campaign step text.
+ * Avoids duplicate currency symbols when admin writes "₹{PAYOUT}" or "Rs.{PAYOUT}".
+ */
+export function interpolateCampaignStepPayout(
+  text: string,
+  userPayoutInr?: number | null
+): string {
+  if (!text || !/\{payout\}/i.test(text)) return text;
+  if (
+    typeof userPayoutInr !== 'number' ||
+    !Number.isFinite(userPayoutInr) ||
+    userPayoutInr < 0
+  ) {
+    return text;
+  }
+  const rounded = roundPaise(userPayoutInr);
+  const formattedNumber = Number.isInteger(rounded)
+    ? String(rounded)
+    : rounded.toFixed(2);
+  const formattedWithSymbol = `₹${formattedNumber}`;
+
+  // If the admin already typed ₹{PAYOUT} or Rs {PAYOUT} or INR {PAYOUT}, keep their prefix without doubling ₹
+  return text.replace(
+    /(₹\s*|Rs\.?\s*|INR\s*)?\{payout\}/gi,
+    (_match, prefix?: string) =>
+      prefix ? `${prefix}${formattedNumber}` : formattedWithSymbol
+  );
+}
+
 export function resolveCampaignProcessAndWarning(
   campaign?: Pick<
     CampaignRecord,
     'name' | 'brand' | 'processSteps' | 'warningNotice' | 'payableEventId' | 'conversionEvents'
-  > | null
+  > & {
+    payoutAmount?: number;
+    currency?: SupportedCurrency;
+    exchangeRateToInr?: number;
+  } | null,
+  options?: {
+    userPayoutInr?: number | null;
+  }
 ): {
   steps: string[];
   warningNotice: string;
@@ -2067,14 +2335,34 @@ export function resolveCampaignProcessAndWarning(
       .trim()
       .slice(0, maxLen);
 
+  let resolvedPayoutInr: number | null =
+    typeof options?.userPayoutInr === 'number' &&
+    Number.isFinite(options.userPayoutInr) &&
+    options.userPayoutInr >= 0
+      ? options.userPayoutInr
+      : null;
+
+  if (resolvedPayoutInr === null && campaign && typeof campaign.payoutAmount === 'number') {
+    const rate =
+      campaign.currency && campaign.currency !== 'INR'
+        ? campaign.exchangeRateToInr || DEFAULT_EXCHANGE_RATES_TO_INR[campaign.currency] || 1
+        : 1;
+    resolvedPayoutInr = roundPaise(campaign.payoutAmount * rate);
+  }
+
   const customSteps = Array.isArray(campaign?.processSteps)
     ? campaign.processSteps
-        .map((s) => cleanLine(String(s || ''), 280))
+        .map((s) =>
+          interpolateCampaignStepPayout(cleanLine(String(s || ''), 280), resolvedPayoutInr)
+        )
         .filter((s) => s.length > 0)
         .slice(0, 12)
     : [];
 
-  const customWarning = cleanLine(campaign?.warningNotice || '', 600);
+  const customWarning = interpolateCampaignStepPayout(
+    cleanLine(campaign?.warningNotice || '', 600),
+    resolvedPayoutInr
+  );
   const brandLabel = cleanLine(campaign?.brand || campaign?.name || 'the offer partner', 80);
   const eventLabel = campaign
     ? resolveCampaignEventDisplayName(campaign as CampaignRecord, campaign.payableEventId)
@@ -2624,6 +2912,7 @@ export interface UnifiedPostbackEvaluationResult {
   idempotencyKey: string;
   duplicateBlocked: boolean;
   capExceededBlocked: boolean;
+  isPayableEvent: boolean;
   payoutIssuedInr: number;
   resolvedClickIp: string;
   validationErrors: string[];
@@ -2777,21 +3066,28 @@ export function evaluateUnifiedPostbackEvent(
     );
   }
 
-  // 7. Contractual Payout & Advertiser Payout with Automatic Campaign Fallback
+  // 7. Payable Event Qualification + Contractual & Advertiser Payout with Automatic Campaign Fallback
+  const eventIsPayable = isPayableCampaignEvent(cleanEvent, campaign);
   const validClientPayout = parseOptionalPayoutParam(req.payout);
-  const contractualPayoutInr = campaign
+  const baseContractualPayoutInr = campaign
     ? getCampaignUnitPayoutInINR(campaign, rates)
     : roundPaise(validClientPayout ?? 0);
 
   const campaignAdvertiserPayoutInr = campaign
     ? getCampaignAdvertiserPayoutInINR(campaign, rates)
-    : contractualPayoutInr;
+    : baseContractualPayoutInr;
 
   const payoutDefaultedFromCampaign =
     validClientPayout === undefined || validClientPayout <= 0;
-  const advertiserPayoutInr = payoutDefaultedFromCampaign
-    ? campaignAdvertiserPayoutInr
-    : validClientPayout;
+
+  // Non-payable funnel events (e.g. install when payableEventId is a downstream KYC/transaction goal)
+  // are tracked for visibility with ₹0 payout and ₹0 revenue so EPC & Revenue remain 100% accurate.
+  const contractualPayoutInr = eventIsPayable ? baseContractualPayoutInr : 0;
+  const advertiserPayoutInr = eventIsPayable
+    ? payoutDefaultedFromCampaign
+      ? campaignAdvertiserPayoutInr
+      : validClientPayout
+    : 0;
 
   const clientSuppliedPayoutIgnored =
     req.mode === 'production' &&
@@ -2810,7 +3106,7 @@ export function evaluateUnifiedPostbackEvent(
   const conversionStatus: 'approved' | 'pending' | 'chargeback' =
     req.status === 'rejected'
       ? 'chargeback'
-      : req.status === 'pending'
+      : req.status === 'pending' || !eventIsPayable
       ? 'pending'
       : 'approved';
 
@@ -2833,9 +3129,12 @@ export function evaluateUnifiedPostbackEvent(
     ? 'Dispatched'
     : 'Delivered';
 
-  // Simulation mode NEVER issues real payouts
+  // Simulation mode & non-payable milestones NEVER issue real payouts
   const payoutIssuedInr =
-    ok && req.mode === 'production' && conversionStatus === 'approved'
+    ok &&
+    req.mode === 'production' &&
+    eventIsPayable &&
+    conversionStatus === 'approved'
       ? contractualPayoutInr
       : 0;
 
@@ -2847,6 +3146,7 @@ export function evaluateUnifiedPostbackEvent(
     idempotencyKey,
     duplicateBlocked: duplicateConversion,
     capExceededBlocked: capExceeded,
+    isPayableEvent: eventIsPayable,
     payoutIssuedInr,
     resolvedClickIp,
     validationErrors,
@@ -3033,9 +3333,10 @@ export function evaluateSubmissionLifecycle(
  * are displayed. Excludes unconfirmed 'pending' or 'Failed' tracking attempts.
  */
 export function filterConfirmedConversionLedger<
-  T extends { status: string; trackingStatus?: string }
+  T extends { status: string; trackingStatus?: string; isPayableEvent?: boolean }
 >(conversions: T[]): T[] {
   return conversions.filter((conv) => {
+    if (conv.isPayableEvent === false) return false;
     const statusLower = (conv.status || '').toLowerCase();
     const trackingLower = (conv.trackingStatus || '').toLowerCase();
     if (statusLower === 'pending' || statusLower === 'failed') return false;
@@ -4283,15 +4584,16 @@ export function evaluateUniversalCampaignTracker(
       : normalizedUpi;
   const resolvedSubId = userSubmission.subId || 'direct';
 
-  // Strict 1:1 approved conversion mapping for this submission
+  // Strict 1:1 approved payable conversion mapping for this submission
   const oneToOneMap = mapConversionsToSubmissionsOneToOne(
     dedupSubs,
-    context.conversions
+    context.conversions,
+    context.campaigns
   );
   const approvedConversion = oneToOneMap.get(userSubmission.id);
   const rejectedConversion = !approvedConversion
     ? context.conversions.find((c) => {
-        if (c.campaignId !== campaign.id) return false;
+        if (!isSameCampaignOrOffer(c, campaign)) return false;
         const st = (c.status || '').toLowerCase();
         if (st !== 'rejected' && st !== 'chargeback') return false;
         if (c.submissionId && c.submissionId === userSubmission.id) return true;
@@ -4307,7 +4609,7 @@ export function evaluateUniversalCampaignTracker(
 
   // Match payment strictly through the user's approved conversion or normalizedUpi
   const userPayment = context.payments.find((p) => {
-    if (p.campaignId !== campaign.id || p.recipientType !== 'User') return false;
+    if (!isSameCampaignOrOffer(p, campaign) || p.recipientType !== 'User') return false;
     if (
       approvedConversion &&
       p.relatedConversionId.toLowerCase() ===
@@ -4651,6 +4953,7 @@ export function evaluateUniversalReferralTracker(
     submissions: {
       id: string;
       campaignId: string;
+      offerId?: string;
       clickId?: string;
       subId?: string;
       leadEmail?: string;
@@ -4666,6 +4969,7 @@ export function evaluateUniversalReferralTracker(
       submissionId?: string;
       clickId: string;
       campaignId: string;
+      offerId?: string;
       clientOfferId?: string;
       txnId?: string;
       signature?: string;
@@ -4673,6 +4977,7 @@ export function evaluateUniversalReferralTracker(
       deviceId?: string;
       gaid?: string;
       eventType?: string;
+      isPayableEvent?: boolean;
       status: string;
       timestamp: string;
     }[];
@@ -4801,7 +5106,7 @@ export function evaluateUniversalReferralTracker(
     .toLowerCase();
 
   const matchingReferrals = context.referrals.filter((r) => {
-    if (r.campaignId !== campaign.id) return false;
+    if (!isSameCampaignOrOffer(r, campaign)) return false;
     const matchesHashInId = (r.referrerId || '')
       .toLowerCase()
       .includes(refHashPrefix);
@@ -4831,7 +5136,8 @@ export function evaluateUniversalReferralTracker(
   );
   const oneToOneConvMap = mapConversionsToSubmissionsOneToOne(
     dedupSubs,
-    context.conversions || []
+    context.conversions || [],
+    context.campaigns
   );
 
   const authorizedRecords: AuthorizedReferralTrackerRecordView[] = [];
@@ -4853,7 +5159,7 @@ export function evaluateUniversalReferralTracker(
     const notesRawUpi = notesClickMatch?.[1]?.trim().toLowerCase() || '';
 
     const linkedSub = dedupSubs.find((s) => {
-      if (s.campaignId !== campaign.id) return false;
+      if (!isSameCampaignOrOffer(s, campaign)) return false;
       if (s.referralId && s.referralId === ref.id) return true;
       if (s.referralId && s.referralId === ref.referrerId) {
         const subHash = String(s.userData?.upi_hash || '');
@@ -4886,13 +5192,21 @@ export function evaluateUniversalReferralTracker(
           `${(ref.referredUserName || 'us').replace(/[^a-zA-Z0-9]/g, '').slice(0, 2) || 'us'}xxxx@upi`
         );
 
-    // 1:1 approved conversion matching
+    // 1:1 approved payable conversion matching
     const approvedConv =
       (linkedSub ? oneToOneConvMap.get(linkedSub.id) : undefined) ||
       (!linkedSub
         ? (context.conversions || []).find((c) => {
-            if (c.campaignId !== campaign.id) return false;
+            if (!isSameCampaignOrOffer(c, campaign)) return false;
             if ((c.status || '').toLowerCase() !== 'approved') return false;
+            if (c.isPayableEvent === false) return false;
+            if (
+              c.isPayableEvent !== true &&
+              c.eventType &&
+              !isPayableCampaignEvent(c.eventType, campaign)
+            ) {
+              return false;
+            }
             const convClick = (c.clickId || '').trim().toLowerCase();
             return Boolean(resolvedReferredRawUpi && convClick === resolvedReferredRawUpi);
           })
@@ -4900,7 +5214,7 @@ export function evaluateUniversalReferralTracker(
 
     const rejectedConv = !approvedConv
       ? (context.conversions || []).find((c) => {
-          if (c.campaignId !== campaign.id) return false;
+          if (!isSameCampaignOrOffer(c, campaign)) return false;
           const st = (c.status || '').toLowerCase();
           if (st !== 'rejected' && st !== 'chargeback') return false;
           if (linkedSub && c.submissionId === linkedSub.id) return true;

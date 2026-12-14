@@ -1310,6 +1310,42 @@ export function CampaignCreateView() {
                       </Button>
                     </div>
 
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200/80 bg-amber-50/70 px-3 py-2 text-xs text-amber-950 dark:border-amber-500/25 dark:bg-amber-950/30 dark:text-amber-100">
+                      <span>
+                        Dynamic Cashback Macro:{' '}
+                        <code className="rounded bg-white px-1.5 py-0.5 font-mono text-[11px] font-bold text-[#D92D10] border border-amber-200 dark:bg-[#1A1412] dark:border-amber-500/30 dark:text-[#FB7A24]">
+                          {'{PAYOUT}'}
+                        </code>{' '}
+                        auto-displays each user&apos;s exact cashback (including custom referral payouts).
+                      </span>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() =>
+                          setProcessSteps((prev) => {
+                            if (prev.length === 0) {
+                              return [
+                                'After completing all the steps, you will get flat {PAYOUT} cashback directly to your UPI ID.',
+                              ];
+                            }
+                            const next = [...prev];
+                            const lastIdx = next.length - 1;
+                            const curr = next[lastIdx] || '';
+                            next[lastIdx] = curr.includes('{PAYOUT}')
+                              ? curr
+                              : curr
+                                ? `${curr.trim()} {PAYOUT}`
+                                : 'After completing all the steps, you will get flat {PAYOUT} cashback.';
+                            return next;
+                          })
+                        }
+                        className="h-7 px-2.5 text-[11px] font-semibold text-[#B9160A] hover:bg-amber-100/80 dark:text-[#FB7A24]"
+                      >
+                        Insert {'{PAYOUT}'}
+                      </Button>
+                    </div>
+
                     <div className="space-y-2.5">
                       {processSteps.map((stepVal, idx) => (
                         <div
@@ -1321,7 +1357,7 @@ export function CampaignCreateView() {
                           </span>
                           <Input
                             aria-label={`Process step ${idx + 1}`}
-                            placeholder={`Describe step ${idx + 1} for users & partners...`}
+                            placeholder={`Describe step ${idx + 1} (tip: use {PAYOUT} for dynamic cashback)...`}
                             value={stepVal}
                             onChange={(e) => {
                               const next = [...processSteps];

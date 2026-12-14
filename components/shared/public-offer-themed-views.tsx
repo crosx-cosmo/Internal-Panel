@@ -811,6 +811,7 @@ export function PublicOfferThemedView({
 
                 <CampaignProcessGuide
                   campaign={resolvedCampaign}
+                  userPayoutInr={userRewardInr}
                   heading="How Your Cashback Works"
                   themeVariant="editorial"
                 />
@@ -999,6 +1000,7 @@ export function PublicOfferThemedView({
 
               <CampaignProcessGuide
                 campaign={resolvedCampaign}
+                userPayoutInr={userRewardInr}
                 heading="How Your Cashback Works"
                 themeVariant="cobalt"
               />
@@ -1229,6 +1231,7 @@ export function PublicOfferThemedView({
 
             <CampaignProcessGuide
               campaign={resolvedCampaign}
+              userPayoutInr={userRewardInr}
               heading="How Your Cashback Works"
               themeVariant="obsidian"
             />

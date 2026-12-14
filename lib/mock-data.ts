@@ -76,6 +76,8 @@ export interface ConversionRecord {
   deviceId?: string;
   gaid?: string;
   eventType: string;
+  /** True when the event matches the campaign's configured payableEventId; false for intermediate non-payable events like install */
+  isPayableEvent?: boolean;
   /** Payout amount in sourceCurrency (or INR when sourceCurrency === 'INR') */
   payout: number;
   /** Revenue amount in sourceCurrency (or INR when sourceCurrency === 'INR') */
@@ -89,6 +91,13 @@ export interface ConversionRecord {
   ipAddress: string;
   timestamp: string;
 }
+
+export type DatabaseClearCategory =
+  | 'postback'
+  | 'submission'
+  | 'conversion'
+  | 'authentication'
+  | 'payment_revenue';
 
 export interface MethodIngestionAdapterConfig {
   method: TrackingMethod;

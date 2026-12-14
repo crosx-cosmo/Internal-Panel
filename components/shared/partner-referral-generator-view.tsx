@@ -716,6 +716,7 @@ export function PartnerReferralGeneratorView({
                   {selectedCampaign && (
                     <CampaignProcessGuide
                       campaign={selectedCampaign}
+                      userPayoutInr={userPayoutSplitInr}
                       heading="Step-by-Step Process & Rules"
                       compact
                     />

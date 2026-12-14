@@ -4357,5 +4357,416 @@ test('Global Postback config uses click_id={click_id}&sub_id={sub1} (no sig) and
   assert.equal(autoAppendClientParams, 'https://client.tld/go?oid=99&click_id=rahul%40okaxis&sub1=REF77');
 });
 
+test('Non-payable funnel events (e.g. complete_install) do NOT credit Revenue, Payout, or EPC when payableEventId is a later milestone', async () => {
+  const {
+    isPayableCampaignEvent,
+    reconcileCampaignMetricsFromLedger,
+    calculateDashboardKPIs,
+  } = await import('./crosx-logic.ts');
+  const {
+    createEmptyBackendStore,
+    processTrackingSubmissionIntake,
+    processTrackingPostbackIngestion,
+  } = await import('./backend-tracking-engine.ts');
 
+  const store = createEmptyBackendStore();
+  const payzappCampaign: CampaignRecord = {
+    ...sampleCampaigns[0],
+    id: 'OFR-1',
+    offerId: 'OFR-1',
+    name: 'PayZapp',
+    brand: 'HDFC PayZapp',
+    currency: 'INR',
+    exchangeRateToInr: 1,
+    advertiserPayout: 40,
+    payoutAmount: 20,
+    referralPayout: 20,
+    payableEventId: '5_times_rs_100_upi',
+    conversionEvents: [
+      { id: 'evt-1', name: 'App Install', identifier: 'complete_install', description: 'App install milestone', active: true },
+      { id: 'evt-2', name: '5 Times + 150 + Transaction', identifier: '5_times_rs_100_upi', description: '5 transactions payable goal', active: true },
+    ],
+    status: 'active',
+    clicks: 0,
+    conversions: 0,
+    revenue: 0,
+    payoutTotal: 0,
+  };
+  store.campaigns.push(payzappCampaign);
 
+  assert.equal(isPayableCampaignEvent('complete_install', payzappCampaign), false);
+  assert.equal(isPayableCampaignEvent('install', payzappCampaign), false);
+  assert.equal(isPayableCampaignEvent('5_times_rs_100_upi', payzappCampaign), true);
+  assert.equal(isPayableCampaignEvent('5 Times + 150 + Transaction', payzappCampaign), true);
+
+  await processTrackingSubmissionIntake(
+    {
+      campaignId: 'OFR-1',
+      clickId: 'amal@ptaxis',
+      subId: 'direct',
+      leadEmail: 'amal@example.com',
+      userData: { upi_id: 'amal@ptaxis', full_name: 'Amal' },
+      ipAddress: '103.50.10.20',
+      userAgent: 'Mozilla/5.0 (Linux; Android 14)',
+    },
+    store
+  );
+
+  // Only install event fires with advertiser payout=15.50
+  const installPb = await processTrackingPostbackIngestion(
+    {
+      clickId: 'amal@ptaxis',
+      subId: 'direct',
+      offerId: 'OFR-1',
+      event: 'complete_install',
+      payout: '15.50',
+      txId: 'TXN-INST-1',
+      ip: '192.168.1.50',
+    },
+    store
+  );
+  assert.equal(installPb.ok, true);
+  assert.equal(store.conversions.length, 1);
+  assert.equal(store.conversions[0].isPayableEvent, false);
+  assert.equal(store.conversions[0].payout, 0);
+  assert.equal(store.conversions[0].revenue, 0);
+  assert.equal(store.conversions[0].status, 'pending');
+  assert.equal(store.submissions[0].status, 'pending');
+
+  const kpisAfterInstall = calculateDashboardKPIs(store.campaigns, undefined, {
+    submissions: store.submissions,
+    conversions: store.conversions,
+  });
+  assert.equal(kpisAfterInstall.totalRevenue, 0);
+  assert.equal(kpisAfterInstall.totalConversions, 0);
+  assert.equal(kpisAfterInstall.epc, 0);
+
+  // Now the actual payable event arrives
+  const payablePb = await processTrackingPostbackIngestion(
+    {
+      clickId: 'amal@ptaxis',
+      subId: 'direct',
+      offerId: 'OFR-1',
+      event: '5_times_rs_100_upi',
+      payout: '40',
+      txId: 'TXN-PAY-1',
+      ip: '192.168.1.50',
+    },
+    store
+  );
+  assert.equal(payablePb.ok, true);
+  assert.equal(store.conversions.length, 2);
+  const payableConv = store.conversions.find((c) => c.txnId === 'TXN-PAY-1');
+  assert.ok(payableConv);
+  assert.equal(payableConv?.isPayableEvent, true);
+  assert.equal(payableConv?.status, 'approved');
+  assert.equal(payableConv?.payout, 20);
+  assert.equal(payableConv?.revenue, 40);
+  assert.equal(store.submissions[0].status, 'verified');
+
+  const reconciled = reconcileCampaignMetricsFromLedger(
+    store.campaigns,
+    store.submissions,
+    store.conversions
+  );
+  assert.equal(reconciled[0].conversions, 1);
+  assert.equal(reconciled[0].revenue, 40);
+  assert.equal(reconciled[0].payoutTotal, 20);
+
+  const kpisAfterPayable = calculateDashboardKPIs(reconciled, undefined, {
+    submissions: store.submissions,
+    conversions: store.conversions,
+  });
+  assert.equal(kpisAfterPayable.totalRevenue, 40);
+  assert.equal(kpisAfterPayable.totalConversions, 1);
+  assert.equal(kpisAfterPayable.epc, 40);
+});
+
+test('Dynamic {PAYOUT} macro in campaign steps interpolates each user exact cashback including custom partner referral splits', async () => {
+  const {
+    interpolateCampaignStepPayout,
+    resolveCampaignProcessAndWarning,
+  } = await import('./crosx-logic.ts');
+
+  assert.equal(
+    interpolateCampaignStepPayout(
+      'After Completing All The Process You Will Get Flat {PAYOUT} Cashback..!',
+      100
+    ),
+    'After Completing All The Process You Will Get Flat ₹100 Cashback..!'
+  );
+  // Avoid double ₹₹ when admin writes ₹{PAYOUT}
+  assert.equal(
+    interpolateCampaignStepPayout('Earn ₹{Payout} instant cashback', 150),
+    'Earn ₹150 instant cashback'
+  );
+
+  const campaign = {
+    name: 'PayZapp Offer',
+    brand: 'PayZapp',
+    payoutAmount: 50,
+    currency: 'INR' as const,
+    exchangeRateToInr: 1,
+    payableEventId: 'kyc_approved',
+    conversionEvents: [],
+    processSteps: [
+      'Enter your UPI ID and install the app.',
+      'After Completing All The Process You Will Get Flat {PAYOUT} Cashback..!',
+    ],
+    warningNotice: 'Complete KYC to unlock your {Payout} reward.',
+  };
+
+  // Default user (Ram's campaign default = ₹50)
+  const defaultResolved = resolveCampaignProcessAndWarning(campaign);
+  assert.equal(
+    defaultResolved.steps[1],
+    'After Completing All The Process You Will Get Flat ₹50 Cashback..!'
+  );
+  assert.equal(
+    defaultResolved.warningNotice,
+    'Complete KYC to unlock your ₹50 reward.'
+  );
+
+  // Ram sets custom payout 100 for Shaam
+  const shaamResolved = resolveCampaignProcessAndWarning(campaign, {
+    userPayoutInr: 100,
+  });
+  assert.equal(
+    shaamResolved.steps[1],
+    'After Completing All The Process You Will Get Flat ₹100 Cashback..!'
+  );
+
+  // Ram sets custom payout 150 for Lakshman
+  const lakshmanResolved = resolveCampaignProcessAndWarning(campaign, {
+    userPayoutInr: 150,
+  });
+  assert.equal(
+    lakshmanResolved.steps[1],
+    'After Completing All The Process You Will Get Flat ₹150 Cashback..!'
+  );
+});
+
+test('delete_submission and clear_database_records permanently remove selected operational records while keeping campaigns intact', async () => {
+  const {
+    createEmptyBackendStore,
+    processTrackingSubmissionIntake,
+    applyBackendStoreAction,
+  } = await import('./backend-tracking-engine.ts');
+
+  const store = createEmptyBackendStore();
+  store.campaigns.push({
+    ...sampleCampaigns[0],
+    id: 'OFR-1',
+    offerId: 'OFR-1',
+    name: 'PayZapp',
+    status: 'active',
+  });
+
+  await processTrackingSubmissionIntake(
+    {
+      campaignId: 'OFR-1',
+      clickId: 'user1@okaxis',
+      leadEmail: 'u1@example.com',
+      userData: { upi_id: 'user1@okaxis' },
+      ipAddress: '103.10.10.1',
+      userAgent: 'Mozilla/5.0 (Linux; Android 14)',
+    },
+    store
+  );
+  await processTrackingSubmissionIntake(
+    {
+      campaignId: 'OFR-1',
+      clickId: 'user2@okaxis',
+      leadEmail: 'u2@example.com',
+      userData: { upi_id: 'user2@okaxis' },
+      ipAddress: '103.10.10.2',
+      userAgent: 'Mozilla/5.0 (Linux; Android 14)',
+    },
+    store
+  );
+  assert.equal(store.submissions.length, 2);
+
+  // Delete single submission
+  const delRes = await applyBackendStoreAction(
+    'delete_submission',
+    { ids: [store.submissions[0].id] },
+    store
+  );
+  assert.equal(delRes.ok, true);
+  assert.equal(store.submissions.length, 1);
+
+  // Invalid category rejected by strict allowlist
+  const badClear = await applyBackendStoreAction(
+    'clear_database_records',
+    { categories: ['drop_everything'] },
+    store
+  );
+  assert.equal(badClear.ok, false);
+
+  // Valid multi-category clear wipes selected records & preserves campaigns
+  const clearRes = await applyBackendStoreAction(
+    'clear_database_records',
+    { categories: ['submission', 'conversion', 'postback', 'payment_revenue'] },
+    store
+  );
+  assert.equal(clearRes.ok, true);
+  assert.equal(store.submissions.length, 0);
+  assert.equal(store.conversions.length, 0);
+  assert.equal(store.clicks.length, 0);
+  assert.equal(store.payments.length, 0);
+  assert.equal(store.billings.length, 0);
+  assert.equal(store.campaigns.length, 1);
+  assert.equal(store.campaigns[0].id, 'OFR-1');
+});
+
+test('deep inspection regressions: IPv6 private callbacks blocked, legacy non-payable events excluded in tracker mapping, conversion deletion reverts verified submission, and referral IDs stay unique', async () => {
+  const {
+    validateSafeOutboundCallbackUrl,
+    createEmptyBackendStore,
+    processTrackingSubmissionIntake,
+    processTrackingPostbackIngestion,
+    processReferralRegistration,
+    applyBackendStoreAction,
+  } = await import('./backend-tracking-engine.ts');
+  const { mapConversionsToSubmissionsOneToOne } = await import('./crosx-logic.ts');
+
+  // 1. IPv6 loopback, ULA, and IPv4-mapped metadata addresses are rejected
+  assert.equal(validateSafeOutboundCallbackUrl('http://[::1]/callback').valid, false);
+  assert.equal(
+    validateSafeOutboundCallbackUrl('http://[::ffff:169.254.169.254]/latest/meta-data/').valid,
+    false
+  );
+  assert.equal(validateSafeOutboundCallbackUrl('http://[fd00::1]/internal').valid, false);
+  assert.equal(
+    validateSafeOutboundCallbackUrl('https://partner.example.com/postback').valid,
+    true
+  );
+
+  // 2. mapConversionsToSubmissionsOneToOne matches legacy CMP/OFR IDs and excludes non-payable complete_install
+  const payzappCampaign: CampaignRecord = {
+    ...sampleCampaigns[0],
+    id: 'CMP-8811',
+    offerId: 'OFR-1',
+    name: 'PayZapp',
+    payoutAmount: 20,
+    referralPayout: 20,
+    advertiserPayout: 150,
+    currency: 'INR',
+    exchangeRateToInr: 1,
+    payableEventId: 'transaction',
+    conversionEvents: [
+      { id: 'ev-1', name: 'Install', identifier: 'complete_install', description: 'Install milestone', active: true },
+      { id: 'ev-2', name: 'Transaction', identifier: 'transaction', description: 'Payable transaction', active: true },
+    ],
+    advancedOptions: {
+      ...DEFAULT_ADVANCED_OPTIONS,
+      referralFeaturesEnabled: true,
+    },
+  };
+
+  const subs = [
+    {
+      id: 'SUB-101',
+      campaignId: 'OFR-1',
+      clickId: 'amal@okaxis',
+      timestamp: '2026-12-14T10:00:00Z',
+    },
+  ];
+  const nonPayableConvs = [
+    {
+      conversionId: 'conv_install_only',
+      clickId: 'amal@okaxis',
+      campaignId: 'CMP-8811',
+      offerId: 'OFR-1',
+      eventType: 'complete_install',
+      status: 'approved',
+      timestamp: '2026-12-14T10:05:00Z',
+    },
+  ];
+  const mappedNonPayable = mapConversionsToSubmissionsOneToOne(subs, nonPayableConvs, [payzappCampaign]);
+  assert.equal(mappedNonPayable.has('SUB-101'), false);
+
+  const payableConvs = [
+    ...nonPayableConvs,
+    {
+      conversionId: 'conv_txn_paid',
+      clickId: 'amal@okaxis',
+      campaignId: 'CMP-8811',
+      offerId: 'OFR-1',
+      eventType: 'transaction',
+      status: 'approved',
+      timestamp: '2026-12-14T10:10:00Z',
+    },
+  ];
+  const mappedPayable = mapConversionsToSubmissionsOneToOne(subs, payableConvs, [payzappCampaign]);
+  assert.equal(mappedPayable.get('SUB-101')?.conversionId, 'conv_txn_paid');
+
+  // 3. Deleting a conversion reverts its linked verified submission back to pending
+  const store = createEmptyBackendStore();
+  store.campaigns.push(payzappCampaign);
+
+  const subRes = await processTrackingSubmissionIntake(
+    {
+      campaignId: 'OFR-1',
+      clickId: 'clk_revert_01',
+      leadEmail: 'rev@example.com',
+      userData: { upi_id: 'revuser@okaxis' },
+      ipAddress: '103.10.10.5',
+      userAgent: 'Mozilla/5.0 (Linux; Android 14)',
+    },
+    store
+  );
+  assert.equal(subRes.ok, true);
+
+  const pbRes = await processTrackingPostbackIngestion(
+    {
+      protocol: 'GET',
+      mode: 'production',
+      offerId: 'OFR-1',
+      clickId: 'clk_revert_01',
+      event: 'transaction',
+      txId: 'txn_revert_01',
+      ip: '103.10.10.5',
+    },
+    store
+  );
+  assert.equal(pbRes.ok, true);
+  assert.equal(store.submissions[0].status, 'verified');
+
+  const convId = store.conversions[0].id;
+  const delConvRes = await applyBackendStoreAction(
+    'delete_conversion',
+    { ids: [convId] },
+    store
+  );
+  assert.equal(delConvRes.ok, true);
+  assert.equal(store.conversions.length, 0);
+  assert.equal(store.submissions[0].status, 'pending');
+
+  // 4. Collision-proof referral IDs even after deletions
+  const ref1 = await processReferralRegistration(
+    {
+      campaignId: 'OFR-1',
+      referrerUser: 'Ram',
+      referrerUpi: 'ram@okaxis',
+      referredUser: 'Shaam',
+      referredUpi: 'shaam@okaxis',
+    },
+    store
+  );
+  const ref2 = await processReferralRegistration(
+    {
+      campaignId: 'OFR-1',
+      referrerUser: 'Ram',
+      referrerUpi: 'ram@okaxis',
+      referredUser: 'Lakshman',
+      referredUpi: 'lakshman@okaxis',
+    },
+    store
+  );
+  assert.equal(ref1.ok, true);
+  assert.equal(ref2.ok, true);
+  assert.notEqual(ref1.referral?.id, ref2.referral?.id);
+  assert.equal(ref1.referral?.referrerUpi, 'ram@okaxis');
+  assert.equal(ref1.referral?.referredUpi, 'shaam@okaxis');
+});

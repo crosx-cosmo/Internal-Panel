@@ -286,7 +286,7 @@ export async function GET(req: NextRequest) {
       {
         headers: {
           'Referrer-Policy': 'no-referrer',
-          'Cache-Control': 'public, max-age=30, stale-while-revalidate=120',
+          'Cache-Control': 'private, no-store, no-cache, must-revalidate',
         },
       }
     );

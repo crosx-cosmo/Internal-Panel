@@ -216,7 +216,12 @@ export function PaymentsView() {
   const eligibleReferenceOptions = useMemo(() => {
     if (newRecipientType === 'User') {
       return conversions
-        .filter((c) => (c.status || '').toLowerCase() === 'approved')
+        .filter(
+          (c) =>
+            (c.status || '').toLowerCase() === 'approved' &&
+            c.isPayableEvent !== false &&
+            Number(c.payout || 0) > 0
+        )
         .map((c) => {
           const alreadyExists = payments.some(
             (p) =>

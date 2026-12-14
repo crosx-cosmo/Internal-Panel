@@ -11,8 +11,17 @@ import { cn } from '@/lib/utils';
 interface CampaignProcessGuideProps {
   campaign?: Pick<
     CampaignRecord,
-    'name' | 'brand' | 'processSteps' | 'warningNotice' | 'payableEventId' | 'conversionEvents'
-  > | null;
+    | 'name'
+    | 'brand'
+    | 'processSteps'
+    | 'warningNotice'
+    | 'payableEventId'
+    | 'conversionEvents'
+  > &
+    Partial<
+      Pick<CampaignRecord, 'payoutAmount' | 'currency' | 'exchangeRateToInr'>
+    > | null;
+  userPayoutInr?: number | null;
   heading?: string;
   compact?: boolean;
   themeVariant?: 'aurora' | 'editorial' | 'cobalt' | 'obsidian';
@@ -21,13 +30,14 @@ interface CampaignProcessGuideProps {
 
 export function CampaignProcessGuide({
   campaign,
+  userPayoutInr,
   heading = 'Step-by-Step Process',
   compact = false,
   themeVariant = 'aurora',
   className,
 }: CampaignProcessGuideProps) {
   const { steps, warningNotice, hasCustomWarning } =
-    resolveCampaignProcessAndWarning(campaign);
+    resolveCampaignProcessAndWarning(campaign, { userPayoutInr });
 
   if (steps.length === 0 && !hasCustomWarning) return null;
 

@@ -11,7 +11,6 @@ const STRICT_ORIGIN_API_PREFIXES = [
   '/api/auth',
   '/api/earning/payments',
   '/api/gemini',
-  '/api/partners/onboard',
   '/api/webhooks/dispatch',
 ];
 
