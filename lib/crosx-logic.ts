@@ -1992,6 +1992,7 @@ export function isPublicCrosXRoutePath(pathname: string): boolean {
   const path = (pathname || '').trim();
   if (!path) return false;
   if (
+    path === '/' ||
     path === '/login' ||
     path === '/reset-password' ||
     path.startsWith('/track/') ||
@@ -2235,17 +2236,19 @@ export function buildAdvertiserRedirectUrl(
   try {
     const parsed = new URL(resolved);
     if (!hadClickMacro) {
-      if (parsed.searchParams.has('click_id')) {
-        parsed.searchParams.set('click_id', cleanUpi);
-      } else {
+      if (parsed.searchParams.has('c')) {
         parsed.searchParams.set('c', cleanUpi);
+      } else {
+        parsed.searchParams.set('click_id', cleanUpi);
       }
     }
     if (!hadSubMacro) {
       if (parsed.searchParams.has('sub_id')) {
         parsed.searchParams.set('sub_id', cleanRefId);
-      } else {
+      } else if (parsed.searchParams.has('x')) {
         parsed.searchParams.set('x', cleanRefId);
+      } else {
+        parsed.searchParams.set('sub1', cleanRefId);
       }
     }
     return parsed.toString();
@@ -2253,10 +2256,10 @@ export function buildAdvertiserRedirectUrl(
     const sep = resolved.includes('?') ? '&' : '?';
     const extra: string[] = [];
     if (!hadClickMacro) {
-      extra.push(`c=${encodedUpi}`);
+      extra.push(`click_id=${encodedUpi}`);
     }
     if (!hadSubMacro) {
-      extra.push(`x=${encodedRef}`);
+      extra.push(`sub1=${encodedRef}`);
     }
     return extra.length > 0 ? `${resolved}${sep}${extra.join('&')}` : resolved;
   }
@@ -2417,10 +2420,10 @@ export function buildCampaignPermanentLinks(
 
   const trackingRequiredParams =
     method === 'Offer Code'
-      ? ['click_id={user_upi}', 'sub_id={referral_id}', 'code={x}']
+      ? ['click_id={user_upi}', 'sub1={referral_id}', 'code={x}']
       : method === 'Browser Pixel'
-        ? ['click_id={user_upi}', 'sub_id={referral_id}', 'timestamp={timestamp}']
-        : ['click_id={user_upi} ({c})', 'sub_id={referral_id} ({x})'];
+        ? ['click_id={user_upi}', 'sub1={referral_id}', 'timestamp={timestamp}']
+        : ['click_id={user_upi} ({c})', 'sub1={referral_id} ({x})'];
 
   // 2. User Submission URL (Campaign-name branded URL: /{CampaignName}/Campaign -> Opens Lead & UPI Intake Form)
   const templateExists =

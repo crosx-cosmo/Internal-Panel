@@ -11,6 +11,7 @@ import {
   Repeat,
   DatabaseZap,
   Radar,
+  Radio,
   Globe,
   ShieldCheck,
   FileCode2,
@@ -166,6 +167,12 @@ export const NAV_GROUPS: NavGroup[] = [
         label: 'Global Postback',
         breadcrumb: ['Postback', 'Global S2S Configuration'],
         icon: Globe,
+      },
+      {
+        id: 'postback-webhooks',
+        label: 'Outbound Webhooks',
+        breadcrumb: ['Postback', 'Real-Time Outbound Webhooks'],
+        icon: Radio,
       },
       {
         id: 'postback-ip',

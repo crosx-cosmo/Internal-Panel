@@ -146,7 +146,7 @@ export default function CrosXLoginPage() {
           setTurnstileSiteKey(data.turnstileSiteKey.trim());
         }
         if (data?.authenticated) {
-          router.replace('/');
+          router.replace('/admin');
         }
       })
       .catch(() => {
@@ -352,7 +352,7 @@ export default function CrosXLoginPage() {
       }
 
       toast.success('Authenticated successfully');
-      router.replace('/');
+      router.replace('/admin');
     } catch {
       setErrorMessage(
         'Network error communicating with authentication server.'

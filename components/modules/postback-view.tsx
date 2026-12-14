@@ -11,7 +11,9 @@ import {
   CheckCircle2,
   Power,
   Copy,
+  Radio,
 } from 'lucide-react';
+import { OutboundWebhooksPanel } from './outbound-webhooks-panel';
 import { useCrosXStore } from '@/lib/store-context';
 import { isValidIPv4OrCIDR } from '@/lib/crosx-logic';
 import type { IpWhitelistRecord } from '@/lib/mock-data';
@@ -41,7 +43,7 @@ import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 
 interface PostbackViewProps {
-  subSection: 'global' | 'ip';
+  subSection: 'global' | 'webhooks' | 'ip';
 }
 
 const IP_ENV_OPTIONS = [
@@ -52,6 +54,7 @@ const IP_ENV_OPTIONS = [
 
 interface PostbackParamSpec {
   key: string;
+  displayKey?: string;
   macro: string;
   aliases?: string;
   required?: boolean;
@@ -61,17 +64,17 @@ interface PostbackParamSpec {
 const ACTIVE_POSTBACK_PARAMETERS: PostbackParamSpec[] = [
   {
     key: 'click_id',
-    macro: '{c}',
-    aliases: 'click_id / c',
+    displayKey: 'click_id / c',
+    macro: '{click_id}',
     required: true,
-    desc: 'User Click / UPI ID sent by CrosX in the outbound link',
+    desc: 'User Click / UPI ID sent via our {c} macro into client click_id parameter',
   },
   {
     key: 'sub_id',
-    macro: '{x}',
-    aliases: 'sub_id / x',
+    displayKey: 'sub_id / x',
+    macro: '{sub1}',
     required: true,
-    desc: 'Referral / Sub ID sent by CrosX in the outbound link',
+    desc: 'Referral / Sub ID sent via our {x} macro into client sub1 parameter',
   },
   {
     key: 'offer_id',
@@ -92,11 +95,6 @@ const ACTIVE_POSTBACK_PARAMETERS: PostbackParamSpec[] = [
     key: 'txn_id',
     macro: '{txn_id}',
     desc: 'Client transaction / order reference ID for audit & deduplication',
-  },
-  {
-    key: 'sig',
-    macro: '{sig}',
-    desc: 'Client security signature or verification token',
   },
   {
     key: 'source',
@@ -129,6 +127,7 @@ export function PostbackView({ subSection }: PostbackViewProps) {
   const {
     postbackConfig,
     updatePostbackConfig,
+    outboundWebhooks,
     ipWhitelist,
     addIpWhitelist,
     toggleIpStatus,
@@ -346,16 +345,20 @@ export function PostbackView({ subSection }: PostbackViewProps) {
           <h1 className="text-xl font-bold tracking-tight text-slate-900 dark:text-white">
             {subSection === 'global'
               ? 'Global S2S Postback'
-              : 'Postback IP Whitelist'}
+              : subSection === 'webhooks'
+                ? 'Real-Time Outbound Webhooks'
+                : 'Postback IP Whitelist'}
           </h1>
           <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
             {subSection === 'global'
               ? 'Copy your live Global Postback URL and macro mapping for advertiser networks.'
-              : 'Manage authorized advertiser server IPs and CIDR blocks allowed to fire S2S postbacks.'}
+              : subSection === 'webhooks'
+                ? 'Dispatch real-time HMAC-signed HTTP webhooks on conversion postbacks and campaign lifecycle events.'
+                : 'Manage authorized advertiser server IPs and CIDR blocks allowed to fire S2S postbacks.'}
           </p>
         </div>
 
-        <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-1 dark:border-slate-800 dark:bg-[#090D16]">
+        <div className="inline-flex flex-wrap rounded-lg border border-slate-200 bg-slate-100 p-1 dark:border-slate-800 dark:bg-[#090D16]">
           <MotionActionButton
             type="button"
             motionPreset="subtle"
@@ -369,6 +372,20 @@ export function PostbackView({ subSection }: PostbackViewProps) {
           >
             <Globe className="h-3.5 w-3.5" />
             <span>Global Postback</span>
+          </MotionActionButton>
+          <MotionActionButton
+            type="button"
+            motionPreset="subtle"
+            onClick={() => setActiveSection('postback-webhooks')}
+            className={cn(
+              'inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer',
+              subSection === 'webhooks'
+                ? 'bg-white text-slate-900 shadow-2xs dark:bg-slate-800 dark:text-white'
+                : 'text-slate-600 hover:text-slate-900 dark:text-slate-400'
+            )}
+          >
+            <Radio className="h-3.5 w-3.5" />
+            <span>Outbound Webhooks ({outboundWebhooks.length})</span>
           </MotionActionButton>
           <MotionActionButton
             type="button"
@@ -387,7 +404,9 @@ export function PostbackView({ subSection }: PostbackViewProps) {
         </div>
       </div>
 
-      {subSection === 'global' ? (
+      {subSection === 'webhooks' ? (
+        <OutboundWebhooksPanel />
+      ) : subSection === 'global' ? (
         <div className="max-w-4xl">
           {/* Full-width Global Postback URL & Supported Macros */}
           <form onSubmit={handleSaveGlobalPostback} className="space-y-6">
@@ -481,7 +500,7 @@ export function PostbackView({ subSection }: PostbackViewProps) {
                     </span>
                   </div>
                   <p className="text-[11px] leading-relaxed text-slate-600 dark:text-slate-400">
-                    Outbound redirect links send <strong className="text-slate-900 dark:text-white">ONLY Click ID (<code className="font-mono">c</code>) and Sub ID (<code className="font-mono">x</code>)</strong> to the client. Both <code className="font-mono">click_id</code>/<code className="font-mono">c</code> and <code className="font-mono">sub_id</code>/<code className="font-mono">x</code> aliases are accepted. <strong className="text-slate-900 dark:text-white">Offer ID (<code className="font-mono">offer_id</code>)</strong> comes from the client&apos;s offer link and is stored separately from CrosX&apos;s internal Campaign ID.
+                    Outbound redirect links pass our unique macros <strong className="text-slate-900 dark:text-white"><code className="font-mono">&#123;c&#125;</code> (Click ID) and <code className="font-mono">&#123;x&#125;</code> (Sub ID)</strong> into the client&apos;s <code className="font-mono">click_id</code> and <code className="font-mono">sub1</code> parameters by default. Inbound postbacks accept <code className="font-mono">click_id</code>/<code className="font-mono">c</code> and <code className="font-mono">sub_id</code>/<code className="font-mono">x</code>/<code className="font-mono">sub1</code> aliases. <strong className="text-slate-900 dark:text-white">Offer ID (<code className="font-mono">offer_id</code>)</strong> comes from the client&apos;s offer link and is stored separately from CrosX&apos;s internal Campaign ID.
                   </p>
                 </div>
 
@@ -515,7 +534,7 @@ export function PostbackView({ subSection }: PostbackViewProps) {
                                 <span className="text-[9px] uppercase tracking-wider text-slate-300 font-sans">
                                   Our Param:
                                 </span>
-                                {param.key}
+                                {param.displayKey || param.key}
                               </span>
                               <span className="font-mono text-xs text-slate-400">=</span>
                               <span className="inline-flex items-center gap-1 rounded bg-[#FFF3EB] border border-[#EA4310]/25 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-[#D92D10] dark:bg-[#EA4310]/15 dark:text-[#FB923C]">

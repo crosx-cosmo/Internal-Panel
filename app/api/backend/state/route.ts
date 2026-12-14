@@ -28,6 +28,7 @@ import {
 } from '@/lib/security-shield';
 import { UpstashConfigurationError } from '@/lib/upstash-redis';
 import { isSameOriginMutationRequest } from '@/lib/edge-security';
+import { maskWebhookSecret } from '@/lib/webhook-dispatcher';
 import type { TrackingMethod } from '@/lib/crosx-logic';
 
 export const runtime = 'nodejs';
@@ -79,6 +80,13 @@ const ACTION_ACCESS_POLICY: Record<
   delete_conversion: { permission: 'conversions:write', apiKeyScope: 'conversions:write' },
   import_crm_conversions: { permission: 'conversions:write', apiKeyScope: 'conversions:write' },
   update_postback_config: { permission: 'postback:manage', apiKeyScope: 'postbacks:trigger' },
+  add_outbound_webhook: { permission: 'postback:manage', apiKeyScope: 'postbacks:trigger' },
+  update_outbound_webhook: { permission: 'postback:manage', apiKeyScope: 'postbacks:trigger' },
+  toggle_outbound_webhook: { permission: 'postback:manage', apiKeyScope: 'postbacks:trigger' },
+  delete_outbound_webhook: { permission: 'postback:manage', apiKeyScope: 'postbacks:trigger' },
+  rotate_webhook_secret: { permission: 'postback:manage', apiKeyScope: 'postbacks:trigger' },
+  test_outbound_webhook: { permission: 'postback:manage', apiKeyScope: 'postbacks:trigger' },
+  retry_webhook_delivery: { permission: 'postback:manage', apiKeyScope: 'postbacks:trigger' },
   add_ip_whitelist: { permission: 'postback:manage', apiKeyScope: 'postbacks:trigger' },
   toggle_ip_status: { permission: 'postback:manage', apiKeyScope: 'postbacks:trigger' },
   delete_ip_whitelist: { permission: 'postback:manage', apiKeyScope: 'postbacks:trigger' },
@@ -127,6 +135,10 @@ function sanitizeSnapshotForRole(
       }
       return sanitized;
     }),
+    outboundWebhooks: (snapshot.outboundWebhooks || []).map((wh) => ({
+      ...wh,
+      signingSecret: maskWebhookSecret(wh.signingSecret),
+    })),
   };
 }
 

@@ -500,9 +500,11 @@ export function CampaignCreateView() {
   const handleInsertMacro = (macroSyntax: string, tokenName: string) => {
     const currentUrl = watched.trackingUrl || '';
     const separator = currentUrl.includes('?') ? '&' : '?';
-    const nextUrl = `${currentUrl}${separator}${tokenName}=${macroSyntax}`;
+    const paramKey =
+      tokenName === 'c' ? 'click_id' : tokenName === 'x' ? 'sub1' : tokenName;
+    const nextUrl = `${currentUrl}${separator}${paramKey}=${macroSyntax}`;
     form.setValue('trackingUrl', nextUrl);
-    toast.success(`Inserted macro ${macroSyntax} into Tracking URL`);
+    toast.success(`Inserted ${paramKey}=${macroSyntax} into Tracking URL`);
   };
 
   const handleAddConversionEvent = () => {
@@ -1438,13 +1440,13 @@ export function CampaignCreateView() {
                             const sep = current.includes('?') ? '&' : '?';
                             const nextUrl = current.includes('{c}')
                               ? current
-                              : `${current}${sep}click_id={c}&sub_id={x}`;
+                              : `${current}${sep}click_id={c}&sub1={x}`;
                             form.setValue('trackingUrl', nextUrl);
-                            toast.success('Appended Click ID {c} & Sub ID {x} macros');
+                            toast.success('Appended click_id={c} & sub1={x} macros');
                           }}
                           className="text-[11px] font-semibold text-[#D92D10] hover:underline dark:text-[#FB7A24] cursor-pointer"
                         >
-                          + Append ?click_id=&#123;c&#125;&amp;sub_id=&#123;x&#125;
+                          + Append ?click_id=&#123;c&#125;&amp;sub1=&#123;x&#125;
                         </MotionActionButton>
                         {watched.trackingUrl && (
                           <MotionActionButton
@@ -1460,12 +1462,12 @@ export function CampaignCreateView() {
                     </div>
                     <Input
                       id="cmp-tracking-url"
-                      placeholder="https://advertiser-offer-domain.com/register?click_id={c}&sub_id={x}"
+                      placeholder="https://advertiser-offer-domain.com/register?click_id={c}&sub1={x}"
                       className="font-mono text-xs"
                       {...form.register('trackingUrl')}
                     />
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Enter your real Advertiser Offer / Tracking Link. Upon submission on <code className="font-mono">/&#123;CampaignName&#125;/Campaign</code>, users are routed here via a zero-referrer stealth deep-link tunnel with <code className="font-mono">&#123;c&#125;</code> = User UPI ID and <code className="font-mono">&#123;x&#125;</code> = Referral ID.
+                      Enter your real Advertiser Offer / Tracking Link. Upon submission on <code className="font-mono">/&#123;CampaignName&#125;/Campaign</code>, users are routed here via a zero-referrer stealth deep-link tunnel with <code className="font-mono">&#123;c&#125;</code> = User UPI ID (default param <code className="font-mono">click_id</code>) and <code className="font-mono">&#123;x&#125;</code> = Referral ID (default param <code className="font-mono">sub1</code>).
                     </p>
                   </div>
 

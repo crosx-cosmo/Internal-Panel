@@ -204,6 +204,7 @@ export const SECTION_REQUIRED_PERMISSION: Record<
   'earning-payments': 'payments:view',
   'earning-revenue': 'revenue:view',
   'postback-global': 'postback:manage',
+  'postback-webhooks': 'postback:manage',
   'postback-ip': 'postback:manage',
   'template-create': 'templates:manage',
   'template-all': 'templates:manage',

@@ -19,6 +19,17 @@ import type {
   HydratedPublicCatalog,
 } from './public-catalog-types';
 import {
+  type DispatchWebhookOptions,
+  type OutboundWebhookDeliveryLog,
+  type OutboundWebhookEndpoint,
+  type OutboundWebhookEventType,
+  dispatchRealtimeWebhooks,
+  dispatchSingleWebhook,
+  generateWebhookSigningSecret,
+  sanitizeCustomWebhookHeaders,
+  validateWebhookTargetUrl,
+} from './webhook-dispatcher';
+import {
   type SubmissionRecord,
   type ClickRecord,
   type ConversionRecord,
@@ -162,6 +173,8 @@ export interface BackendOperationalStore {
   clicks: ClickRecord[];
   conversions: ConversionRecord[];
   postbackConfig: GlobalPostbackConfig;
+  outboundWebhooks: OutboundWebhookEndpoint[];
+  webhookDeliveries: OutboundWebhookDeliveryLog[];
   ipWhitelist: IpWhitelistRecord[];
   templates: TemplateRecord[];
   apiKeys: ApiKeyRecord[];
@@ -211,6 +224,8 @@ export function createEmptyBackendStore(): BackendOperationalStore {
     clicks: structuredClone(INITIAL_CLICKS),
     conversions: structuredClone(INITIAL_CONVERSIONS),
     postbackConfig: structuredClone(INITIAL_POSTBACK_CONFIG),
+    outboundWebhooks: [],
+    webhookDeliveries: [],
     ipWhitelist: structuredClone(INITIAL_IP_WHITELIST),
     templates: structuredClone(INITIAL_TEMPLATES),
     apiKeys: structuredClone(INITIAL_API_KEYS),
@@ -263,6 +278,12 @@ function readDiskOperationalVault(): BackendOperationalStore | null {
         parsed.postbackConfig && typeof parsed.postbackConfig === 'object'
           ? { ...base.postbackConfig, ...parsed.postbackConfig }
           : base.postbackConfig,
+      outboundWebhooks: Array.isArray(parsed.outboundWebhooks)
+        ? parsed.outboundWebhooks
+        : base.outboundWebhooks,
+      webhookDeliveries: Array.isArray(parsed.webhookDeliveries)
+        ? parsed.webhookDeliveries
+        : base.webhookDeliveries,
       ipWhitelist: Array.isArray(parsed.ipWhitelist) ? parsed.ipWhitelist : base.ipWhitelist,
       templates: Array.isArray(parsed.templates) ? parsed.templates : base.templates,
       apiKeys: Array.isArray(parsed.apiKeys) ? parsed.apiKeys : base.apiKeys,
@@ -1124,13 +1145,40 @@ export async function loadBackendStoreFromSupabase(
           typeof val === 'string'
             ? val.replace(/admin\.as\.crosx\.in/gi, 'crosmo.crosx.in')
             : val;
+        const stripLegacySigFromUrl = (val?: string) =>
+          typeof val === 'string'
+            ? val
+                .replace(/([?&])sig=[^&]*&?/gi, (_m, sep: string) =>
+                  sep === '?' ? '?' : '&'
+                )
+                .replace(/([?&])click_id=\{c\}/gi, '$1click_id={click_id}')
+                .replace(/([?&])sub_id=\{x\}/gi, '$1sub_id={sub1}')
+                .replace(/[?&]$/, '')
+                .replace(/\?&/, '?')
+            : val;
         store.postbackConfig = {
           ...store.postbackConfig,
           ...fromJson,
           canonicalIngestUrl:
             migrateHost(fromJson.canonicalIngestUrl) ||
             store.postbackConfig.canonicalIngestUrl,
-          url: migrateHost(fromJson.url) || store.postbackConfig.url,
+          url:
+            stripLegacySigFromUrl(migrateHost(fromJson.url)) ||
+            store.postbackConfig.url,
+          parameters: Array.isArray(fromJson.parameters)
+            ? fromJson.parameters
+                .filter((p) => (p.key || '').toLowerCase() !== 'sig')
+                .map((p) => {
+                  const k = (p.key || '').toLowerCase();
+                  if (k === 'click_id' && p.macro === '{c}') {
+                    return { ...p, macro: '{click_id}' };
+                  }
+                  if (k === 'sub_id' && p.macro === '{x}') {
+                    return { ...p, macro: '{sub1}' };
+                  }
+                  return p;
+                })
+            : store.postbackConfig.parameters,
           methodAdapters: Array.isArray(fromJson.methodAdapters)
             ? fromJson.methodAdapters.map((p) => ({
                 ...p,
@@ -1139,6 +1187,15 @@ export async function loadBackendStoreFromSupabase(
               }))
             : store.postbackConfig.methodAdapters,
         };
+        const rawJsonRecord = fromJson as unknown as Record<string, unknown>;
+        if (Array.isArray(rawJsonRecord.outboundWebhooks)) {
+          store.outboundWebhooks =
+            rawJsonRecord.outboundWebhooks as OutboundWebhookEndpoint[];
+        }
+        if (Array.isArray(rawJsonRecord.webhookDeliveries)) {
+          store.webhookDeliveries =
+            rawJsonRecord.webhookDeliveries as OutboundWebhookDeliveryLog[];
+        }
       }
     }
     if (Array.isArray(activityRes.data) && activityRes.data.length > 0) {
@@ -1199,7 +1256,7 @@ export async function loadBackendStoreFromSupabase(
   }
 }
 
-async function persistActivityLogToSupabase(
+export async function persistActivityLogToSupabase(
   actor: string,
   action: string,
   target: string,
@@ -1467,6 +1524,68 @@ export function validateSafeOutboundCallbackUrl(rawUrl: string): {
     normalizedUrl: parsed.toString(),
     error: null,
   };
+}
+
+async function persistOutboundWebhookStateToSupabase(
+  store: BackendOperationalStore,
+  contextStore?: BackendOperationalStore
+): Promise<void> {
+  if (!contextStore) {
+    writeDiskOperationalVault(store);
+  }
+  const supabase = getSupabaseServerClient();
+  if (!supabase) return;
+  try {
+    await supabase.from('postback_configs').upsert({
+      id: 'global',
+      enabled: store.postbackConfig.enabled,
+      canonical_ingest_url: store.postbackConfig.canonicalIngestUrl,
+      callback_url: store.postbackConfig.url,
+      method_adapters: store.postbackConfig.methodAdapters,
+      record_json: {
+        ...store.postbackConfig,
+        outboundWebhooks: (store.outboundWebhooks ?? []).slice(0, 50),
+        webhookDeliveries: (store.webhookDeliveries ?? []).slice(0, 120),
+      },
+      updated_at: new Date().toISOString(),
+    });
+  } catch {
+    // Non-fatal persistence fallback
+  }
+}
+
+export async function triggerOutboundWebhooksForStore(
+  store: BackendOperationalStore,
+  eventType: OutboundWebhookEventType,
+  data: Record<string, unknown>,
+  options?: DispatchWebhookOptions & {
+    campaignId?: string;
+    contextStore?: BackendOperationalStore;
+    forceEvenIfGlobalPaused?: boolean;
+  }
+): Promise<OutboundWebhookDeliveryLog[]> {
+  if (!Array.isArray(store.outboundWebhooks)) store.outboundWebhooks = [];
+  if (!Array.isArray(store.webhookDeliveries)) store.webhookDeliveries = [];
+  if (
+    !options?.forceEvenIfGlobalPaused &&
+    store.postbackConfig?.enabled === false
+  ) {
+    return [];
+  }
+  if (store.outboundWebhooks.length === 0) {
+    return [];
+  }
+  const logs = await dispatchRealtimeWebhooks(
+    store.outboundWebhooks,
+    eventType,
+    data,
+    options
+  );
+  if (logs.length > 0) {
+    store.webhookDeliveries = [...logs, ...store.webhookDeliveries].slice(0, 120);
+    await persistOutboundWebhookStateToSupabase(store, options?.contextStore);
+  }
+  return logs;
 }
 
 export async function verifyProvisionedApiKey(
@@ -2109,6 +2228,24 @@ export async function processTrackingSubmissionIntake(
   if (!contextStore) {
     writeDiskOperationalVault(store);
   }
+  if ((store.outboundWebhooks?.length ?? 0) > 0) {
+    await triggerOutboundWebhooksForStore(
+      store,
+      'submission.created',
+      {
+        submissionId: newSub.id,
+        campaignId: campaign.id,
+        offerId: campaign.offerId,
+        campaignName: campaign.name,
+        clickId: resolvedClickId,
+        subId: newSub.subId,
+        referralId: newSub.referralId,
+        status: newSub.status,
+        timestamp: newSub.timestamp,
+      },
+      { campaignId: campaign.id, contextStore }
+    );
+  }
   await safeInvalidateRedisCaches();
 
   return {
@@ -2370,6 +2507,7 @@ export async function processTrackingPostbackIngestion(
     enforceIpWhitelist?: boolean;
     providedSignature?: string | null;
     requireSignature?: boolean;
+    webhookDispatchOptions?: DispatchWebhookOptions;
   },
   contextStore?: BackendOperationalStore
 ): Promise<{
@@ -2385,6 +2523,7 @@ export async function processTrackingPostbackIngestion(
   unlockedReferralId: string | null;
   qualifiedReferralId: string | null;
   callbackSsrfBlockedReason: string | null;
+  webhookDeliveries?: OutboundWebhookDeliveryLog[];
   ipCheck: {
     enforced: boolean;
     allowed: boolean;
@@ -3088,11 +3227,105 @@ export async function processTrackingPostbackIngestion(
           'postback',
           store
         );
+        await triggerOutboundWebhooksForStore(
+          store,
+          'campaign.alert_triggered',
+          {
+            alertId: alertCfg.id,
+            campaignId: matchedCamp.id,
+            offerId: matchedCamp.offerId,
+            campaignName: matchedCamp.name,
+            triggerCondition: alertCfg.triggerCondition,
+            severity: alertCfg.severity,
+            channel: alertCfg.channel,
+            reason: triggeredReason,
+            conversions: matchedCamp.conversions,
+            totalCap: matchedCamp.totalCap,
+            timestamp: new Date().toISOString(),
+          },
+          {
+            ...(input.webhookDispatchOptions || {}),
+            campaignId: matchedCamp.id,
+            contextStore,
+          }
+        );
       }
     }
   }
 
+  let dispatchedWebhookDeliveries: OutboundWebhookDeliveryLog[] = [];
   if (mode === 'production' && createdConversion) {
+    const convEventType: OutboundWebhookEventType =
+      createdConversion.status === 'chargeback'
+        ? 'conversion.rejected'
+        : createdConversion.status === 'pending'
+          ? 'conversion.pending'
+          : 'conversion.approved';
+    const convWebhookData: Record<string, unknown> = {
+      id: createdConversion.id,
+      conversionId: createdConversion.conversionId,
+      txnId: createdConversion.txnId || createdConversion.conversionId,
+      clickId: createdConversion.clickId,
+      subId: createdConversion.subId,
+      campaignId: createdConversion.campaignId,
+      offerId: createdConversion.offerId,
+      clientOfferId: createdConversion.clientOfferId || null,
+      campaignName: createdConversion.campaignName,
+      event: createdConversion.eventType,
+      eventType: createdConversion.eventType,
+      payout: createdConversion.payout,
+      revenue: createdConversion.revenue,
+      currency: createdConversion.sourceCurrency,
+      status: createdConversion.status,
+      trackingMethod: createdConversion.trackingMethod,
+      source: createdConversion.source,
+      deviceId: createdConversion.deviceId || null,
+      gaid: createdConversion.gaid || null,
+      submissionId: matchedSubmissionId,
+      unlockedReferralId,
+      timestamp: createdConversion.timestamp,
+    };
+
+    dispatchedWebhookDeliveries = await triggerOutboundWebhooksForStore(
+      store,
+      convEventType,
+      convWebhookData,
+      {
+        ...(input.webhookDispatchOptions || {}),
+        campaignId: createdConversion.campaignId,
+        contextStore,
+      }
+    );
+
+    // If caller supplied a validated one-shot callbackUrl on the postback request, dispatch it live too
+    if (input.callbackUrl && input.callbackUrl.trim()) {
+      const adhocEndpoint: OutboundWebhookEndpoint = {
+        id: 'WHK-CALLBACK-ONESHOT',
+        name: 'Ad-hoc Postback Callback',
+        url: input.callbackUrl.trim(),
+        method: 'POST',
+        events: [convEventType],
+        campaignIds: [],
+        enabled: true,
+        signingSecret: generateWebhookSigningSecret(),
+        timeoutMs: 4000,
+        maxRetries: 1,
+        createdAt: createdConversion.timestamp,
+        updatedAt: createdConversion.timestamp,
+        successCount: 0,
+        failureCount: 0,
+      };
+      const callbackLog = await dispatchSingleWebhook(
+        adhocEndpoint,
+        convEventType,
+        convWebhookData,
+        input.webhookDispatchOptions
+      );
+      dispatchedWebhookDeliveries = [callbackLog, ...dispatchedWebhookDeliveries];
+      store.webhookDeliveries = [callbackLog, ...store.webhookDeliveries].slice(0, 120);
+      await persistOutboundWebhookStateToSupabase(store, contextStore);
+    }
+
     const supabase = getSupabaseServerClient();
     if (supabase) {
       try {
@@ -3141,6 +3374,7 @@ export async function processTrackingPostbackIngestion(
     unlockedReferralId,
     qualifiedReferralId: unlockedReferralId,
     callbackSsrfBlockedReason: null,
+    webhookDeliveries: dispatchedWebhookDeliveries,
     ipCheck: ipCheckObj,
     ipAclCheck: ipCheckObj,
   };
@@ -3610,6 +3844,8 @@ function buildSnapshotFromStore(store: BackendOperationalStore) {
     clicks: store.clicks,
     conversions: store.conversions,
     postbackConfig: store.postbackConfig,
+    outboundWebhooks: Array.isArray(store.outboundWebhooks) ? store.outboundWebhooks : [],
+    webhookDeliveries: Array.isArray(store.webhookDeliveries) ? store.webhookDeliveries : [],
     ipWhitelist: store.ipWhitelist,
     templates: store.templates,
     apiKeys: store.apiKeys,
@@ -3648,6 +3884,8 @@ export async function applyBackendStoreAction(
       ? actorOrStore
       : contextStoreArg;
   const store = contextStore || (await loadBackendStoreFromSupabase());
+  if (!Array.isArray(store.outboundWebhooks)) store.outboundWebhooks = [];
+  if (!Array.isArray(store.webhookDeliveries)) store.webhookDeliveries = [];
   const supabase = getSupabaseServerClient();
 
   const result = await executeBackendStoreActionSwitch(
@@ -3714,6 +3952,22 @@ async function executeBackendStoreActionSwitch(
         `${c.id} (${c.name})`,
         'campaign',
         store
+      );
+      await triggerOutboundWebhooksForStore(
+        store,
+        'campaign.created',
+        {
+          campaignId: c.id,
+          offerId: c.offerId,
+          name: c.name,
+          status: c.status,
+          payoutAmount: c.payoutAmount,
+          advertiserPayout: c.advertiserPayout,
+          currency: c.currency,
+          actor,
+          timestamp: new Date().toISOString(),
+        },
+        { campaignId: c.id, contextStore }
       );
       await safeInvalidateRedisCaches();
       return { ok: true, statusCode: 201, message: 'Campaign created.', data: c };
@@ -3782,6 +4036,22 @@ async function executeBackendStoreActionSwitch(
         'campaign',
         contextStore
       );
+      await triggerOutboundWebhooksForStore(
+        store,
+        'campaign.updated',
+        {
+          campaignId: target.id,
+          offerId: target.offerId,
+          name: target.name,
+          status: target.status,
+          payoutAmount: target.payoutAmount,
+          advertiserPayout: target.advertiserPayout,
+          totalCap: target.totalCap,
+          actor,
+          timestamp: new Date().toISOString(),
+        },
+        { campaignId: target.id, contextStore }
+      );
       await safeInvalidateRedisCaches();
       return { ok: true, statusCode: 200, message: 'Campaign updated.', data: target };
     }
@@ -3792,10 +4062,12 @@ async function executeBackendStoreActionSwitch(
         : [String(payload.id || '')];
       const status = payload.status as CampaignRecord['status'];
       const updatedRows: Record<string, unknown>[] = [];
+      const updatedCampaigns: CampaignRecord[] = [];
       store.campaigns.forEach((c) => {
         if (ids.includes(c.id)) {
           c.status = status;
           updatedRows.push(mapCampaignToRow(c));
+          updatedCampaigns.push(c);
         }
       });
       if (supabase && updatedRows.length > 0) {
@@ -3808,6 +4080,21 @@ async function executeBackendStoreActionSwitch(
         'campaign',
         contextStore
       );
+      for (const camp of updatedCampaigns) {
+        await triggerOutboundWebhooksForStore(
+          store,
+          'campaign.status_changed',
+          {
+            campaignId: camp.id,
+            offerId: camp.offerId,
+            name: camp.name,
+            status: camp.status,
+            actor,
+            timestamp: new Date().toISOString(),
+          },
+          { campaignId: camp.id, contextStore }
+        );
+      }
       await safeInvalidateRedisCaches();
       return { ok: true, statusCode: 200, message: 'Campaign status updated.' };
     }
@@ -4016,6 +4303,38 @@ async function executeBackendStoreActionSwitch(
         'postback',
         contextStore
       );
+      if ((store.outboundWebhooks?.length ?? 0) > 0) {
+        const statusEventType: OutboundWebhookEventType =
+          status === 'chargeback'
+            ? 'conversion.rejected'
+            : status === 'pending'
+              ? 'conversion.pending'
+              : 'conversion.approved';
+        const touched = store.conversions.filter((c) => ids.includes(c.id));
+        for (const conv of touched.slice(0, 20)) {
+          await triggerOutboundWebhooksForStore(
+            store,
+            statusEventType,
+            {
+              id: conv.id,
+              conversionId: conv.conversionId,
+              txnId: conv.txnId || conv.conversionId,
+              clickId: conv.clickId,
+              subId: conv.subId,
+              campaignId: conv.campaignId,
+              offerId: conv.offerId,
+              campaignName: conv.campaignName,
+              event: conv.eventType,
+              payout: conv.payout,
+              revenue: conv.revenue,
+              status: conv.status,
+              actor,
+              timestamp: new Date().toISOString(),
+            },
+            { campaignId: conv.campaignId, contextStore }
+          );
+        }
+      }
       await safeInvalidateRedisCaches();
       return { ok: true, statusCode: 200, message: 'Conversion updated.' };
     }
@@ -4376,6 +4695,37 @@ async function executeBackendStoreActionSwitch(
         'postback',
         contextStore
       );
+      if ((store.outboundWebhooks?.length ?? 0) > 0 && createdConversions.length > 0) {
+        for (const conv of createdConversions.slice(0, 20)) {
+          const crmEvt: OutboundWebhookEventType =
+            conv.status === 'chargeback'
+              ? 'conversion.rejected'
+              : conv.status === 'pending'
+                ? 'conversion.pending'
+                : 'conversion.approved';
+          await triggerOutboundWebhooksForStore(
+            store,
+            crmEvt,
+            {
+              id: conv.id,
+              conversionId: conv.conversionId,
+              txnId: conv.txnId || conv.conversionId,
+              clickId: conv.clickId,
+              subId: conv.subId,
+              campaignId: conv.campaignId,
+              offerId: conv.offerId,
+              campaignName: conv.campaignName,
+              event: conv.eventType,
+              payout: conv.payout,
+              revenue: conv.revenue,
+              status: conv.status,
+              source: 'crm_import',
+              timestamp: conv.timestamp,
+            },
+            { campaignId: conv.campaignId, contextStore }
+          );
+        }
+      }
       await safeInvalidateRedisCaches();
 
       return {
@@ -4406,17 +4756,7 @@ async function executeBackendStoreActionSwitch(
         }
       }
       store.postbackConfig = { ...store.postbackConfig, ...patch };
-      if (supabase) {
-        await supabase.from('postback_configs').upsert({
-          id: 'global',
-          enabled: store.postbackConfig.enabled,
-          canonical_ingest_url: store.postbackConfig.canonicalIngestUrl,
-          callback_url: store.postbackConfig.url,
-          method_adapters: store.postbackConfig.methodAdapters,
-          record_json: store.postbackConfig,
-          updated_at: new Date().toISOString(),
-        });
-      }
+      await persistOutboundWebhookStateToSupabase(store, contextStore);
       await persistActivityLogToSupabase(
         actor,
         'Updated Postback Engine Config',
@@ -4430,6 +4770,273 @@ async function executeBackendStoreActionSwitch(
         statusCode: 200,
         message: 'Postback configuration saved.',
         data: store.postbackConfig,
+      };
+    }
+
+    case 'add_outbound_webhook': {
+      const raw = (payload.webhook || payload) as Partial<OutboundWebhookEndpoint>;
+      const name = sanitizeUntrustedString(String(raw.name || ''), 80);
+      const rawUrl = String(raw.url || '').trim();
+      if (!name || name.length < 2) {
+        return { ok: false, statusCode: 400, message: 'Webhook name must be at least 2 characters.' };
+      }
+      const urlCheck = validateWebhookTargetUrl(rawUrl);
+      if (!urlCheck.valid || !urlCheck.normalizedUrl) {
+        return { ok: false, statusCode: 400, message: urlCheck.error || 'Invalid webhook URL.' };
+      }
+      const events = Array.isArray(raw.events)
+        ? (raw.events.filter((e) => typeof e === 'string' && e.length > 0) as OutboundWebhookEventType[])
+        : (['conversion.approved'] as OutboundWebhookEventType[]);
+      if (events.length === 0) {
+        return { ok: false, statusCode: 400, message: 'Select at least one webhook event to subscribe.' };
+      }
+      const nowIso = new Date().toISOString();
+      const created: OutboundWebhookEndpoint = {
+        id: `WHK-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
+        name,
+        url: urlCheck.normalizedUrl,
+        method: raw.method === 'GET' ? 'GET' : 'POST',
+        events,
+        campaignIds: Array.isArray(raw.campaignIds)
+          ? raw.campaignIds.map((c) => String(c).trim()).filter(Boolean)
+          : [],
+        enabled: raw.enabled !== false,
+        signingSecret: generateWebhookSigningSecret(),
+        timeoutMs: Math.min(10_000, Math.max(1_000, Number(raw.timeoutMs) || 4_000)),
+        maxRetries: Math.min(3, Math.max(0, Number.isFinite(Number(raw.maxRetries)) ? Number(raw.maxRetries) : 2)),
+        customHeaders: sanitizeCustomWebhookHeaders(raw.customHeaders),
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        lastTriggeredAt: null,
+        lastStatus: null,
+        successCount: 0,
+        failureCount: 0,
+      };
+      store.outboundWebhooks = [created, ...store.outboundWebhooks].slice(0, 50);
+      await persistOutboundWebhookStateToSupabase(store, contextStore);
+      await persistActivityLogToSupabase(
+        actor,
+        'Created Outbound Webhook',
+        `${created.name} (${created.events.length} events)`,
+        'postback',
+        contextStore
+      );
+      await safeInvalidateRedisCaches();
+      return {
+        ok: true,
+        statusCode: 201,
+        message: `Outbound webhook "${created.name}" created.`,
+        data: created,
+      };
+    }
+
+    case 'update_outbound_webhook': {
+      const id = String(payload.id || '');
+      const patch = (payload.patch || payload) as Partial<OutboundWebhookEndpoint>;
+      const target = store.outboundWebhooks.find((w) => w.id === id);
+      if (!target) {
+        return { ok: false, statusCode: 404, message: 'Outbound webhook not found.' };
+      }
+      if (patch.url !== undefined) {
+        const urlCheck = validateWebhookTargetUrl(String(patch.url));
+        if (!urlCheck.valid || !urlCheck.normalizedUrl) {
+          return { ok: false, statusCode: 400, message: urlCheck.error || 'Invalid webhook URL.' };
+        }
+        target.url = urlCheck.normalizedUrl;
+      }
+      if (patch.name !== undefined) {
+        const cleanName = sanitizeUntrustedString(String(patch.name), 80);
+        if (cleanName.length < 2) {
+          return { ok: false, statusCode: 400, message: 'Webhook name must be at least 2 characters.' };
+        }
+        target.name = cleanName;
+      }
+      if (patch.method === 'GET' || patch.method === 'POST') {
+        target.method = patch.method;
+      }
+      if (Array.isArray(patch.events) && patch.events.length > 0) {
+        target.events = patch.events as OutboundWebhookEventType[];
+      }
+      if (Array.isArray(patch.campaignIds)) {
+        target.campaignIds = patch.campaignIds.map((c) => String(c).trim()).filter(Boolean);
+      }
+      if (typeof patch.enabled === 'boolean') {
+        target.enabled = patch.enabled;
+      }
+      if (patch.timeoutMs !== undefined) {
+        target.timeoutMs = Math.min(10_000, Math.max(1_000, Number(patch.timeoutMs) || 4_000));
+      }
+      if (patch.maxRetries !== undefined) {
+        target.maxRetries = Math.min(3, Math.max(0, Number(patch.maxRetries) || 0));
+      }
+      if (patch.customHeaders !== undefined) {
+        target.customHeaders = sanitizeCustomWebhookHeaders(patch.customHeaders);
+      }
+      target.updatedAt = new Date().toISOString();
+      await persistOutboundWebhookStateToSupabase(store, contextStore);
+      await persistActivityLogToSupabase(
+        actor,
+        'Updated Outbound Webhook',
+        target.name,
+        'postback',
+        contextStore
+      );
+      await safeInvalidateRedisCaches();
+      return { ok: true, statusCode: 200, message: `Updated webhook "${target.name}".`, data: target };
+    }
+
+    case 'toggle_outbound_webhook': {
+      const id = String(payload.id || '');
+      const target = store.outboundWebhooks.find((w) => w.id === id);
+      if (!target) {
+        return { ok: false, statusCode: 404, message: 'Outbound webhook not found.' };
+      }
+      target.enabled = !target.enabled;
+      target.updatedAt = new Date().toISOString();
+      await persistOutboundWebhookStateToSupabase(store, contextStore);
+      await persistActivityLogToSupabase(
+        actor,
+        `${target.enabled ? 'Enabled' : 'Paused'} Outbound Webhook`,
+        target.name,
+        'postback',
+        contextStore
+      );
+      await safeInvalidateRedisCaches();
+      return { ok: true, statusCode: 200, message: `Webhook ${target.enabled ? 'enabled' : 'paused'}.`, data: target };
+    }
+
+    case 'delete_outbound_webhook': {
+      const id = String(payload.id || '');
+      const target = store.outboundWebhooks.find((w) => w.id === id);
+      if (!target) {
+        return { ok: false, statusCode: 404, message: 'Outbound webhook not found.' };
+      }
+      store.outboundWebhooks = store.outboundWebhooks.filter((w) => w.id !== id);
+      await persistOutboundWebhookStateToSupabase(store, contextStore);
+      await persistActivityLogToSupabase(
+        actor,
+        'Deleted Outbound Webhook',
+        target.name,
+        'postback',
+        contextStore
+      );
+      await safeInvalidateRedisCaches();
+      return { ok: true, statusCode: 200, message: `Deleted webhook "${target.name}".` };
+    }
+
+    case 'rotate_webhook_secret': {
+      const id = String(payload.id || '');
+      const target = store.outboundWebhooks.find((w) => w.id === id);
+      if (!target) {
+        return { ok: false, statusCode: 404, message: 'Outbound webhook not found.' };
+      }
+      target.signingSecret = generateWebhookSigningSecret();
+      target.updatedAt = new Date().toISOString();
+      await persistOutboundWebhookStateToSupabase(store, contextStore);
+      await persistActivityLogToSupabase(
+        actor,
+        'Rotated Outbound Webhook Secret',
+        target.name,
+        'security',
+        contextStore
+      );
+      await safeInvalidateRedisCaches();
+      return {
+        ok: true,
+        statusCode: 200,
+        message: 'Signing secret rotated.',
+        data: { id: target.id, signingSecret: target.signingSecret },
+      };
+    }
+
+    case 'test_outbound_webhook': {
+      const id = String(payload.id || payload.webhookId || '');
+      const target = store.outboundWebhooks.find((w) => w.id === id);
+      if (!target) {
+        return { ok: false, statusCode: 404, message: 'Outbound webhook not found.' };
+      }
+      const sampleCampaign = store.campaigns[0];
+      const testData: Record<string, unknown> = {
+        test: true,
+        campaignId: sampleCampaign?.id || 'CMP-TEST-01',
+        offerId: sampleCampaign?.offerId || 'OFR-TEST-01',
+        campaignName: sampleCampaign?.name || 'CrosX Sample Campaign',
+        clickId: 'test.user@okaxis',
+        subId: 'REF-TEST',
+        event: 'webhook_test_ping',
+        payout: sampleCampaign?.payoutAmount ?? 100,
+        txnId: `TEST-${Date.now().toString(36).toUpperCase()}`,
+        status: 'approved',
+        triggeredBy: actor,
+        timestamp: new Date().toISOString(),
+      };
+      const log = await dispatchSingleWebhook(target, 'webhook.test', testData);
+      target.lastTriggeredAt = log.dispatchedAt;
+      target.lastStatus = log.status;
+      if (log.status === 'delivered') {
+        target.successCount = (target.successCount || 0) + 1;
+      } else {
+        target.failureCount = (target.failureCount || 0) + 1;
+      }
+      store.webhookDeliveries = [log, ...store.webhookDeliveries].slice(0, 120);
+      await persistOutboundWebhookStateToSupabase(store, contextStore);
+      await persistActivityLogToSupabase(
+        actor,
+        `Tested Outbound Webhook (${log.status.toUpperCase()})`,
+        `${target.name} · HTTP ${log.httpStatus ?? 'ERR'}`,
+        'postback',
+        contextStore
+      );
+      return {
+        ok: log.status === 'delivered',
+        statusCode: log.status === 'delivered' ? 200 : 502,
+        message:
+          log.status === 'delivered'
+            ? `Test webhook delivered (HTTP ${log.httpStatus}) in ${log.latencyMs}ms.`
+            : log.errorMessage || 'Test webhook delivery failed.',
+        data: log,
+      };
+    }
+
+    case 'retry_webhook_delivery': {
+      const deliveryId = String(payload.deliveryId || payload.id || '');
+      const prev = store.webhookDeliveries.find((d) => d.id === deliveryId);
+      if (!prev) {
+        return { ok: false, statusCode: 404, message: 'Delivery record not found.' };
+      }
+      const target = store.outboundWebhooks.find((w) => w.id === prev.webhookId);
+      if (!target) {
+        return { ok: false, statusCode: 404, message: 'Original webhook endpoint no longer exists.' };
+      }
+      const log = await dispatchSingleWebhook(
+        target,
+        prev.eventType,
+        prev.payloadSummary || {}
+      );
+      target.lastTriggeredAt = log.dispatchedAt;
+      target.lastStatus = log.status;
+      if (log.status === 'delivered') {
+        target.successCount = (target.successCount || 0) + 1;
+      } else {
+        target.failureCount = (target.failureCount || 0) + 1;
+      }
+      store.webhookDeliveries = [log, ...store.webhookDeliveries].slice(0, 120);
+      await persistOutboundWebhookStateToSupabase(store, contextStore);
+      await persistActivityLogToSupabase(
+        actor,
+        `Retried Webhook Delivery (${log.status.toUpperCase()})`,
+        `${target.name} · ${prev.eventType}`,
+        'postback',
+        contextStore
+      );
+      return {
+        ok: log.status === 'delivered',
+        statusCode: log.status === 'delivered' ? 200 : 502,
+        message:
+          log.status === 'delivered'
+            ? `Retry succeeded (HTTP ${log.httpStatus}) in ${log.latencyMs}ms.`
+            : log.errorMessage || 'Webhook retry failed.',
+        data: log,
       };
     }
 

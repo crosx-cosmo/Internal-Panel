@@ -11,9 +11,11 @@ const STRICT_ORIGIN_API_PREFIXES = [
   '/api/auth',
   '/api/earning/payments',
   '/api/gemini',
+  '/api/partners/onboard',
+  '/api/webhooks/dispatch',
 ];
 
-const NO_STORE_PATH_PREFIXES = ['/api/', '/login', '/reset-password'];
+const NO_STORE_PATH_PREFIXES = ['/api/', '/admin', '/login', '/reset-password'];
 
 function applyPerimeterHeaders(
   response: NextResponse,

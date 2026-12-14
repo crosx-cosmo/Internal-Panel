@@ -206,7 +206,7 @@ export const INITIAL_POSTBACK_CONFIG: GlobalPostbackConfig = {
   enabled: true,
   endpointId: 'EP-MASTER-V2',
   canonicalIngestUrl: 'https://crosmo.crosx.in/api/tracking/engine',
-  url: 'https://crosmo.crosx.in/api/tracking/engine?click_id={c}&sub_id={x}&offer_id={offer_id}&event={event}&payout={payout}&txn_id={txn_id}&sig={sig}&source={source}&device_id={device_id}&gaid={gaid}&ip={ip}&timestamp={timestamp}',
+  url: 'https://crosmo.crosx.in/api/tracking/engine?click_id={click_id}&sub_id={sub1}&offer_id={offer_id}&event={event}&payout={payout}&txn_id={txn_id}&source={source}&device_id={device_id}&gaid={gaid}&ip={ip}&timestamp={timestamp}',
   method: 'POST',
   timeoutMs: 3500,
   retryAttempts: 3,
@@ -218,7 +218,7 @@ export const INITIAL_POSTBACK_CONFIG: GlobalPostbackConfig = {
       httpVerb: 'POST',
       authScheme: 'HMAC-SHA256',
       description:
-        'Authenticated server-to-server postback adapter on crosmo.crosx.in with HMAC-SHA256 signature verification and idempotent tx_id protection.',
+        'Authenticated server-to-server postback adapter on crosmo.crosx.in with idempotent tx_id protection.',
     },
     {
       method: 'GET',
@@ -258,13 +258,12 @@ export const INITIAL_POSTBACK_CONFIG: GlobalPostbackConfig = {
     },
   ],
   parameters: [
-    { key: 'click_id', macro: '{c}', enabled: true },
-    { key: 'sub_id', macro: '{x}', enabled: true },
+    { key: 'click_id', macro: '{click_id}', enabled: true },
+    { key: 'sub_id', macro: '{sub1}', enabled: true },
     { key: 'offer_id', macro: '{offer_id}', enabled: true },
     { key: 'event', macro: '{event}', enabled: true },
     { key: 'payout', macro: '{payout}', enabled: true },
     { key: 'txn_id', macro: '{txn_id}', enabled: true },
-    { key: 'sig', macro: '{sig}', enabled: true },
     { key: 'source', macro: '{source}', enabled: true },
     { key: 'device_id', macro: '{device_id}', enabled: true },
     { key: 'gaid', macro: '{gaid}', enabled: true },

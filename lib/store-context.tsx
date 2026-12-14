@@ -27,6 +27,11 @@ import {
   type ApiKeyRecord,
   type ActivityLogItem,
 } from './mock-data';
+import type {
+  OutboundWebhookDeliveryLog,
+  OutboundWebhookEndpoint,
+  OutboundWebhookEventType,
+} from './webhook-types';
 import {
   DEFAULT_EXCHANGE_RATES_TO_INR,
   DEFAULT_ADVANCED_OPTIONS,
@@ -82,6 +87,7 @@ export type NavSectionId =
   | 'earning-payments'
   | 'earning-revenue'
   | 'postback-global'
+  | 'postback-webhooks'
   | 'postback-ip'
   | 'template-create'
   | 'template-all'
@@ -158,6 +164,7 @@ const VALID_NAV_SECTIONS: Set<NavSectionId> = new Set([
   'earning-payments',
   'earning-revenue',
   'postback-global',
+  'postback-webhooks',
   'postback-ip',
   'template-create',
   'template-all',
@@ -268,6 +275,33 @@ interface CrosXStoreContextValue {
   dispatchUnifiedPostback: (req: UnifiedPostbackRequest) => UnifiedPostbackEvaluationResult;
   postbackConfig: GlobalPostbackConfig;
   updatePostbackConfig: (config: GlobalPostbackConfig) => void;
+  outboundWebhooks: OutboundWebhookEndpoint[];
+  webhookDeliveries: OutboundWebhookDeliveryLog[];
+  refreshOutboundWebhooks: () => Promise<void>;
+  addOutboundWebhook: (input: {
+    name: string;
+    url: string;
+    method: 'POST' | 'GET';
+    events: OutboundWebhookEventType[];
+    campaignIds?: string[];
+    timeoutMs?: number;
+    maxRetries?: number;
+  }) => Promise<{ ok: boolean; message: string; webhook?: OutboundWebhookEndpoint }>;
+  updateOutboundWebhook: (
+    id: string,
+    patch: Partial<OutboundWebhookEndpoint>
+  ) => Promise<{ ok: boolean; message: string }>;
+  toggleOutboundWebhook: (id: string) => Promise<{ ok: boolean; message: string }>;
+  deleteOutboundWebhook: (id: string) => Promise<{ ok: boolean; message: string }>;
+  rotateWebhookSecret: (
+    id: string
+  ) => Promise<{ ok: boolean; message: string; signingSecret?: string }>;
+  testOutboundWebhook: (
+    id: string
+  ) => Promise<{ ok: boolean; message: string; delivery?: OutboundWebhookDeliveryLog }>;
+  retryWebhookDelivery: (
+    deliveryId: string
+  ) => Promise<{ ok: boolean; message: string; delivery?: OutboundWebhookDeliveryLog }>;
   ipWhitelist: IpWhitelistRecord[];
   addIpWhitelist: (item: Omit<IpWhitelistRecord, 'id' | 'addedDate'>) => IpWhitelistRecord;
   toggleIpStatus: (id: string) => void;
@@ -371,6 +405,8 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
   const [clicks, setClicks] = useState<ClickRecord[]>(INITIAL_CLICKS);
   const [conversions, setConversions] = useState<ConversionRecord[]>(INITIAL_CONVERSIONS);
   const [postbackConfig, setPostbackConfig] = useState<GlobalPostbackConfig>(INITIAL_POSTBACK_CONFIG);
+  const [outboundWebhooks, setOutboundWebhooks] = useState<OutboundWebhookEndpoint[]>([]);
+  const [webhookDeliveries, setWebhookDeliveries] = useState<OutboundWebhookDeliveryLog[]>([]);
   const [ipWhitelist, setIpWhitelist] = useState<IpWhitelistRecord[]>(INITIAL_IP_WHITELIST);
   const [apiKeys, setApiKeys] = useState<ApiKeyRecord[]>(INITIAL_API_KEYS);
   const [activityLogs, setActivityLogs] = useState<ActivityLogItem[]>(INITIAL_ACTIVITY_LOGS);
@@ -507,10 +543,16 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
         );
         const mergedParams = INITIAL_POSTBACK_CONFIG.parameters.map((def) => {
           const prev = existingByKey.get(def.key.toLowerCase());
+          const migratedMacro =
+            prev?.macro &&
+            !(def.key === 'click_id' && prev.macro === '{c}') &&
+            !(def.key === 'sub_id' && prev.macro === '{x}')
+              ? prev.macro
+              : def.macro;
           return prev
             ? {
                 ...def,
-                macro: prev.macro || def.macro,
+                macro: migratedMacro,
                 enabled: typeof prev.enabled === 'boolean' ? prev.enabled : def.enabled,
               }
             : { ...def };
@@ -749,10 +791,16 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
               );
               const mergedParams = INITIAL_POSTBACK_CONFIG.parameters.map((def) => {
                 const prev = existingMap.get(def.key.toLowerCase());
+                const migratedMacro =
+                  prev?.macro &&
+                  !(def.key === 'click_id' && prev.macro === '{c}') &&
+                  !(def.key === 'sub_id' && prev.macro === '{x}')
+                    ? prev.macro
+                    : def.macro;
                 return prev
                   ? {
                       ...def,
-                      macro: prev.macro || def.macro,
+                      macro: migratedMacro,
                       enabled:
                         typeof prev.enabled === 'boolean'
                           ? prev.enabled
@@ -770,6 +818,12 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
                 url: enabledQuery ? `${base}?${enabledQuery}` : base,
                 parameters: mergedParams,
               });
+            }
+            if (Array.isArray(snap.outboundWebhooks)) {
+              setOutboundWebhooks(snap.outboundWebhooks);
+            }
+            if (Array.isArray(snap.webhookDeliveries)) {
+              setWebhookDeliveries(snap.webhookDeliveries);
             }
             if (Array.isArray(snap.ipWhitelist)) setIpWhitelist(snap.ipWhitelist);
             if (Array.isArray(snap.templates)) setTemplates(snap.templates);
@@ -1672,6 +1726,170 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
     logActivity('Updated unified global postback configuration', config.url, 'postback');
   };
 
+  const refreshOutboundWebhooks: CrosXStoreContextValue['refreshOutboundWebhooks'] =
+    async () => {
+      try {
+        const res = await fetch('/api/webhooks/dispatch', {
+          cache: 'no-store',
+          headers: getClientSessionHeaders(),
+        });
+        if (!res.ok) return;
+        const json = await res.json();
+        if (json?.ok) {
+          if (Array.isArray(json.webhooks)) setOutboundWebhooks(json.webhooks);
+          if (Array.isArray(json.deliveries)) setWebhookDeliveries(json.deliveries);
+        }
+      } catch {
+        // Non-fatal refresh error
+      }
+    };
+
+  const callWebhookStateMutation = async (
+    action: string,
+    payload: Record<string, unknown>
+  ): Promise<{ ok: boolean; message: string; data?: unknown }> => {
+    try {
+      const res = await fetch('/api/backend/state', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+          ...getClientSessionHeaders(),
+        },
+        body: JSON.stringify({ action, payload }),
+      });
+      const json = await res.json().catch(() => null);
+      return {
+        ok: Boolean(json?.ok && res.ok),
+        message: json?.message || json?.error || `HTTP ${res.status}`,
+        data: json?.data,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        message: err instanceof Error ? err.message : 'Network error',
+      };
+    }
+  };
+
+  const addOutboundWebhook: CrosXStoreContextValue['addOutboundWebhook'] = async (
+    input
+  ) => {
+    const res = await callWebhookStateMutation('add_outbound_webhook', {
+      webhook: input,
+    });
+    if (res.ok && res.data) {
+      const created = res.data as OutboundWebhookEndpoint;
+      await refreshOutboundWebhooks();
+      logActivity('Created outbound webhook', created.name, 'postback');
+      return { ok: true, message: res.message, webhook: created };
+    }
+    return { ok: false, message: res.message };
+  };
+
+  const updateOutboundWebhook: CrosXStoreContextValue['updateOutboundWebhook'] = async (
+    id,
+    patch
+  ) => {
+    const res = await callWebhookStateMutation('update_outbound_webhook', {
+      id,
+      patch,
+    });
+    if (res.ok) {
+      await refreshOutboundWebhooks();
+    }
+    return { ok: res.ok, message: res.message };
+  };
+
+  const toggleOutboundWebhook: CrosXStoreContextValue['toggleOutboundWebhook'] = async (
+    id
+  ) => {
+    const res = await callWebhookStateMutation('toggle_outbound_webhook', { id });
+    if (res.ok) {
+      await refreshOutboundWebhooks();
+    }
+    return { ok: res.ok, message: res.message };
+  };
+
+  const deleteOutboundWebhook: CrosXStoreContextValue['deleteOutboundWebhook'] = async (
+    id
+  ) => {
+    const res = await callWebhookStateMutation('delete_outbound_webhook', { id });
+    if (res.ok) {
+      setOutboundWebhooks((prev) => prev.filter((w) => w.id !== id));
+    }
+    return { ok: res.ok, message: res.message };
+  };
+
+  const rotateWebhookSecret: CrosXStoreContextValue['rotateWebhookSecret'] = async (
+    id
+  ) => {
+    const res = await callWebhookStateMutation('rotate_webhook_secret', { id });
+    if (res.ok) {
+      await refreshOutboundWebhooks();
+      const secret = (res.data as { signingSecret?: string } | undefined)
+        ?.signingSecret;
+      return { ok: true, message: res.message, signingSecret: secret };
+    }
+    return { ok: false, message: res.message };
+  };
+
+  const testOutboundWebhook: CrosXStoreContextValue['testOutboundWebhook'] = async (
+    id
+  ) => {
+    try {
+      const res = await fetch('/api/webhooks/dispatch', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+          ...getClientSessionHeaders(),
+        },
+        body: JSON.stringify({ action: 'test', webhookId: id }),
+      });
+      const json = await res.json().catch(() => null);
+      await refreshOutboundWebhooks();
+      return {
+        ok: Boolean(json?.ok && res.ok),
+        message: json?.message || json?.error || `HTTP ${res.status}`,
+        delivery: json?.data as OutboundWebhookDeliveryLog | undefined,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        message: err instanceof Error ? err.message : 'Test dispatch failed',
+      };
+    }
+  };
+
+  const retryWebhookDelivery: CrosXStoreContextValue['retryWebhookDelivery'] = async (
+    deliveryId
+  ) => {
+    try {
+      const res = await fetch('/api/webhooks/dispatch', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+          ...getClientSessionHeaders(),
+        },
+        body: JSON.stringify({ action: 'retry', deliveryId }),
+      });
+      const json = await res.json().catch(() => null);
+      await refreshOutboundWebhooks();
+      return {
+        ok: Boolean(json?.ok && res.ok),
+        message: json?.message || json?.error || `HTTP ${res.status}`,
+        delivery: json?.data as OutboundWebhookDeliveryLog | undefined,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        message: err instanceof Error ? err.message : 'Retry failed',
+      };
+    }
+  };
+
   const addIpWhitelist: CrosXStoreContextValue['addIpWhitelist'] = (item) => {
     const newIp: IpWhitelistRecord = {
       ...item,
@@ -2221,6 +2439,16 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
           dispatchUnifiedPostback,
           postbackConfig,
           updatePostbackConfig,
+          outboundWebhooks,
+          webhookDeliveries,
+          refreshOutboundWebhooks,
+          addOutboundWebhook,
+          updateOutboundWebhook,
+          toggleOutboundWebhook,
+          deleteOutboundWebhook,
+          rotateWebhookSecret,
+          testOutboundWebhook,
+          retryWebhookDelivery,
           ipWhitelist,
           addIpWhitelist,
           toggleIpStatus,

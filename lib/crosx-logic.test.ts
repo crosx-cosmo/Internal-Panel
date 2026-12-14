@@ -501,8 +501,8 @@ test('buildCampaignPermanentLinks generates Main Advertiser URL, campaign-name U
     'rahul@ybl',
     null
   );
-  assert.equal(redirectPlainUrl.includes('c=rahul%40ybl'), true);
-  assert.equal(redirectPlainUrl.includes('x=direct'), true);
+  assert.equal(redirectPlainUrl.includes('click_id=rahul%40ybl'), true);
+  assert.equal(redirectPlainUrl.includes('sub1=direct'), true);
   assert.equal(redirectPlainUrl.includes('OFR-8492'), false);
 
   // Unconfigured template and disabled referral produce clear error messages
@@ -2538,8 +2538,8 @@ test('Unified Postback auto-resolves campaign without offer_id and defaults miss
   );
   assert.equal(redirectUrl.includes('offer_id=36325'), true);
   assert.equal(redirectUrl.includes('OFR-7701'), false);
-  assert.equal(redirectUrl.includes('c=priya%40okaxis'), true);
-  assert.equal(redirectUrl.includes('x=ref_rohan%40ybl'), true);
+  assert.equal(redirectUrl.includes('click_id=priya%40okaxis'), true);
+  assert.equal(redirectUrl.includes('sub1=ref_rohan%40ybl'), true);
 
   // Inbound postback carrying advertiser's own external offer_id=36325 MUST STILL resolve our internal campaign & OFR-7701 via click_id
   store.clicks.push({
@@ -3676,7 +3676,8 @@ test('Campaign-name clean URLs (/{CampaignName}/Campaign) handle PascalCase slug
   assert.equal(isPublicCrosXRoutePath('/upstox/campaign'), true);
   assert.equal(isPublicCrosXRoutePath('/Upstox/Campaign/'), true);
   assert.equal(isPublicCrosXRoutePath('/AngelOne/Invalid'), false);
-  assert.equal(isPublicCrosXRoutePath('/'), false);
+  assert.equal(isPublicCrosXRoutePath('/'), true);
+  assert.equal(isPublicCrosXRoutePath('/admin'), false);
   assert.equal(isPublicCrosXRoutePath('/track/campaign'), true);
   assert.equal(isPublicCrosXRoutePath('/l/abc12345'), true);
   assert.equal(isPublicCrosXRoutePath('/r/abc12345'), true);
@@ -4303,6 +4304,57 @@ test('formatMaskedPersonName masks referrer names strictly for public submission
   assert.equal(formatMaskedPersonName('   '), 'Verified Partner');
   assert.equal(formatMaskedPersonName(null), 'Verified Partner');
   assert.equal(formatMaskedPersonName(undefined), 'Verified Partner');
+});
+
+test('Global Postback config uses click_id={click_id}&sub_id={sub1} (no sig) and redirect fallback defaults to click_id & sub1', async () => {
+  const { INITIAL_POSTBACK_CONFIG } = await import('./mock-data.ts');
+  const { buildAdvertiserRedirectUrl } = await import('./crosx-logic.ts');
+
+  assert.equal(INITIAL_POSTBACK_CONFIG.url.includes('sig='), false);
+  assert.equal(INITIAL_POSTBACK_CONFIG.url.includes('click_id={click_id}'), true);
+  assert.equal(INITIAL_POSTBACK_CONFIG.url.includes('sub_id={sub1}'), true);
+  assert.equal(
+    INITIAL_POSTBACK_CONFIG.parameters.some((p) => p.key.toLowerCase() === 'sig'),
+    false
+  );
+  assert.equal(INITIAL_POSTBACK_CONFIG.parameters.length, 11);
+  assert.equal(
+    INITIAL_POSTBACK_CONFIG.parameters.find((p) => p.key === 'click_id')?.macro,
+    '{click_id}'
+  );
+  assert.equal(
+    INITIAL_POSTBACK_CONFIG.parameters.find((p) => p.key === 'sub_id')?.macro,
+    '{sub1}'
+  );
+
+  const directCx = buildAdvertiserRedirectUrl(
+    { id: 'CMP-1', offerId: 'OFR-1', trackingUrl: 'https://client.tld/go?oid=99&c={c}&x={x}', trackingMethod: 'S2S' },
+    'rahul@okaxis',
+    'REF77'
+  );
+  assert.equal(directCx, 'https://client.tld/go?oid=99&c=rahul%40okaxis&x=REF77');
+
+  const customParamWithCxMacros = buildAdvertiserRedirectUrl(
+    { id: 'CMP-1', offerId: 'OFR-1', trackingUrl: 'https://client.tld/go?aff_click_id={c}&p1={x}', trackingMethod: 'S2S' },
+    'rahul@okaxis',
+    'REF77'
+  );
+  assert.equal(customParamWithCxMacros, 'https://client.tld/go?aff_click_id=rahul%40okaxis&p1=REF77');
+
+  const emptyCxKeys = buildAdvertiserRedirectUrl(
+    { id: 'CMP-1', offerId: 'OFR-1', trackingUrl: 'https://client.tld/go?oid=99&c=&x=', trackingMethod: 'S2S' },
+    'rahul@okaxis',
+    'REF77'
+  );
+  assert.equal(emptyCxKeys, 'https://client.tld/go?oid=99&c=rahul%40okaxis&x=REF77');
+
+  // Default fallback when advertiser link has no macros: pass c -> click_id and x -> sub1
+  const autoAppendClientParams = buildAdvertiserRedirectUrl(
+    { id: 'CMP-1', offerId: 'OFR-1', trackingUrl: 'https://client.tld/go?oid=99', trackingMethod: 'S2S' },
+    'rahul@okaxis',
+    'REF77'
+  );
+  assert.equal(autoAppendClientParams, 'https://client.tld/go?oid=99&click_id=rahul%40okaxis&sub1=REF77');
 });
 
 
