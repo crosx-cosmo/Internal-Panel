@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useCallback } from 'react';
 import type { ColumnDef } from '@tanstack/react-table';
 import { motion, AnimatePresence } from 'motion/react';
 import {
@@ -11,6 +11,8 @@ import {
   Save,
   Eye,
   Copy,
+  Pencil,
+  X,
   ArrowUp,
   ArrowDown,
   Code,
@@ -128,7 +130,8 @@ export function TemplateView({ subSection }: TemplateViewProps) {
     setActiveSection,
   } = useCrosXStore();
 
-  // Create Template Builder State (Starts clean with 0 pre-filled mock fields)
+  // Create / Edit Template Builder State (Starts clean with 0 pre-filled mock fields)
+  const [editingTemplateId, setEditingTemplateId] = useState<string | null>(null);
   const [tplName, setTplName] = useState('');
   const [tplType, setTplType] = useState<TemplateRecord['type']>('Aurora Glass');
   const [tplStatus, setTplStatus] = useState<TemplateRecord['status']>('active');
@@ -143,6 +146,29 @@ export function TemplateView({ subSection }: TemplateViewProps) {
     useState<TemplateRecord | null>(null);
   const [archivingTemplate, setArchivingTemplate] =
     useState<TemplateRecord | null>(null);
+
+  const resetBuilderForm = useCallback(() => {
+    setEditingTemplateId(null);
+    setTplName('');
+    setTplType('Aurora Glass');
+    setTplStatus('active');
+    setFields([]);
+    setPreviewMode('form');
+  }, []);
+
+  const handleStartEditTemplate = useCallback(
+    (tpl: TemplateRecord) => {
+      setEditingTemplateId(tpl.id);
+      setTplName(tpl.name);
+      setTplType(tpl.type);
+      setTplStatus(tpl.status);
+      setFields(tpl.fields.map((f) => ({ ...f })));
+      setPreviewMode('form');
+      setInspectingTemplate(null);
+      setActiveSection('template-create');
+    },
+    [setActiveSection]
+  );
 
   const handleAddField = () => {
     const idx = fields.length + 1;
@@ -204,6 +230,18 @@ export function TemplateView({ subSection }: TemplateViewProps) {
       toast.error('Template name must be at least 3 characters');
       return;
     }
+    if (editingTemplateId) {
+      updateTemplate(editingTemplateId, {
+        name: tplName.trim(),
+        type: tplType,
+        status: tplStatus,
+        fields,
+      });
+      toast.success(`Updated template "${tplName.trim()}" (${editingTemplateId})`);
+      resetBuilderForm();
+      setActiveSection('template-all');
+      return;
+    }
     const created = addTemplate({
       name: tplName.trim(),
       type: tplType,
@@ -211,6 +249,7 @@ export function TemplateView({ subSection }: TemplateViewProps) {
       fields,
     });
     toast.success(`Saved template "${created.name}" (${created.id})`);
+    resetBuilderForm();
     setActiveSection('template-all');
   };
 
@@ -309,6 +348,15 @@ export function TemplateView({ subSection }: TemplateViewProps) {
               <Button
                 variant="outline"
                 size="sm"
+                onClick={() => handleStartEditTemplate(t)}
+                className="h-7 px-2.5 text-xs"
+              >
+                <Pencil className="h-3.5 w-3.5" />
+                <span>Edit</span>
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
                 onClick={() => setInspectingTemplate(t)}
                 className="h-7 px-2.5 text-xs"
               >
@@ -346,7 +394,7 @@ export function TemplateView({ subSection }: TemplateViewProps) {
         },
       },
     ],
-    [addTemplate]
+    [addTemplate, handleStartEditTemplate]
   );
 
   return (
@@ -355,38 +403,48 @@ export function TemplateView({ subSection }: TemplateViewProps) {
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 className="font-display text-xl font-bold tracking-tight text-slate-900 dark:text-white">
-            {subSection === 'create' ? 'Template Builder' : 'All Templates'}
+            {subSection === 'create'
+              ? editingTemplateId
+                ? `Edit Template (${editingTemplateId})`
+                : 'Template Builder'
+              : 'All Templates'}
           </h1>
-          <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+          <p className="mt-0.5 text-xs text-slate-600 dark:text-neutral-300">
             Design luxury user-facing cashback intake templates (/&#123;CampaignName&#125;/Campaign) with
             real-time Framer Motion preview and schema validation.
           </p>
         </div>
 
-        <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-1 dark:border-slate-800 dark:bg-[#090D16]">
+        <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-1 dark:border-white/[0.1] dark:bg-[#1E1815]">
           <MotionActionButton
             type="button"
             motionPreset="subtle"
-            onClick={() => setActiveSection('template-create')}
+            onClick={() => {
+              resetBuilderForm();
+              setActiveSection('template-create');
+            }}
             className={cn(
               'inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0',
               subSection === 'create'
-                ? 'bg-white text-slate-900 shadow-2xs dark:bg-slate-800 dark:text-white'
-                : 'text-slate-600 hover:text-slate-900 dark:text-slate-400'
+                ? 'bg-white text-slate-900 shadow-2xs dark:bg-[#2B221D] dark:text-white'
+                : 'text-slate-600 hover:text-slate-900 dark:text-neutral-300'
             )}
           >
             <FileCode2 className="h-3.5 w-3.5" />
-            <span>Create Template</span>
+            <span>{editingTemplateId ? 'Editing Template' : 'Create Template'}</span>
           </MotionActionButton>
           <MotionActionButton
             type="button"
             motionPreset="subtle"
-            onClick={() => setActiveSection('template-all')}
+            onClick={() => {
+              resetBuilderForm();
+              setActiveSection('template-all');
+            }}
             className={cn(
               'inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0',
               subSection === 'all'
-                ? 'bg-white text-slate-900 shadow-2xs dark:bg-slate-800 dark:text-white'
-                : 'text-slate-600 hover:text-slate-900 dark:text-slate-400'
+                ? 'bg-white text-slate-900 shadow-2xs dark:bg-[#2B221D] dark:text-white'
+                : 'text-slate-600 hover:text-slate-900 dark:text-neutral-300'
             )}
           >
             <FolderKanban className="h-3.5 w-3.5" />
@@ -628,10 +686,26 @@ export function TemplateView({ subSection }: TemplateViewProps) {
                 )}
               </div>
 
-              <div className="flex justify-end border-t border-slate-200 pt-4 dark:border-slate-800">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-4 dark:border-white/[0.08]">
+                {editingTemplateId ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      resetBuilderForm();
+                      setActiveSection('template-all');
+                    }}
+                  >
+                    <X className="h-3.5 w-3.5" />
+                    <span>Cancel Edit</span>
+                  </Button>
+                ) : (
+                  <span />
+                )}
                 <Button type="submit" size="sm">
                   <Save className="h-3.5 w-3.5" />
-                  <span>Save Template</span>
+                  <span>{editingTemplateId ? 'Update Template' : 'Save Template'}</span>
                 </Button>
               </div>
             </CardContent>
@@ -814,6 +888,14 @@ export function TemplateView({ subSection }: TemplateViewProps) {
                       onClick={() => setInspectingTemplate(null)}
                     >
                       Close
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => handleStartEditTemplate(inspectingTemplate)}
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                      <span>Edit Template</span>
                     </Button>
                     <Button
                       size="sm"

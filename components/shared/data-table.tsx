@@ -238,7 +238,7 @@ export function DataTable<T extends Record<string, unknown>>({
   return (
     <div className="w-full space-y-[1.35rem]">
       {/* Filter & Controls Bento Toolbar */}
-      <div className="flex w-full flex-col gap-3 rounded-2xl border border-black/[0.04] bg-white p-3 sm:p-4 shadow-[0_8px_22px_-10px_rgba(32,12,4,0.04)] lg:flex-row lg:items-center lg:justify-between dark:border-white/[0.06] dark:bg-[#171210]">
+      <div className="flex w-full flex-col gap-3 rounded-2xl border border-black/[0.08] bg-white p-3 sm:p-4 shadow-[0_8px_22px_-10px_rgba(32,12,4,0.04)] lg:flex-row lg:items-center lg:justify-between dark:border-white/[0.1] dark:bg-[#191411]">
         <div className="flex flex-1 flex-wrap items-center gap-[0.75rem]">
           <div className="relative w-full sm:w-[22rem] max-w-full">
             <Search className="pointer-events-none absolute left-[1.125rem] top-1/2 h-[1.05rem] w-[1.05rem] -translate-y-1/2 text-[#D95B16]" />
@@ -247,7 +247,7 @@ export function DataTable<T extends Record<string, unknown>>({
               placeholder={searchPlaceholder}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="pl-[2.75rem] pr-[2.5rem] h-[2.875rem] w-full rounded-full border border-black/[0.07] bg-[#FAF8F5] text-[0.9375rem] font-medium text-[#111111] placeholder:text-[#6B7280] focus:bg-white focus:border-[#E03609] dark:border-white/[0.14] dark:bg-[#1B1512] dark:text-[#F8FAFC] dark:placeholder:text-[#A1A1AA] dark:focus:bg-[#241C18] dark:focus:border-[#FB7A24]"
+              className="pl-[2.75rem] pr-[2.5rem] h-[2.875rem] w-full rounded-full border border-black/[0.1] bg-[#FAF8F5] text-[0.9375rem] font-medium text-[#111111] placeholder:text-[#52525B] focus:bg-white focus:border-[#E03609] dark:border-white/[0.16] dark:bg-[#201916] dark:text-[#F5F2EE] dark:placeholder:text-[#A8A098] dark:focus:bg-[#271F1B] dark:focus:border-[#FB7A24]"
             />
             {searchQuery && (
               <MotionActionButton
@@ -418,7 +418,7 @@ export function DataTable<T extends Record<string, unknown>>({
       )}
 
       {/* Bento Table Surface — Slim Border & Full-Width Fluid Layout */}
-      <div className="crosx-bento-card w-full overflow-hidden rounded-2xl border border-black/[0.04] bg-white dark:border-white/[0.06] dark:bg-[#171210]">
+      <div className="crosx-bento-card w-full overflow-hidden rounded-2xl border border-black/[0.08] bg-white dark:border-white/[0.1] dark:bg-[#191411]">
         {error ? (
           <div className="flex flex-col items-center justify-center px-[1.75rem] py-[4rem] text-center">
             <div className="mb-[0.75rem] flex h-[3rem] w-[3rem] items-center justify-center rounded-full bg-rose-500/10 text-rose-600 dark:text-rose-400">
@@ -511,7 +511,7 @@ export function DataTable<T extends Record<string, unknown>>({
                 {table.getHeaderGroups().map((headerGroup) => (
                   <tr
                     key={headerGroup.id}
-                    className="border-b-[0.5px] border-black/[0.022] bg-[#FAF8F5] dark:border-white/[0.035] dark:bg-neutral-900/70"
+                    className="border-b border-black/[0.07] bg-[#FAF8F5] dark:border-white/[0.09] dark:bg-[#211A16]"
                   >
                     {headerGroup.headers.map((header) => {
                       const canSort = header.column.getCanSort();
@@ -519,7 +519,7 @@ export function DataTable<T extends Record<string, unknown>>({
                       return (
                         <th
                           key={header.id}
-                          className="h-[3.75rem] px-[1.15rem] text-[0.8125rem] font-bold uppercase tracking-wider text-[#3F3F46] dark:text-neutral-300 whitespace-nowrap select-none"
+                          className="h-[3.75rem] px-[1.15rem] text-[0.8125rem] font-bold uppercase tracking-wider text-[#27272A] dark:text-[#E7E2DC] whitespace-nowrap select-none"
                         >
                           {header.isPlaceholder ? null : canSort ? (
                             <MotionActionButton
@@ -527,8 +527,8 @@ export function DataTable<T extends Record<string, unknown>>({
                               motionPreset="subtle"
                               onClick={header.column.getToggleSortingHandler()}
                               className={cn(
-                                'inline-flex items-center gap-[0.4rem] rounded-full px-[0.75rem] py-[0.4rem] -ml-[0.75rem] transition-colors hover:bg-[#EFEAE2] hover:text-[#111111] dark:hover:bg-neutral-800 dark:hover:text-white cursor-pointer',
-                                sorted && 'bg-[#FFF3E6] text-[#B9160A] dark:bg-[#E03609]/20 dark:text-[#FB7A24]'
+                                'inline-flex items-center gap-[0.4rem] rounded-full px-[0.75rem] py-[0.4rem] -ml-[0.75rem] hover:bg-[#EFEAE2] hover:text-[#111111] dark:hover:bg-white/[0.08] dark:hover:text-white cursor-pointer',
+                                sorted && 'bg-[#FFF3E6] text-[#B9160A] dark:bg-[#E03609]/25 dark:text-[#FDBA74]'
                               )}
                             >
                               <span>
@@ -542,7 +542,7 @@ export function DataTable<T extends Record<string, unknown>>({
                               ) : sorted === 'desc' ? (
                                 <ArrowDown className="h-[0.9rem] w-[0.9rem] text-[#E03609] dark:text-[#FB7A24]" />
                               ) : (
-                                <ArrowUpDown className="h-[0.9rem] w-[0.9rem] opacity-55" />
+                                <ArrowUpDown className="h-[0.9rem] w-[0.9rem] opacity-65" />
                               )}
                             </MotionActionButton>
                           ) : (
@@ -557,13 +557,13 @@ export function DataTable<T extends Record<string, unknown>>({
                   </tr>
                 ))}
               </thead>
-              <tbody className="divide-y-[0.5px] divide-black/[0.02] dark:divide-white/[0.03]">
+              <tbody className="divide-y divide-black/[0.05] dark:divide-white/[0.07]">
                 {table.getRowModel().rows.map((row) => (
                   <tr
                     key={row.id}
                     data-state={row.getIsSelected() && 'selected'}
                     className={cn(
-                      'transition-colors hover:bg-[#FFF8F3]/90 dark:hover:bg-neutral-800/40 data-[state=selected]:bg-[#FFF1E8]/85 dark:data-[state=selected]:bg-[#E03609]/15',
+                      'hover:bg-[#FFF8F3]/90 dark:hover:bg-white/[0.04] data-[state=selected]:bg-[#FFF1E8]/85 dark:data-[state=selected]:bg-[#E03609]/20',
                       settings.compactTableDensity ? 'h-[3.5rem]' : 'h-[4.25rem]'
                     )}
                   >
@@ -571,7 +571,7 @@ export function DataTable<T extends Record<string, unknown>>({
                       <td
                         key={cell.id}
                         className={cn(
-                          'px-[1.15rem] align-middle whitespace-nowrap text-[0.9375rem] text-[#111111] dark:text-neutral-100',
+                          'px-[1.15rem] align-middle whitespace-nowrap text-[0.9375rem] text-[#111111] dark:text-[#F5F2EE]',
                           settings.compactTableDensity ? 'py-[0.75rem]' : 'py-[1.05rem]'
                         )}
                       >
@@ -592,11 +592,11 @@ export function DataTable<T extends Record<string, unknown>>({
         {!isLoading && !tableRefreshing && !error && table.getRowModel().rows.length > 0 && (
           <div
             data-testid="data-table-pagination"
-            className="crosx-pagination-surface flex w-full flex-col gap-3 bg-[#FAF8F5]/95 xl:flex-row xl:items-center xl:justify-between dark:bg-neutral-900/65"
+            className="crosx-pagination-surface flex w-full flex-col gap-3 bg-[#FAF8F5]/95 xl:flex-row xl:items-center xl:justify-between dark:bg-[#211A16]"
           >
-            <div className="flex flex-wrap items-center gap-2 text-sm sm:text-[0.95rem] text-[#27272A] dark:text-neutral-200 tabular-nums">
+            <div className="flex flex-wrap items-center gap-2 text-sm sm:text-[0.95rem] text-[#27272A] dark:text-[#E7E2DC] tabular-nums">
               <span className="font-medium">Showing</span>
-              <span className="rounded-lg bg-white px-2.5 py-1 text-sm sm:text-[0.95rem] font-bold text-[#111111] shadow-2xs border border-black/[0.06] dark:bg-neutral-800 dark:border-white/[0.08] dark:text-white">
+              <span className="rounded-lg bg-white px-2.5 py-1 text-sm sm:text-[0.95rem] font-bold text-[#111111] shadow-2xs border border-black/[0.08] dark:bg-[#2B221D] dark:border-white/[0.12] dark:text-white">
                 {currentPageIndex * table.getState().pagination.pageSize + 1}–
                 {Math.min(
                   (currentPageIndex + 1) * table.getState().pagination.pageSize,

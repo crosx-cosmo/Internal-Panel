@@ -453,14 +453,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   className={cn(
                     'group flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs font-bold uppercase tracking-wider transition-colors cursor-pointer',
                     hasActiveChild
-                      ? 'text-[#111111] dark:text-neutral-100'
-                      : 'text-neutral-500 hover:bg-neutral-100/70 hover:text-neutral-800 dark:text-neutral-400 dark:hover:bg-neutral-800/40 dark:hover:text-neutral-200'
+                      ? 'text-[#111111] dark:text-[#F5F2EE]'
+                      : 'text-neutral-600 hover:bg-neutral-100/70 hover:text-neutral-900 dark:text-neutral-300 dark:hover:bg-white/[0.06] dark:hover:text-white'
                   )}
                 >
                   <span>{group.label}</span>
                   <ChevronDown
                     className={cn(
-                      'h-4 w-4 shrink-0 text-neutral-400 transition-transform duration-200',
+                      'h-4 w-4 shrink-0 text-neutral-500 dark:text-neutral-400 transition-transform duration-200',
                       !isExpanded && '-rotate-90'
                     )}
                   />
@@ -502,19 +502,19 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                             motionPreset="subtle"
                             onClick={() => handleNavigate(item.id)}
                             className={cn(
-                              'group flex w-full items-center justify-between rounded-full px-3.5 py-2.5 text-sm font-medium transition-colors duration-150 cursor-pointer whitespace-nowrap',
+                              'group flex w-full items-center justify-between rounded-full px-3.5 py-2.5 text-sm font-medium cursor-pointer whitespace-nowrap',
                               isActive
                                 ? 'bg-gradient-to-r from-[#B9160A] to-[#EA4310] text-white shadow-xs font-semibold'
-                                : 'text-neutral-600 hover:bg-neutral-100 hover:text-[#111111] dark:text-neutral-400 dark:hover:bg-neutral-800/60 dark:hover:text-neutral-100'
+                                : 'text-neutral-700 hover:bg-neutral-100 hover:text-[#111111] dark:text-neutral-300 dark:hover:bg-white/[0.07] dark:hover:text-white'
                             )}
                           >
                             <span className="flex items-center gap-2.5 truncate">
                               <Icon
                                 className={cn(
-                                  'h-4 w-4 shrink-0 transition-colors',
+                                  'h-4 w-4 shrink-0',
                                   isActive
                                     ? 'text-white'
-                                    : 'text-neutral-400 group-hover:text-neutral-700 dark:text-neutral-500 dark:group-hover:text-neutral-300'
+                                    : 'text-neutral-500 group-hover:text-neutral-800 dark:text-neutral-400 dark:group-hover:text-neutral-100'
                                 )}
                               />
                               <span className="truncate">{item.label}</span>
@@ -524,8 +524,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                                 className={cn(
                                   'font-mono text-xs tabular-nums',
                                   isActive
-                                    ? 'text-white/90 font-semibold'
-                                    : 'text-neutral-400 dark:text-neutral-500'
+                                    ? 'text-white/95 font-semibold'
+                                    : 'text-neutral-500 dark:text-neutral-400'
                                 )}
                               >
                                 {badgeCount}
@@ -1002,9 +1002,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         ) : (
           <div
             className={cn(
-              'min-w-0 transition-colors duration-150',
+              'min-w-0',
               activeSection !== 'dashboard' &&
-                'rounded-[20px] sm:rounded-[24px] border border-white/70 bg-[#F7F4EF] p-3 sm:p-5 lg:p-6 shadow-[0_20px_50px_-15px_rgba(40,12,4,0.1)] dark:border-white/10 dark:bg-[#130E0C]'
+                'rounded-[20px] sm:rounded-[24px] border border-black/[0.06] bg-[#F7F4EF] p-3 sm:p-5 lg:p-6 shadow-[0_20px_50px_-15px_rgba(40,12,4,0.1)] dark:border-white/[0.1] dark:bg-[#140F0D]'
             )}
           >
             {children}

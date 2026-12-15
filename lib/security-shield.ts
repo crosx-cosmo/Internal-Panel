@@ -692,6 +692,7 @@ export interface ConversionIntegrityCheckInput {
   providedSignature?: string | null;
   requireSignature?: boolean;
   strictFraudFiltering?: boolean;
+  strictEventAllowlist?: boolean;
   targetCampaign?: CampaignRecord | null;
   existingClicks?: ClickRecord[];
 }
@@ -796,8 +797,11 @@ export function validateConversionIntegrityAgainstFakeEvents(
   if (input.mode === 'production' && input.targetCampaign) {
     const camp = input.targetCampaign;
 
-    // Verify the conversion event matches campaign's conversionEvents (by identifier or name) or standard affiliate event aliases
+    // Optional strict allowlist mode: only reject unregistered custom/random event names when explicitly enabled.
+    // By default, any WAF-safe & SAFE_EVENT_IDENTIFIER_REGEX-valid event is accepted and tracked as a ₹0 non-payable
+    // milestone unless it matches the campaign's configured payable event.
     if (
+      input.strictEventAllowlist === true &&
       input.event &&
       input.event.trim() &&
       Array.isArray(camp.conversionEvents) &&

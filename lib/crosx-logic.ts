@@ -3011,15 +3011,10 @@ export function evaluateUnifiedPostbackEvent(
   const ipDefaulted = !reqNormalizedIp;
   const resolvedSubId = cleanSubId || sanitizeMacroParam(matchedClick?.subId) || 'direct_s2s';
 
-  // 4. Validate Conversion Event (supports identifier, normalized event name, and standard affiliate goal aliases)
+  // 4. Validate Conversion Event: accept any safe non-empty event (Install, Registration, or custom/random
+  // advertiser milestone). Payout/revenue/approval remain strictly gated by isPayableCampaignEvent below.
   if (!cleanEvent) {
     validationErrors.push('Conversion event identifier ("event") is required.');
-  } else if (campaign && campaign.conversionEvents.length > 0) {
-    if (!isAuthorizedCampaignEventMatch(cleanEvent, campaign.conversionEvents)) {
-      validationErrors.push(
-        `Event "${cleanEvent}" is not registered on campaign ${campaign.id} (${campaign.offerId}).`
-      );
-    }
   }
 
   // 5. Idempotency check (prevent duplicate conversion & payout processing scoped to the same campaign)
@@ -3341,6 +3336,43 @@ export function filterConfirmedConversionLedger<
     const trackingLower = (conv.trackingStatus || '').toLowerCase();
     if (statusLower === 'pending' || statusLower === 'failed') return false;
     if (trackingLower === 'failed') return false;
+    return (
+      statusLower === 'approved' ||
+      statusLower === 'rejected' ||
+      statusLower === 'chargeback'
+    );
+  });
+}
+
+/**
+ * Returns all delivered conversion rows for admin visibility in Reports -> Conversion:
+ * - Confirmed payable conversions (approved / rejected / chargeback), PLUS
+ * - Delivered non-payable funnel milestones (e.g. Install / App_installed tracked at ₹0
+ *   while awaiting the campaign's configured payable goal).
+ * Excludes failed tracking attempts and unconfirmed pending attempts that are not tracked milestones.
+ */
+export function filterDeliveredConversionLedger<
+  T extends { status: string; trackingStatus?: string; isPayableEvent?: boolean }
+>(conversions: T[]): T[] {
+  return conversions.filter((conv) => {
+    const statusLower = (conv.status || '').toLowerCase();
+    const trackingLower = (conv.trackingStatus || '').toLowerCase();
+    if (statusLower === 'failed' || trackingLower === 'failed') return false;
+    if (conv.isPayableEvent === false) {
+      return (
+        trackingLower === 'delivered' ||
+        trackingLower === 'dispatched' ||
+        statusLower === 'pending' ||
+        statusLower === 'rejected' ||
+        statusLower === 'chargeback'
+      );
+    }
+    if (
+      statusLower === 'pending' &&
+      (trackingLower === 'delivered' || trackingLower === 'dispatched')
+    ) {
+      return true;
+    }
     return (
       statusLower === 'approved' ||
       statusLower === 'rejected' ||
@@ -4365,8 +4397,7 @@ export function resolveCampaignEventDisplayName(
       if (exactMatch && exactMatch.name.trim()) {
         return exactMatch.name.trim();
       }
-    }
-    if (campaign.conversionEvents[0]?.name?.trim()) {
+    } else if (campaign.conversionEvents[0]?.name?.trim()) {
       return campaign.conversionEvents[0].name.trim();
     }
   }
@@ -4375,17 +4406,105 @@ export function resolveCampaignEventDisplayName(
     return 'Offer Completion';
   }
 
-  // If the string already contains spaces or uppercase letters, return as-is
-  if (candidate.includes(' ') || /[A-Z]/.test(candidate)) {
+  // If the string already contains spaces (human-readable label), return as-is
+  if (candidate.includes(' ')) {
     return candidate;
   }
 
-  // Humanize snake_case or kebab-case identifier (e.g. "trade_complete" -> "Trade Complete")
-  return candidate
-    .split(/[_-]+/)
-    .filter(Boolean)
-    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
-    .join(' ');
+  // Humanize snake_case or kebab-case identifier (e.g. "App_installed" -> "App Installed", "random_video_kyc_step_99" -> "Random Video Kyc Step 99")
+  if (candidate.includes('_') || candidate.includes('-')) {
+    return candidate
+      .split(/[_-]+/)
+      .filter(Boolean)
+      .map((word) => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase())
+      .join(' ');
+  }
+
+  // Preserve PascalCase/camelCase/TitleCase single-word labels (e.g. "Registration", "KYC") or capitalize lowercase single words
+  if (/[A-Z]/.test(candidate)) {
+    return candidate;
+  }
+
+  return candidate.charAt(0).toUpperCase() + candidate.slice(1);
+}
+
+interface TrackerMilestoneCandidate {
+  id?: string;
+  conversionId: string;
+  submissionId?: string;
+  clickId: string;
+  campaignId: string;
+  offerId?: string;
+  eventType?: string;
+  isPayableEvent?: boolean;
+  trackingStatus?: string;
+  status: string;
+  timestamp: string;
+}
+
+/**
+ * Collects all delivered non-payable milestones (e.g. App_installed / Install / Registration)
+ * belonging to a user's submission so users & referrers can see live intermediate progress
+ * without unlocking payable conversion confirmation or INR payout eligibility.
+ */
+function collectMatchedNonPayableMilestones<T extends TrackerMilestoneCandidate>(
+  conversions: readonly T[],
+  campaign: CampaignRecord,
+  submissionId: string | null,
+  candidateClicks: ReadonlySet<string>
+): T[] {
+  const matched: T[] = [];
+  for (const c of conversions) {
+    if (!isSameCampaignOrOffer(c, campaign)) continue;
+    const st = (c.status || '').trim().toLowerCase();
+    const trkSt = (c.trackingStatus || '').trim().toLowerCase();
+    if (
+      st === 'failed' ||
+      st === 'rejected' ||
+      st === 'chargeback' ||
+      trkSt === 'failed'
+    ) {
+      continue;
+    }
+    const isNonPayable =
+      c.isPayableEvent === false ||
+      (c.isPayableEvent !== true &&
+        Boolean(c.eventType) &&
+        !isPayableCampaignEvent(c.eventType || '', campaign));
+    if (!isNonPayable) continue;
+
+    const convClick = (c.clickId || '').trim().toLowerCase();
+    const matchesSub = Boolean(submissionId && c.submissionId === submissionId);
+    const matchesClick =
+      Boolean(convClick) && convClick !== '—' && candidateClicks.has(convClick);
+    if (!matchesSub && !matchesClick) continue;
+
+    matched.push(c);
+  }
+
+  if (matched.length <= 1) return matched;
+
+  // Sort chronologically and keep earliest milestone per normalized event token
+  matched.sort((a, b) => {
+    const ta = Date.parse(a.timestamp) || 0;
+    const tb = Date.parse(b.timestamp) || 0;
+    return ta - tb;
+  });
+
+  const seenTokens = new Set<string>();
+  const deduped: T[] = [];
+  for (const item of matched) {
+    const token =
+      (item.eventType || 'milestone')
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '_')
+        .replace(/^_+|_+$/g, '') || 'milestone';
+    if (seenTokens.has(token)) continue;
+    seenTokens.add(token);
+    deduped.push(item);
+  }
+  return deduped;
 }
 
 /**
@@ -4420,6 +4539,7 @@ export function evaluateUniversalCampaignTracker(
       submissionId?: string;
       clickId: string;
       campaignId: string;
+      offerId?: string;
       clientOfferId?: string;
       txnId?: string;
       signature?: string;
@@ -4427,10 +4547,12 @@ export function evaluateUniversalCampaignTracker(
       deviceId?: string;
       gaid?: string;
       eventType: string;
+      isPayableEvent?: boolean;
+      trackingStatus?: string;
       payout: number;
       sourceCurrency: SupportedCurrency;
       exchangeRateToInr: number;
-      status: 'approved' | 'pending' | 'rejected' | 'chargeback';
+      status: 'approved' | 'pending' | 'rejected' | 'chargeback' | 'failed';
       timestamp: string;
     }[];
     payments: PaymentRecord[];
@@ -4717,7 +4839,53 @@ export function evaluateUniversalCampaignTracker(
     paymentInfo = `Conversion ${approvedConversion!.conversionId} is eligible for ${formatINR(contractualUserPayoutInr)} settlement.`;
   }
 
-  // Strictly 3 post-submission stages: Submission Event -> Conversion Event -> Payment Status
+  // Collect delivered non-payable milestones (e.g., App_installed / Install) for this submission
+  const userCandidateClicks = new Set<string>(
+    [userSubmission.clickId.trim().toLowerCase(), normalizedUpi].filter(Boolean)
+  );
+  const trackedMilestones = collectMatchedNonPayableMilestones(
+    context.conversions,
+    campaign,
+    userSubmission.id,
+    userCandidateClicks
+  );
+  const latestTrackedMilestone =
+    trackedMilestones.length > 0
+      ? trackedMilestones[trackedMilestones.length - 1]
+      : null;
+  const latestMilestoneDisplayName = latestTrackedMilestone
+    ? resolveCampaignEventDisplayName(
+        campaign,
+        latestTrackedMilestone.eventType || 'Install'
+      )
+    : null;
+
+  const milestoneTimelineSteps: CampaignTrackerTimelineStep[] =
+    trackedMilestones.map((m) => {
+      const mToken =
+        (m.eventType || 'milestone')
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '_')
+          .replace(/^_+|_+$/g, '') || 'milestone';
+      const mDisplayName = resolveCampaignEventDisplayName(
+        campaign,
+        m.eventType || 'Install'
+      );
+      return {
+        id: `step_milestone_${mToken}`,
+        eventName: `Milestone Tracked · ${mDisplayName}`,
+        eventIdentifier: mToken,
+        status: 'completed',
+        statusLabel: `Tracked (${m.conversionId})`,
+        timestamp: m.timestamp,
+        progressionInfo: `Advertiser tracked "${mDisplayName}" (${m.conversionId}). Non-payable milestone (₹0) — payout unlocks once "${friendlyPayableEventName}" is confirmed.`,
+        eligiblePayoutInr: null,
+        nextExpectedMilestone: friendlyPayableEventName,
+      };
+    });
+
+  // Post-submission stages: Submission Event -> [Tracked Milestones (e.g. Install)] -> Conversion Event -> Payment Status
   const timeline: CampaignTrackerTimelineStep[] = [
     {
       id: 'step_submission_received',
@@ -4728,8 +4896,12 @@ export function evaluateUniversalCampaignTracker(
       timestamp: userSubmission.timestamp,
       progressionInfo: `Submission ${userSubmission.id} recorded from IP ${userSubmission.ipAddress || '—'}.`,
       eligiblePayoutInr: null,
-      nextExpectedMilestone: friendlyPayableEventName,
+      nextExpectedMilestone:
+        milestoneTimelineSteps.length > 0
+          ? milestoneTimelineSteps[0].eventName
+          : friendlyPayableEventName,
     },
+    ...milestoneTimelineSteps,
     {
       id: 'step_conversion_event',
       eventName: `Conversion Event · ${friendlyPayableEventName}`,
@@ -4794,7 +4966,9 @@ export function evaluateUniversalCampaignTracker(
             ? 'Payment Settlement Failed (Retryable)'
             : isConvConfirmed
               ? `Conversion Tracked · Payment ${userPayment?.status || 'Eligible'}`
-              : `Submitted · Awaiting ${friendlyPayableEventName}`;
+              : latestMilestoneDisplayName
+                ? `${latestMilestoneDisplayName} Tracked · Awaiting ${friendlyPayableEventName}`
+                : `Submitted · Awaiting ${friendlyPayableEventName}`;
 
   const nextMilestoneGuidance: NextMilestoneGuidance | null =
     paymentStepStatus === 'completed'
@@ -4978,6 +5152,7 @@ export function evaluateUniversalReferralTracker(
       gaid?: string;
       eventType?: string;
       isPayableEvent?: boolean;
+      trackingStatus?: string;
       status: string;
       timestamp: string;
     }[];
@@ -5140,6 +5315,23 @@ export function evaluateUniversalReferralTracker(
     context.campaigns
   );
 
+  // Pre-index campaign-scoped submissions, conversions, and referral payments once (O(S+C+P))
+  const campaignSubs = dedupSubs.filter((s) =>
+    isSameCampaignOrOffer(s, campaign)
+  );
+  const campaignConversions = (context.conversions || []).filter((c) =>
+    isSameCampaignOrOffer(c, campaign)
+  );
+  const referralPaymentByRefId = new Map<string, PaymentRecord>();
+  for (const p of context.payments) {
+    if (p.recipientType === 'Referral' && p.relatedConversionId) {
+      const key = p.relatedConversionId.toLowerCase();
+      if (!referralPaymentByRefId.has(key)) {
+        referralPaymentByRefId.set(key, p);
+      }
+    }
+  }
+
   const authorizedRecords: AuthorizedReferralTrackerRecordView[] = [];
 
   for (const ref of matchingReferrals) {
@@ -5158,8 +5350,7 @@ export function evaluateUniversalReferralTracker(
     );
     const notesRawUpi = notesClickMatch?.[1]?.trim().toLowerCase() || '';
 
-    const linkedSub = dedupSubs.find((s) => {
-      if (!isSameCampaignOrOffer(s, campaign)) return false;
+    const linkedSub = campaignSubs.find((s) => {
       if (s.referralId && s.referralId === ref.id) return true;
       if (s.referralId && s.referralId === ref.referrerId) {
         const subHash = String(s.userData?.upi_hash || '');
@@ -5196,8 +5387,7 @@ export function evaluateUniversalReferralTracker(
     const approvedConv =
       (linkedSub ? oneToOneConvMap.get(linkedSub.id) : undefined) ||
       (!linkedSub
-        ? (context.conversions || []).find((c) => {
-            if (!isSameCampaignOrOffer(c, campaign)) return false;
+        ? campaignConversions.find((c) => {
             if ((c.status || '').toLowerCase() !== 'approved') return false;
             if (c.isPayableEvent === false) return false;
             if (
@@ -5213,8 +5403,7 @@ export function evaluateUniversalReferralTracker(
         : undefined);
 
     const rejectedConv = !approvedConv
-      ? (context.conversions || []).find((c) => {
-          if (!isSameCampaignOrOffer(c, campaign)) return false;
+      ? campaignConversions.find((c) => {
           const st = (c.status || '').toLowerCase();
           if (st !== 'rejected' && st !== 'chargeback') return false;
           if (linkedSub && c.submissionId === linkedSub.id) return true;
@@ -5230,11 +5419,31 @@ export function evaluateUniversalReferralTracker(
 
     const activeConv = approvedConv || rejectedConv || null;
 
-    const refPayment = context.payments.find(
-      (p) =>
-        p.recipientType === 'Referral' &&
-        p.relatedConversionId.toLowerCase() === ref.id.toLowerCase()
+    // Collect non-payable milestones (e.g. App_installed / Install) tracked for this referred user
+    const refCandidateClicks = new Set<string>(
+      [
+        linkedSub?.clickId?.trim().toLowerCase() || '',
+        resolvedReferredRawUpi.toLowerCase(),
+      ].filter(Boolean)
     );
+    const refTrackedMilestones = collectMatchedNonPayableMilestones(
+      campaignConversions,
+      campaign,
+      linkedSub?.id ?? null,
+      refCandidateClicks
+    );
+    const latestRefMilestone =
+      refTrackedMilestones.length > 0
+        ? refTrackedMilestones[refTrackedMilestones.length - 1]
+        : null;
+    const latestRefMilestoneName = latestRefMilestone
+      ? resolveCampaignEventDisplayName(
+          campaign,
+          latestRefMilestone.eventType || 'Install'
+        )
+      : null;
+
+    const refPayment = referralPaymentByRefId.get(ref.id.toLowerCase());
 
     const isRejected =
       ref.status === 'rejected' ||
@@ -5315,7 +5524,30 @@ export function evaluateUniversalReferralTracker(
         }
       : null;
 
-    // Clean 3-stage post-submission timeline: Submission Event -> Conversion Event -> Payment Status
+    const refMilestoneSteps: ReferralTrackerTimelineStep[] =
+      refTrackedMilestones.map((m) => {
+        const mToken =
+          (m.eventType || 'milestone')
+            .trim()
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '_')
+            .replace(/^_+|_+$/g, '') || 'milestone';
+        const mDisplayName = resolveCampaignEventDisplayName(
+          campaign,
+          m.eventType || 'Install'
+        );
+        return {
+          id: `${ref.id}_milestone_${mToken}`,
+          stageCategory: 'Qualification',
+          eventName: `Milestone Tracked · ${mDisplayName}`,
+          status: 'completed',
+          statusLabel: `Tracked (${m.conversionId})`,
+          timestamp: m.timestamp,
+          detail: `Referred user (${referredUserMaskedUpi}) completed milestone "${mDisplayName}" (₹0 non-payable). Referral payout unlocks once "${friendlyRecordEventName}" is confirmed.`,
+        };
+      });
+
+    // Post-submission timeline: Submission Event -> [Tracked Milestones (e.g. Install)] -> Conversion Event -> Payment Status
     const timeline: ReferralTrackerTimelineStep[] = [
       {
         id: `${ref.id}_submission`,
@@ -5328,6 +5560,7 @@ export function evaluateUniversalReferralTracker(
         timestamp: linkedSub?.timestamp || ref.createdAt,
         detail: `Referred user (${referredUserMaskedUpi}) submitted via your referral link (IP: ${linkedSub?.ipAddress || '—'}).`,
       },
+      ...refMilestoneSteps,
       {
         id: `${ref.id}_conversion`,
         stageCategory: 'Qualification',
@@ -5397,6 +5630,14 @@ export function evaluateUniversalReferralTracker(
     );
     const latestStep =
       completedTimeline[completedTimeline.length - 1] || timeline[0];
+    const resolvedLatestEventName =
+      !isQualified && !isRejected && latestRefMilestoneName
+        ? `${latestRefMilestoneName} Tracked · Awaiting ${friendlyRecordEventName}`
+        : latestStep.eventName;
+    const resolvedLatestEventTimestamp =
+      !isQualified && !isRejected && latestRefMilestone?.timestamp
+        ? latestRefMilestone.timestamp
+        : latestStep.timestamp || ref.createdAt;
 
     authorizedRecords.push({
       referralId: ref.id,
@@ -5437,8 +5678,8 @@ export function evaluateUniversalReferralTracker(
         effectiveRefPayout.isCustomOverride ||
         recordPayoutInr !== getCampaignReferralPayoutInINR(campaign, rates),
       applicablePayableEvent: friendlyRecordEventName,
-      latestEventName: latestStep.eventName,
-      latestEventTimestamp: latestStep.timestamp || ref.createdAt,
+      latestEventName: resolvedLatestEventName,
+      latestEventTimestamp: resolvedLatestEventTimestamp,
       sameUpiFlagged: ref.sameUpiFlagged,
       notes: ref.notes,
       timeline,

@@ -26,6 +26,7 @@ import {
   formatCurrency,
   evaluateSubmissionLifecycle,
   filterConfirmedConversionLedger,
+  filterDeliveredConversionLedger,
   resolveSubmissionConversionStatus,
   deduplicateSubmissions,
   mapConversionsToSubmissionsOneToOne,
@@ -95,16 +96,28 @@ export function ReportsView({ reportType }: ReportsViewProps) {
     [submissions, conversions]
   );
 
-  // Strict 1:1 conversion-to-submission mapping (1 conversion verifies AT MOST 1 submission)
+  // Strict 1:1 conversion-to-submission mapping (payable conversions only, cross-offer aware)
   const oneToOneConversionMap = useMemo(
-    () => mapConversionsToSubmissionsOneToOne(deduplicatedSubmissions, conversions),
-    [deduplicatedSubmissions, conversions]
+    () => mapConversionsToSubmissionsOneToOne(deduplicatedSubmissions, conversions, campaigns),
+    [deduplicatedSubmissions, conversions, campaigns]
   );
 
-  // Confirmed conversions only for the primary Conversion Attribution Ledger
+  // Confirmed payable conversions for KPIs & submission lifecycle verification
   const confirmedConversions = useMemo(
     () => filterConfirmedConversionLedger(conversions),
     [conversions]
+  );
+
+  // Full delivered conversion ledger including non-payable tracked milestones (e.g. Install / App_installed at ₹0)
+  const displayedConversions = useMemo(
+    () => filterDeliveredConversionLedger(conversions),
+    [conversions]
+  );
+
+  const trackedMilestoneCount = useMemo(
+    () =>
+      displayedConversions.filter((c) => c.isPayableEvent === false).length,
+    [displayedConversions]
   );
 
   // O(1) lookup maps for campaigns & referrals (matches by both campaign id and offerId)
@@ -232,12 +245,14 @@ export function ReportsView({ reportType }: ReportsViewProps) {
     let convVerifiedCallbacks = 0;
     let convApproved = 0;
     let convClickCovered = 0;
-    for (const c of confirmedConversions) {
+    for (const c of displayedConversions) {
       if (c.trackingStatus === 'Delivered' || c.trackingStatus === 'Dispatched') {
         convVerifiedCallbacks++;
       }
-      if (c.status === 'approved') convApproved++;
       if (c.clickId && c.clickId !== '—') convClickCovered++;
+    }
+    for (const c of confirmedConversions) {
+      if (c.status === 'approved') convApproved++;
     }
     return {
       subClickCovered,
@@ -247,7 +262,7 @@ export function ReportsView({ reportType }: ReportsViewProps) {
       ),
       convClickCovered,
     };
-  }, [deduplicatedSubmissions, confirmedConversions]);
+  }, [deduplicatedSubmissions, confirmedConversions, displayedConversions]);
 
   const campaignOptions = useMemo(
     () =>
@@ -828,8 +843,15 @@ export function ReportsView({ reportType }: ReportsViewProps) {
           return (
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">
-                <div className="font-mono text-xs text-slate-700 dark:text-slate-300">
-                  {rec.eventType}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-mono text-xs text-slate-700 dark:text-slate-300">
+                    {rec.eventType}
+                  </span>
+                  {rec.isPayableEvent === false && (
+                    <Badge variant="info" className="text-[9px] px-1.5 py-0">
+                      Milestone · Non-Payable
+                    </Badge>
+                  )}
                 </div>
                 {macroSummary.length > 0 && (
                   <div className="truncate max-w-[160px] font-mono text-[10px] text-slate-400">
@@ -862,11 +884,15 @@ export function ReportsView({ reportType }: ReportsViewProps) {
               <div className="font-mono font-semibold tabular-nums text-slate-900 dark:text-white">
                 {formatCurrency(rec.payout, rec.sourceCurrency, settings.exchangeRates)}
               </div>
-              {rec.sourceCurrency !== 'INR' && (
+              {rec.isPayableEvent === false ? (
+                <div className="font-mono text-[10px] text-slate-400">
+                  Non-payable milestone
+                </div>
+              ) : rec.sourceCurrency !== 'INR' ? (
                 <div className="font-mono text-[10px] text-slate-400 tabular-nums">
                   {rec.sourceCurrency} {rec.payout} @ ₹{rec.exchangeRateToInr}
                 </div>
-              )}
+              ) : null}
             </div>
           );
         },
@@ -899,7 +925,15 @@ export function ReportsView({ reportType }: ReportsViewProps) {
       {
         accessorKey: 'status',
         header: 'Status',
-        cell: ({ row }) => <StatusIndicator status={row.original.status} />,
+        cell: ({ row }) =>
+          row.original.isPayableEvent === false && row.original.status === 'pending' ? (
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-sky-500/25 bg-sky-500/10 px-2.5 py-0.5 text-[11px] font-medium text-sky-700 dark:text-sky-300">
+              <span className="h-1.5 w-1.5 rounded-full bg-sky-500" />
+              <span>Milestone (₹0)</span>
+            </span>
+          ) : (
+            <StatusIndicator status={row.original.status} />
+          ),
       },
       // 10. Timestamp (UTC)
       {
@@ -1133,24 +1167,24 @@ export function ReportsView({ reportType }: ReportsViewProps) {
           <div className="text-xs text-slate-500 dark:text-slate-400">
             {activeTab === 'submission'
               ? 'Total Stored Submissions'
-              : 'Confirmed Conversion Records'}
+              : 'Conversion & Milestone Records'}
           </div>
           <div className="mt-1 font-mono text-xl font-bold tabular-nums text-slate-900 dark:text-white">
             {activeTab === 'submission'
               ? deduplicatedSubmissions.length
-              : confirmedConversions.length}
+              : displayedConversions.length}
           </div>
           <div className="mt-0.5 text-[11px] text-slate-400">
             {activeTab === 'submission'
               ? `${submissionLifecycleStats.confirmedCount} confirmed · ${submissionLifecycleStats.awaitingCount} within 15d window · ${submissionLifecycleStats.expiredCount} expired`
-              : `${reportHeaderStats.convVerifiedCallbacks} with verified callback delivery`}
+              : `${confirmedConversions.length} payable · ${trackedMilestoneCount} non-payable milestone(s) · ${reportHeaderStats.convVerifiedCallbacks} verified`}
           </div>
         </Card>
         <Card className="p-4">
           <div className="text-xs text-slate-500 dark:text-slate-400">
             {activeTab === 'submission'
               ? '15-Day Confirmation Rate'
-              : 'Confirmed Approval Rate'}
+              : 'Payable Approval Rate'}
           </div>
           <div className="mt-1 font-mono text-xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
             {activeTab === 'submission'
@@ -1164,7 +1198,7 @@ export function ReportsView({ reportType }: ReportsViewProps) {
           <div className="mt-0.5 text-[11px] text-slate-400">
             {activeTab === 'submission'
               ? 'Unconfirmed submissions expire automatically after 15 days'
-              : 'Excludes unconfirmed pending or failed attempts'}
+              : 'Payable events only (non-payable milestones stay ₹0)'}
           </div>
         </Card>
         <Card className="p-4">
@@ -1174,7 +1208,7 @@ export function ReportsView({ reportType }: ReportsViewProps) {
           <div className="mt-1 font-mono text-xl font-bold tabular-nums text-slate-900 dark:text-white">
             {activeTab === 'submission'
               ? `${reportHeaderStats.subClickCovered} / ${deduplicatedSubmissions.length}`
-              : `${reportHeaderStats.convClickCovered} / ${confirmedConversions.length}`}
+              : `${reportHeaderStats.convClickCovered} / ${displayedConversions.length}`}
           </div>
           <div className="mt-0.5 text-[11px] text-slate-400">
             Linked to verified Click ID &amp; client IP
@@ -1229,10 +1263,10 @@ export function ReportsView({ reportType }: ReportsViewProps) {
         />
       )}
 
-      {/* Conversion Attribution Ledger Table (Confirmed Conversions Only, 10 Ordered Columns, No Revenue Column) */}
+      {/* Conversion Attribution Ledger Table (Payable Conversions + Delivered Non-Payable Milestones) */}
       {activeTab === 'conversion' && (
         <DataTable
-          data={confirmedConversions as unknown as Record<string, unknown>[]}
+          data={displayedConversions as unknown as Record<string, unknown>[]}
           columns={
             conversionColumns as unknown as ColumnDef<Record<string, unknown>, unknown>[]
           }
@@ -1261,7 +1295,8 @@ export function ReportsView({ reportType }: ReportsViewProps) {
               key: 'status',
               label: 'Status',
               options: [
-                { label: 'Approved', value: 'approved' },
+                { label: 'Approved (Payable)', value: 'approved' },
+                { label: 'Milestone (Non-Payable)', value: 'pending' },
                 { label: 'Rejected', value: 'rejected' },
                 { label: 'Chargeback', value: 'chargeback' },
               ],

@@ -158,6 +158,8 @@ export interface TrackingEngineTelemetryLog {
   clientIpMasked: string;
   latencyMs: number;
   message: string;
+  timestampAutoFilled?: boolean;
+  isPayableEvent?: boolean;
 }
 
 export interface ProvisionedApiKeySecretRecord {
@@ -688,9 +690,18 @@ function mapConversionToRow(
 function mapRowToConversion(row: Record<string, unknown>): ConversionRecord {
   const fromJson = parseRecordJson<ConversionRecord>(row);
   if (fromJson && fromJson.id) return fromJson;
+  const statusVal =
+    (row.status as ConversionRecord['status']) || 'approved';
+  const payoutVal = Number(row.payout_inr ?? 0);
+  const revenueVal = Number(row.revenue_inr ?? 0);
+  const inferredNonPayable =
+    String(statusVal).toLowerCase() === 'pending' &&
+    payoutVal === 0 &&
+    revenueVal === 0;
   return {
     id: String(row.id || ''),
     conversionId: String(row.conversion_id || row.transaction_id || ''),
+    submissionId: row.submission_id ? String(row.submission_id) : undefined,
     clickId: String(row.click_id || ''),
     campaignId: String(row.campaign_id || ''),
     offerId: String(row.offer_id || ''),
@@ -698,11 +709,12 @@ function mapRowToConversion(row: Record<string, unknown>): ConversionRecord {
     source: 'direct_s2s',
     subId: String(row.sub_id || ''),
     eventType: String(row.event_name || 'kyc_approved'),
-    payout: Number(row.payout_inr ?? 0),
-    revenue: Number(row.revenue_inr ?? 0),
+    isPayableEvent: !inferredNonPayable,
+    payout: payoutVal,
+    revenue: revenueVal,
     sourceCurrency: 'INR',
     exchangeRateToInr: 1,
-    status: (row.status as ConversionRecord['status']) || 'approved',
+    status: statusVal,
     postbackFired: true,
     trackingMethod: (row.tracking_method as TrackingMethod) || 'S2S',
     trackingStatus: 'Delivered',
@@ -1127,6 +1139,15 @@ export async function loadBackendStoreFromSupabase(
       if (!telemetryRes.error && Array.isArray(telemetryRes.data)) {
         store.trackingTelemetryLogs = telemetryRes.data.map((r) => {
           const row = r as Record<string, unknown>;
+          const msg = String(row.message || '');
+          const autoTs =
+            typeof row.timestamp_auto_filled === 'boolean'
+              ? row.timestamp_auto_filled
+              : msg.includes('[Auto-Timestamped]');
+          const isPayable =
+            typeof row.is_payable_event === 'boolean'
+              ? row.is_payable_event
+              : !msg.toLowerCase().includes('non-payable milestone');
           return {
             id: String(row.id || ''),
             timestamp: String(row.created_at || new Date().toISOString()),
@@ -1142,7 +1163,9 @@ export async function loadBackendStoreFromSupabase(
               (row.outcome as TrackingEngineTelemetryLog['outcome']) || 'accepted',
             clientIpMasked: String(row.client_ip_masked || '0.0.0.0'),
             latencyMs: Number(row.latency_ms ?? 12),
-            message: String(row.message || ''),
+            message: msg,
+            timestampAutoFilled: autoTs,
+            isPayableEvent: isPayable,
           };
         });
         store.totalProcessedEvents = store.trackingTelemetryLogs.length;
@@ -1307,7 +1330,8 @@ export async function persistActivityLogToSupabase(
 
 async function persistTrackingTelemetryToSupabase(
   entry: Omit<TrackingEngineTelemetryLog, 'id' | 'timestamp'>,
-  contextStore?: BackendOperationalStore
+  contextStore?: BackendOperationalStore,
+  options?: { persistToDiskVault?: boolean }
 ): Promise<void> {
   const logItem: TrackingEngineTelemetryLog = {
     id: `TRK-LOG-${Date.now()}-${Math.floor(100 + Math.random() * 899)}`,
@@ -1319,6 +1343,9 @@ async function persistTrackingTelemetryToSupabase(
     contextStore.trackingTelemetryLogs.unshift(logItem);
     if (contextStore.trackingTelemetryLogs.length > 60) {
       contextStore.trackingTelemetryLogs.length = 60;
+    }
+    if (options?.persistToDiskVault) {
+      writeDiskOperationalVault(contextStore);
     }
   }
   const supabase = getSupabaseServerClient();
@@ -2852,8 +2879,10 @@ export async function processTrackingPostbackIngestion(
         clientIpMasked: maskIpAddress(input.ip, true),
         latencyMs,
         message: blockedReason,
+        timestampAutoFilled: evaluation.normalizedEvent.timestampDefaulted,
       },
-      contextStore
+      store,
+      { persistToDiskVault: !contextStore }
     );
 
     const rejectedEval: UnifiedPostbackEvaluationResult = {
@@ -2907,8 +2936,10 @@ export async function processTrackingPostbackIngestion(
         clientIpMasked: maskIpAddress(input.ip, true),
         latencyMs,
         message: ipVerification.reason,
+        timestampAutoFilled: evaluation.normalizedEvent.timestampDefaulted,
       },
-      contextStore
+      store,
+      { persistToDiskVault: !contextStore }
     );
 
     return {
@@ -2959,8 +2990,10 @@ export async function processTrackingPostbackIngestion(
           clientIpMasked: maskIpAddress(input.ip, true),
           latencyMs,
           message: `Blocked unsafe callbackUrl: ${ssrfCheck.error}`,
+          timestampAutoFilled: evaluation.normalizedEvent.timestampDefaulted,
         },
-        contextStore
+        store,
+        { persistToDiskVault: !contextStore }
       );
 
       return {
@@ -3003,8 +3036,10 @@ export async function processTrackingPostbackIngestion(
         clientIpMasked: maskIpAddress(input.ip, true),
         latencyMs,
         message: msg,
+        timestampAutoFilled: evaluation.normalizedEvent.timestampDefaulted,
       },
-      contextStore
+      store,
+      { persistToDiskVault: !contextStore }
     );
 
     return {
@@ -3210,6 +3245,13 @@ export async function processTrackingPostbackIngestion(
         ? `Production [${protocol}] non-payable milestone "${evaluation.normalizedEvent.event}" tracked (₹0 payout/revenue — awaiting payable event).`
         : `Production [${protocol}] conversion ${evaluation.normalizedEvent.txId} verified and credited.`;
 
+  const timestampAutoFilled = Boolean(
+    evaluation.normalizedEvent.timestampDefaulted
+  );
+  const telemetryMessage = timestampAutoFilled
+    ? `${successMsg} [Auto-Timestamped]`
+    : successMsg;
+
   await persistTrackingTelemetryToSupabase(
     {
       protocol,
@@ -3222,9 +3264,12 @@ export async function processTrackingPostbackIngestion(
       outcome: 'accepted',
       clientIpMasked: maskIpAddress(input.ip, true),
       latencyMs,
-      message: successMsg,
+      message: telemetryMessage,
+      timestampAutoFilled,
+      isPayableEvent: evaluation.isPayableEvent,
     },
-    contextStore
+    store,
+    { persistToDiskVault: !contextStore }
   );
 
   if (mode === 'production' && matchedCamp && Array.isArray(matchedCamp.eventAlerts)) {
@@ -5323,7 +5368,7 @@ async function executeBackendStoreActionSwitch(
       }
       store.templates.unshift(tpl);
       if (supabase) {
-        await supabase.from('templates').upsert({
+        await upsertRowResilient(supabase, 'templates', {
           id: tpl.id,
           name: tpl.name,
           category: tpl.type || 'Aurora Glass',
@@ -5351,9 +5396,11 @@ async function executeBackendStoreActionSwitch(
       if (!tpl) {
         return { ok: false, statusCode: 404, message: 'Template not found.' };
       }
-      Object.assign(tpl, patch);
+      Object.assign(tpl, patch, {
+        updatedAt: new Date().toISOString().slice(0, 10),
+      });
       if (supabase) {
-        await supabase.from('templates').upsert({
+        await upsertRowResilient(supabase, 'templates', {
           id: tpl.id,
           name: tpl.name,
           category: tpl.type || 'Aurora Glass',

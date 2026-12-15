@@ -77,8 +77,11 @@ const TrackingPostBodySchema = z
     event: z.string().trim().max(128).optional(),
     event_type: z.string().trim().max(128).optional(),
     event_name: z.string().trim().max(128).optional(),
+    event_token: z.string().trim().max(128).optional(),
+    event_id: z.string().trim().max(128).optional(),
     goal: z.string().trim().max(128).optional(),
     goal_name: z.string().trim().max(128).optional(),
+    goal_id: z.string().trim().max(128).optional(),
     payout: z.union([z.number(), z.string()]).optional(),
     status: z.union([z.string().trim().max(48), z.number()]).optional(),
     txId: z.string().trim().max(128).optional(),
@@ -100,6 +103,11 @@ const TrackingPostBodySchema = z
     ipAddress: z.string().trim().max(64).optional(),
     timestamp: z.union([z.string(), z.number()]).optional(),
     ts: z.union([z.string(), z.number()]).optional(),
+    conversion_time: z.union([z.string(), z.number()]).optional(),
+    conv_time: z.union([z.string(), z.number()]).optional(),
+    event_time: z.union([z.string(), z.number()]).optional(),
+    time: z.union([z.string(), z.number()]).optional(),
+    datetime: z.union([z.string(), z.number()]).optional(),
     country: z.string().trim().max(16).optional(),
     enforceIpWhitelist: z.boolean().optional(),
     signature: z.string().trim().max(256).optional(),
@@ -235,7 +243,16 @@ export async function GET(req: NextRequest) {
       const campaignId =
         sp.get('campaign_id') || sp.get('campaignId') || undefined;
       const offerId = sp.get('offer_id') || sp.get('offerId') || undefined;
-      const event = sp.get('event') || sp.get('event_type') || undefined;
+      const event =
+        sp.get('event') ||
+        sp.get('event_type') ||
+        sp.get('event_name') ||
+        sp.get('event_token') ||
+        sp.get('event_id') ||
+        sp.get('goal') ||
+        sp.get('goal_name') ||
+        sp.get('goal_id') ||
+        undefined;
       const payout = parseOptionalPayoutParam(sp.get('payout'));
       const txnId =
         sp.get('txn_id') || sp.get('tx_id') || `tx_pxl_${Date.now()}`;
@@ -264,7 +281,15 @@ export async function GET(req: NextRequest) {
         gaid: sp.get('gaid') || undefined,
         ip: meta.ip,
         clientIp: sp.get('ip') || sp.get('client_ip') || undefined,
-        timestamp: sp.get('timestamp') || sp.get('ts') || undefined,
+        timestamp:
+          sp.get('timestamp') ||
+          sp.get('ts') ||
+          sp.get('conversion_time') ||
+          sp.get('conv_time') ||
+          sp.get('event_time') ||
+          sp.get('time') ||
+          sp.get('datetime') ||
+          undefined,
         enforceIpWhitelist: false,
         providedSignature:
           sp.get('sig') ||
@@ -306,6 +331,44 @@ export async function GET(req: NextRequest) {
       }
       const store = await loadBackendStoreFromSupabase();
       const ipCheck = verifyPostbackIpWhitelist(meta.ip, store.ipWhitelist);
+      const nonPostbackProtocols = new Set([
+        'CLICK',
+        'SUBMISSION',
+        'REFERRAL',
+        'TRACKER_EVAL',
+      ]);
+      const postbackDeliveryLogs = store.trackingTelemetryLogs
+        .filter((log) => !nonPostbackProtocols.has(log.protocol))
+        .slice(0, 50);
+      const http200Count = postbackDeliveryLogs.filter(
+        (l) => l.statusCode === 200
+      ).length;
+      const errorCount = postbackDeliveryLogs.filter(
+        (l) => l.statusCode !== 200
+      ).length;
+      const autoTimestampedCount = postbackDeliveryLogs.filter(
+        (l) =>
+          Boolean(l.timestampAutoFilled) ||
+          (l.message || '').includes('[Auto-Timestamped]')
+      ).length;
+      const advertiserTimestampCount = Math.max(
+        0,
+        http200Count -
+          postbackDeliveryLogs.filter(
+            (l) =>
+              l.statusCode === 200 &&
+              (Boolean(l.timestampAutoFilled) ||
+                (l.message || '').includes('[Auto-Timestamped]'))
+          ).length
+      );
+      const avgLatencyMs =
+        postbackDeliveryLogs.length > 0
+          ? Math.round(
+              postbackDeliveryLogs.reduce((acc, l) => acc + (l.latencyMs || 0), 0) /
+                postbackDeliveryLogs.length
+            )
+          : 0;
+
       return NextResponse.json(
         {
           ok: true,
@@ -330,6 +393,16 @@ export async function GET(req: NextRequest) {
             matchedCidr: ipCheck.matchedCidr,
           },
           recentTelemetryLogs: store.trackingTelemetryLogs.slice(0, 20),
+          postbackDeliveryLogs,
+          postbackMonitorStats: {
+            total: postbackDeliveryLogs.length,
+            http200Count,
+            errorCount,
+            autoTimestampedCount,
+            advertiserTimestampCount,
+            avgLatencyMs,
+          },
+          serverTimeUtc: new Date().toISOString(),
         },
         { headers: rlHeaders }
       );
@@ -360,8 +433,11 @@ export async function GET(req: NextRequest) {
         sp.get('event') ||
         sp.get('event_type') ||
         sp.get('event_name') ||
+        sp.get('event_token') ||
+        sp.get('event_id') ||
         sp.get('goal') ||
         sp.get('goal_name') ||
+        sp.get('goal_id') ||
         undefined,
       payout: parseOptionalPayoutParam(sp.get('payout')),
       status: normalizePostbackStatusAlias(sp.get('status') || 'approved'),
@@ -391,7 +467,15 @@ export async function GET(req: NextRequest) {
       ip: meta.ip,
       clientIp:
         sp.get('ip') || sp.get('client_ip') || sp.get('click_ip') || undefined,
-      timestamp: sp.get('timestamp') || sp.get('ts') || undefined,
+      timestamp:
+        sp.get('timestamp') ||
+        sp.get('ts') ||
+        sp.get('conversion_time') ||
+        sp.get('conv_time') ||
+        sp.get('event_time') ||
+        sp.get('time') ||
+        sp.get('datetime') ||
+        undefined,
       enforceIpWhitelist:
         enforceIpParam === '1'
           ? true
@@ -621,14 +705,20 @@ export async function POST(req: NextRequest) {
         body.event ||
         body.event_type ||
         body.event_name ||
+        body.event_token ||
+        body.event_id ||
         body.goal ||
-        body.goal_name
+        body.goal_name ||
+        body.goal_id
           ? String(
               body.event ||
                 body.event_type ||
                 body.event_name ||
+                body.event_token ||
+                body.event_id ||
                 body.goal ||
-                body.goal_name
+                body.goal_name ||
+                body.goal_id
             )
           : undefined,
       payout: parseOptionalPayoutParam(body.payout),
@@ -692,7 +782,14 @@ export async function POST(req: NextRequest) {
         body.clientIp || body.client_ip || body.click_ip || body.ip
           ? String(body.clientIp || body.client_ip || body.click_ip || body.ip)
           : undefined,
-      timestamp: body.timestamp ?? body.ts,
+      timestamp:
+        body.timestamp ??
+        body.ts ??
+        body.conversion_time ??
+        body.conv_time ??
+        body.event_time ??
+        body.time ??
+        body.datetime,
       enforceIpWhitelist:
         typeof body.enforceIpWhitelist === 'boolean'
           ? body.enforceIpWhitelist

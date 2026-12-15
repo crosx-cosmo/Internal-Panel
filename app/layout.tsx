@@ -78,13 +78,13 @@ export default function RootLayout({
       </head>
       <body
         suppressHydrationWarning
-        className="min-h-screen bg-[#F5F1EC] text-[#111111] dark:bg-[#0D0908] dark:text-neutral-100 font-sans antialiased selection:bg-[#FF3B00] selection:text-white transition-colors duration-200"
+        className="min-h-screen bg-[#F5F1EC] text-[#111111] dark:bg-[#0E0A09] dark:text-[#F5F2EE] font-sans antialiased selection:bg-[#FF3B00] selection:text-white"
       >
         <ThemeProvider
           attribute="class"
           defaultTheme="light"
           enableSystem={false}
-          disableTransitionOnChange={false}
+          disableTransitionOnChange
         >
           <CrosXProviders>
             {children}
@@ -94,7 +94,7 @@ export default function RootLayout({
               closeButton
               toastOptions={{
                 className:
-                  'font-sans rounded-2xl border border-neutral-200/80 dark:border-neutral-800 bg-white dark:bg-[#171210] text-[#111111] dark:text-neutral-100 shadow-xl',
+                  'font-sans rounded-2xl border border-neutral-200/80 dark:border-white/[0.12] bg-white dark:bg-[#1C1613] text-[#111111] dark:text-[#F5F2EE] shadow-xl',
               }}
             />
           </CrosXProviders>

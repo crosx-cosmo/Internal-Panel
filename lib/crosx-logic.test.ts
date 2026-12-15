@@ -2358,10 +2358,24 @@ test('security-shield enforces AES-256-GCM authenticated encryption, HMAC-SHA256
     offerId: 'OFR-8492',
     event: 'fake_scripter_event_999',
     txId: 'TX-FAKE-01',
+    strictEventAllowlist: true,
     targetCampaign: sampleCamp,
   });
   assert.equal(fakeEventCheck.valid, false);
   assert.equal(fakeEventCheck.threatType, 'fake_event_blocked');
+
+  // Default mode allows safe custom/random advertiser milestones (tracked at ₹0 unless payable)
+  const customMilestoneCheck = validateConversionIntegrityAgainstFakeEvents({
+    mode: 'production',
+    protocol: 'GET',
+    clickId: signedClick,
+    campaignId: 'CMP-8492',
+    offerId: 'OFR-8492',
+    event: 'random_custom_milestone_01',
+    txId: 'TX-CUSTOM-01',
+    targetCampaign: sampleCamp,
+  });
+  assert.equal(customMilestoneCheck.valid, true);
 
   // 6. Sliding-Window Rate Limiter & Anti-DDoS Quarantine (stateless local state)
   const localRateLimitState = {};
@@ -4770,3 +4784,474 @@ test('deep inspection regressions: IPv6 private callbacks blocked, legacy non-pa
   assert.equal(ref1.referral?.referrerUpi, 'ram@okaxis');
   assert.equal(ref1.referral?.referredUpi, 'shaam@okaxis');
 });
+
+test('filterDeliveredConversionLedger displays delivered non-payable milestones (App_installed) in Reports while filterConfirmedConversionLedger stays payable-only', async () => {
+  const {
+    filterConfirmedConversionLedger,
+    filterDeliveredConversionLedger,
+  } = await import('./crosx-logic.ts');
+
+  const rows = [
+    {
+      id: 'CNV-INST',
+      eventType: 'App_installed',
+      isPayableEvent: false,
+      status: 'pending',
+      trackingStatus: 'Delivered',
+    },
+    {
+      id: 'CNV-ACT',
+      eventType: 'account_activation',
+      isPayableEvent: true,
+      status: 'approved',
+      trackingStatus: 'Delivered',
+    },
+    {
+      id: 'CNV-FAIL',
+      eventType: 'App_installed',
+      isPayableEvent: false,
+      status: 'failed',
+      trackingStatus: 'Failed',
+    },
+  ];
+
+  // Payable-only ledger keeps strictly confirmed payable conversions
+  const payableOnly = filterConfirmedConversionLedger(rows);
+  assert.deepEqual(payableOnly.map((r) => r.id), ['CNV-ACT']);
+
+  // Delivered ledger includes tracked non-payable milestones alongside payable conversions, excluding failed attempts
+  const delivered = filterDeliveredConversionLedger(rows);
+  assert.deepEqual(delivered.map((r) => r.id), ['CNV-INST', 'CNV-ACT']);
+});
+
+test('User Campaign Tracker & Partner Referral Tracker surface tracked non-payable milestones (App_installed) without prematurely unlocking payouts', async () => {
+  const {
+    evaluateUniversalCampaignTracker,
+    evaluateUniversalReferralTracker,
+    hashUpiId,
+  } = await import('./crosx-logic.ts');
+
+  const camp: CampaignRecord = {
+    ...sampleCampaigns[0],
+    id: 'OFR-TRK-1',
+    offerId: 'OFR-TRK-1',
+    name: 'PayZapp Live',
+    brand: 'PayZapp',
+    currency: 'INR',
+    exchangeRateToInr: 1,
+    advertiserPayout: 150,
+    payoutAmount: 60,
+    referralPayout: 40,
+    payableEventId: 'account_activation',
+    conversionEvents: [
+      { id: 'e1', name: 'App Installed', identifier: 'App_installed', description: 'Install milestone', active: true },
+      { id: 'e2', name: 'Account Activation', identifier: 'account_activation', description: 'Payable event', active: true },
+    ],
+    advancedOptions: {
+      ...DEFAULT_ADVANCED_OPTIONS,
+      referralFeaturesEnabled: true,
+    },
+    status: 'active',
+  };
+
+  const userSub = {
+    id: 'SUB-TRK-1',
+    campaignId: 'OFR-TRK-1',
+    offerId: 'OFR-TRK-1',
+    clickId: 'test@ybl',
+    subId: 'REF-PARTNER-1',
+    referralId: 'REF-REC-TRK-1',
+    leadEmail: 'test@example.com',
+    ipAddress: '103.50.10.22',
+    userData: {
+      upi_id: 'test@ybl',
+      upi_hash: hashUpiId('test@ybl'),
+      full_name: 'Test User',
+    },
+    status: 'pending' as const,
+    timestamp: '2026-12-15T06:00:00.000Z',
+  };
+
+  const installConv = {
+    id: 'CNV-TRK-INST',
+    conversionId: 'CNV-TRK-INST',
+    submissionId: 'SUB-TRK-1',
+    clickId: 'test@ybl',
+    campaignId: 'OFR-TRK-1',
+    offerId: 'OFR-TRK-1',
+    eventType: 'App_installed',
+    isPayableEvent: false,
+    trackingStatus: 'Delivered',
+    payout: 0,
+    sourceCurrency: 'INR' as const,
+    exchangeRateToInr: 1,
+    status: 'pending' as const,
+    timestamp: '2026-12-15T06:10:00.000Z',
+  };
+
+  const partnerRef = {
+    id: 'REF-REC-TRK-1',
+    campaignId: 'OFR-TRK-1',
+    offerId: 'OFR-TRK-1',
+    campaignName: 'PayZapp Live',
+    referrerId: `REF-${hashUpiId('partner@okaxis').slice(0, 8)}`,
+    referrerName: 'Partner Ram',
+    referrerEmail: 'partner@okaxis',
+    referredUserName: 'Test User',
+    referredUserEmail: 'test@example.com',
+    referredUpiHash: hashUpiId('test@ybl'),
+    sameUpiFlagged: false,
+    linkedEventIdentifier: 'account_activation',
+    attributionModel: 'first_referrer' as const,
+    conversionCompleted: false,
+    payoutAmount: 40,
+    currency: 'INR' as const,
+    exchangeRateToInr: 1,
+    status: 'pending' as const,
+    notes: 'Click ID (UPI): test@ybl',
+    createdAt: '2026-12-15T06:00:00.000Z',
+  };
+
+  // 1. After Install arrives (before Account Activation): User Tracker shows Install milestone, keeps payout locked
+  const userAfterInstall = evaluateUniversalCampaignTracker(
+    { campaignIdOrOfferId: 'OFR-TRK-1', rawUpiId: 'test@ybl' },
+    {
+      campaigns: [camp],
+      submissions: [userSub],
+      conversions: [installConv],
+      payments: [],
+    }
+  );
+  assert.equal(userAfterInstall.ok, true);
+  assert.equal(userAfterInstall.timeline.length, 4);
+  assert.equal(userAfterInstall.timeline[1].eventName, 'Milestone Tracked · App Installed');
+  assert.equal(userAfterInstall.timeline[1].status, 'completed');
+  assert.equal(userAfterInstall.timeline[1].timestamp, '2026-12-15T06:10:00.000Z');
+  assert.equal(userAfterInstall.conversionId, null);
+  assert.equal(userAfterInstall.payoutStatusLabel, 'Pending Conversion');
+  assert.equal(
+    userAfterInstall.currentEventStatus,
+    'App Installed Tracked · Awaiting Account Activation'
+  );
+
+  // 2. Partner Referral Tracker also displays the referred user's Install milestone while keeping qualification pending
+  const refAfterInstall = evaluateUniversalReferralTracker(
+    {
+      campaignIdOrOfferId: 'OFR-TRK-1',
+      referrerName: 'Partner Ram',
+      referrerUpiId: 'partner@okaxis',
+    },
+    {
+      campaigns: [camp],
+      referrals: [partnerRef],
+      submissions: [userSub],
+      conversions: [installConv],
+      payments: [],
+    }
+  );
+  assert.equal(refAfterInstall.ok, true);
+  assert.equal(refAfterInstall.authorizedRecords.length, 1);
+  const rec = refAfterInstall.authorizedRecords[0];
+  assert.equal(rec.timeline.length, 4);
+  assert.equal(rec.timeline[1].eventName, 'Milestone Tracked · App Installed');
+  assert.equal(rec.timeline[1].status, 'completed');
+  assert.equal(rec.qualificationStatus, 'Pending Milestone');
+  assert.equal(rec.payoutEligibilityStatus, 'Not Yet Eligible');
+  assert.equal(
+    rec.latestEventName,
+    'App Installed Tracked · Awaiting Account Activation'
+  );
+
+  // 3. Once Account Activation arrives, payable conversion confirms & unlocks eligibility
+  const activationConv = {
+    id: 'CNV-TRK-ACT',
+    conversionId: 'CNV-TRK-ACT',
+    submissionId: 'SUB-TRK-1',
+    clickId: 'test@ybl',
+    campaignId: 'OFR-TRK-1',
+    offerId: 'OFR-TRK-1',
+    eventType: 'account_activation',
+    isPayableEvent: true,
+    trackingStatus: 'Delivered',
+    payout: 60,
+    sourceCurrency: 'INR' as const,
+    exchangeRateToInr: 1,
+    status: 'approved' as const,
+    timestamp: '2026-12-15T06:20:00.000Z',
+  };
+  const userAfterPayable = evaluateUniversalCampaignTracker(
+    { campaignIdOrOfferId: 'OFR-TRK-1', rawUpiId: 'test@ybl' },
+    {
+      campaigns: [camp],
+      submissions: [userSub],
+      conversions: [installConv, activationConv],
+      payments: [],
+    }
+  );
+  assert.equal(userAfterPayable.conversionId, 'CNV-TRK-ACT');
+  assert.equal(userAfterPayable.timeline.length, 4);
+  assert.equal(userAfterPayable.timeline[1].status, 'completed');
+  assert.equal(userAfterPayable.timeline[2].status, 'completed');
+  assert.equal(userAfterPayable.payoutStatusLabel, 'Eligible (Pending Settlement)');
+});
+
+test('Any safe event (Install, Registration, or random custom event) tracks with HTTP 200, auto-assigns live UTC timestamp when omitted/{timestamp}, appears in Reports & Trackers, preserves ₹0 non-payable accounting, and still blocks WAF payloads', async () => {
+  const {
+    filterDeliveredConversionLedger,
+    filterConfirmedConversionLedger,
+    evaluateUniversalCampaignTracker,
+    evaluateUniversalReferralTracker,
+    hashUpiId,
+  } = await import('./crosx-logic.ts');
+  const {
+    createEmptyBackendStore,
+    processTrackingPostbackIngestion,
+  } = await import('./backend-tracking-engine.ts');
+
+  const store = createEmptyBackendStore();
+  const camp: CampaignRecord = {
+    ...sampleCampaigns[0],
+    id: 'OFR-ANY-1',
+    offerId: 'OFR-ANY-1',
+    name: 'Universal Event Live Offer',
+    brand: 'PayZapp',
+    currency: 'INR',
+    exchangeRateToInr: 1,
+    advertiserPayout: 200,
+    payoutAmount: 80,
+    referralPayout: 50,
+    conversions: 0,
+    revenue: 0,
+    payoutTotal: 0,
+    payableEventId: 'account_activation',
+    conversionEvents: [
+      { id: 'e1', name: 'App Installed', identifier: 'App_installed', description: 'Install', active: true },
+      { id: 'e2', name: 'Account Activation', identifier: 'account_activation', description: 'Payable', active: true },
+    ],
+    advancedOptions: {
+      ...DEFAULT_ADVANCED_OPTIONS,
+      referralFeaturesEnabled: true,
+    },
+    status: 'active',
+  };
+  store.campaigns = [camp];
+  const partnerCode = `REF-${hashUpiId('vikram@okaxis').slice(0, 8)}`;
+  store.submissions = [
+    {
+      id: 'SUB-ANY-1',
+      campaignId: 'OFR-ANY-1',
+      campaignName: camp.name,
+      offerId: 'OFR-ANY-1',
+      clickId: 'test@ybl',
+      subId: partnerCode,
+      source: 'direct',
+      country: 'IN',
+      referralId: 'REF-ANY',
+      referralStatus: 'pending',
+      templateId: 'TPL-1',
+      templateName: 'Aurora Glass',
+      os: 'Android',
+      device: 'Mobile',
+      ipAddress: '45.64.222.179',
+      leadEmail: 'user@example.com',
+      payloadSummary: 'test@ybl',
+      userData: { upi_id: 'test@ybl', upi_hash: hashUpiId('test@ybl'), full_name: 'Test User' },
+      status: 'pending',
+      timestamp: '2026-12-15T06:00:00.000Z',
+    },
+  ];
+  store.referrals = [
+    {
+      id: 'REF-ANY',
+      referrerId: partnerCode,
+      referrerName: 'Partner Vikram',
+      referrerEmail: 'vikram@okaxis',
+      referrerUpi: 'vikram@okaxis',
+      referredUserName: 'Test User',
+      referredUserEmail: 'user@example.com',
+      referredUpi: 'test@ybl',
+      referredUpiHash: hashUpiId('test@ybl'),
+      campaignId: 'OFR-ANY-1',
+      campaignName: camp.name,
+      offerId: 'OFR-ANY-1',
+      linkedEventIdentifier: 'account_activation',
+      attributionModel: 'first_referrer',
+      payoutAmount: 50,
+      currency: 'INR',
+      exchangeRateToInr: 1,
+      conversionCompleted: false,
+      sameUpiFlagged: false,
+      status: 'pending',
+      notes: 'Click ID (UPI): test@ybl',
+      createdAt: '2026-12-15T06:00:00.000Z',
+    },
+  ];
+  store.conversions = [];
+
+  const beforeMs = Date.now();
+
+  // 1. Fire Install with unreplaced {timestamp} macro (exact external Test Postback pattern)
+  const installRes = await processTrackingPostbackIngestion(
+    {
+      protocol: 'GET',
+      mode: 'production',
+      clickId: 'Test@ybl',
+      offerId: 'OFR-ANY-1',
+      event: 'App_installed',
+      payout: 0,
+      txnId: 'TEST-INST-001',
+      timestamp: '{timestamp}',
+      ip: '45.64.222.179',
+    },
+    store
+  );
+  assert.equal(installRes.ok, true);
+  assert.equal(installRes.statusCode, 200);
+  assert.equal(installRes.conversion?.isPayableEvent, false);
+  assert.equal(installRes.conversion?.payout, 0);
+  assert.equal(installRes.conversion?.revenue, 0);
+  assert.equal(installRes.evaluation.normalizedEvent.timestampDefaulted, true);
+  const installTs = Date.parse(installRes.conversion?.timestamp || '');
+  assert.ok(installTs >= beforeMs - 1000 && installTs <= Date.now() + 5000);
+
+  // 2. Fire Registration with omitted timestamp
+  const regRes = await processTrackingPostbackIngestion(
+    {
+      protocol: 'GET',
+      mode: 'production',
+      clickId: 'Test@ybl',
+      offerId: 'OFR-ANY-1',
+      event: 'Registration',
+      txnId: 'TEST-REG-001',
+      ip: '45.64.222.179',
+    },
+    store
+  );
+  assert.equal(regRes.ok, true);
+  assert.equal(regRes.statusCode, 200);
+  assert.equal(regRes.conversion?.isPayableEvent, false);
+  assert.equal(regRes.evaluation.normalizedEvent.timestampDefaulted, true);
+
+  // 3. Fire a completely random/unregistered custom event with omitted timestamp
+  const randomRes = await processTrackingPostbackIngestion(
+    {
+      protocol: 'GET',
+      mode: 'production',
+      clickId: 'Test@ybl',
+      offerId: 'OFR-ANY-1',
+      event: 'random_video_kyc_step_99',
+      txnId: 'TEST-RND-001',
+      ip: '45.64.222.179',
+    },
+    store
+  );
+  assert.equal(randomRes.ok, true);
+  assert.equal(randomRes.statusCode, 200);
+  assert.equal(randomRes.conversion?.eventType, 'random_video_kyc_step_99');
+  assert.equal(randomRes.conversion?.isPayableEvent, false);
+  assert.equal(randomRes.conversion?.payout, 0);
+  assert.equal(randomRes.conversion?.revenue, 0);
+  assert.equal(randomRes.conversion?.trackingStatus, 'Delivered');
+  assert.equal(randomRes.evaluation.normalizedEvent.timestampDefaulted, true);
+  const randomTs = Date.parse(randomRes.conversion?.timestamp || '');
+  assert.ok(randomTs >= beforeMs - 1000 && randomTs <= Date.now() + 5000);
+
+  // Reports -> Conversion ledger displays ALL 3 events, while payable-only KPIs stay strictly 0
+  const deliveredLedger = filterDeliveredConversionLedger(store.conversions);
+  assert.equal(deliveredLedger.length, 3);
+  assert.deepEqual(
+    new Set(deliveredLedger.map((c) => c.eventType)),
+    new Set(['App_installed', 'Registration', 'random_video_kyc_step_99'])
+  );
+  assert.equal(filterConfirmedConversionLedger(store.conversions).length, 0);
+  assert.equal(store.campaigns[0].conversions, 0);
+  assert.equal(store.campaigns[0].revenue, 0);
+  assert.equal(store.campaigns[0].payoutTotal, 0);
+
+  // User Campaign Tracker & Partner Referral Tracker both show all 3 tracked milestones without prematurely unlocking payouts
+  const userTrack = evaluateUniversalCampaignTracker(
+    { campaignIdOrOfferId: 'OFR-ANY-1', rawUpiId: 'test@ybl' },
+    {
+      campaigns: store.campaigns,
+      submissions: store.submissions,
+      conversions: store.conversions,
+      payments: [],
+    }
+  );
+  assert.equal(userTrack.ok, true);
+  const userStepNames = userTrack.timeline.map((t) => t.eventName);
+  assert.ok(userStepNames.some((n) => n.includes('App Installed')));
+  assert.ok(userStepNames.some((n) => n.includes('Registration')));
+  assert.ok(userStepNames.some((n) => n.includes('Random Video Kyc Step 99')));
+  assert.equal(userTrack.payoutStatusLabel, 'Pending Conversion');
+
+  const refTrack = evaluateUniversalReferralTracker(
+    { campaignIdOrOfferId: 'OFR-ANY-1', referrerName: 'Partner Vikram', referrerUpiId: 'vikram@okaxis' },
+    {
+      campaigns: store.campaigns,
+      referrals: store.referrals,
+      submissions: store.submissions,
+      conversions: store.conversions,
+      payments: [],
+    }
+  );
+  assert.equal(refTrack.ok, true);
+  assert.equal(refTrack.authorizedRecords.length, 1);
+  assert.equal(refTrack.authorizedRecords[0].payoutEligibilityStatus, 'Not Yet Eligible');
+  assert.ok(
+    refTrack.authorizedRecords[0].timeline.some((t) =>
+      t.eventName.includes('Random Video Kyc Step 99')
+    )
+  );
+
+  // 4. Payable event with omitted timestamp also auto-fills live UTC timestamp and credits payout/revenue
+  const payableRes = await processTrackingPostbackIngestion(
+    {
+      protocol: 'GET',
+      mode: 'production',
+      clickId: 'Test@ybl',
+      offerId: 'OFR-ANY-1',
+      event: 'account_activation',
+      txnId: 'TEST-ACT-001',
+      timestamp: '{timestamp}',
+      ip: '45.64.222.179',
+    },
+    store
+  );
+  assert.equal(payableRes.ok, true);
+  assert.equal(payableRes.statusCode, 200);
+  assert.equal(payableRes.conversion?.isPayableEvent, true);
+  assert.equal(payableRes.conversion?.payout, 80);
+  assert.equal(payableRes.conversion?.revenue, 200);
+  assert.equal(payableRes.evaluation.normalizedEvent.timestampDefaulted, true);
+  assert.equal(filterDeliveredConversionLedger(store.conversions).length, 4);
+  assert.equal(filterConfirmedConversionLedger(store.conversions).length, 1);
+
+  // 5. Malicious XSS/SQLi event payloads are STILL strictly blocked by WAF (403)
+  const xssEventRes = await processTrackingPostbackIngestion(
+    {
+      protocol: 'GET',
+      mode: 'production',
+      clickId: 'Test@ybl',
+      offerId: 'OFR-ANY-1',
+      event: '<script>alert(1)</script>',
+      txnId: 'TEST-XSS-001',
+      ip: '45.64.222.179',
+    },
+    store
+  );
+  assert.equal(xssEventRes.ok, false);
+  assert.equal(xssEventRes.statusCode, 403);
+
+  // 6. Real-time Postback Delivery Monitor telemetry logs capture HTTP 200, missing-timestamp auto-fill, and 403 WAF blocks
+  const http200Logs = store.trackingTelemetryLogs.filter((l) => l.statusCode === 200);
+  const autoTsLogs = http200Logs.filter((l) => l.timestampAutoFilled === true);
+  const wafBlockedLogs = store.trackingTelemetryLogs.filter(
+    (l) => l.statusCode === 403 && l.outcome === 'waf_blocked'
+  );
+  assert.equal(http200Logs.length, 4);
+  assert.equal(autoTsLogs.length, 4);
+  assert.equal(wafBlockedLogs.length, 1);
+});
+
+

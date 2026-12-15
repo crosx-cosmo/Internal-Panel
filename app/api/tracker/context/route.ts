@@ -12,6 +12,8 @@ import {
   encodeStealthDeepLinkPayload,
   roundPaise,
   formatMaskedPersonName,
+  getCampaignUnitPayoutInINR,
+  getCampaignReferralPayoutInINR,
   type UniversalTrackerOpenEvent,
   type UniversalTrackerOpenEventType,
 } from '@/lib/crosx-logic';
@@ -34,10 +36,29 @@ import { UpstashConfigurationError } from '@/lib/upstash-redis';
 export const runtime = 'nodejs';
 export const maxDuration = 30;
 
+const MAX_CUSTOM_REFERRAL_MEMORY_ENTRIES = 500;
 const customReferralShortLinkMemoryRegistry = new Map<
   string,
   CustomReferralShortLinkConfig
 >();
+
+function setBoundedReferralMemoryEntry(
+  shortCode: string,
+  config: CustomReferralShortLinkConfig
+) {
+  if (customReferralShortLinkMemoryRegistry.has(shortCode)) {
+    customReferralShortLinkMemoryRegistry.delete(shortCode);
+  } else if (
+    customReferralShortLinkMemoryRegistry.size >=
+    MAX_CUSTOM_REFERRAL_MEMORY_ENTRIES
+  ) {
+    const oldestKey = customReferralShortLinkMemoryRegistry.keys().next().value;
+    if (oldestKey !== undefined) {
+      customReferralShortLinkMemoryRegistry.delete(oldestKey);
+    }
+  }
+  customReferralShortLinkMemoryRegistry.set(shortCode, config);
+}
 
 const TrackerContextPostSchema = z.object({
   campaignId: z.string().trim().max(128).optional(),
@@ -226,17 +247,25 @@ export async function GET(req: NextRequest) {
     const customReferralLinks: Record<string, CustomReferralShortLinkConfig> =
       {};
     for (const [k, v] of customReferralShortLinkMemoryRegistry.entries()) {
+      const maskedName = formatMaskedPersonName(v.referrerName);
       customReferralLinks[k] = {
         ...v,
-        maskedReferrerName: formatMaskedPersonName(v.referrerName),
+        referrerName: maskedName,
+        maskedReferrerName: maskedName,
+        referrerUpi: '',
+        maskedReferrerUpi: '',
       };
     }
     for (const trk of catalog.referralTrackers) {
       const parsed = parseCustomReferralFromTracker(trk);
       if (parsed) {
+        const maskedName = formatMaskedPersonName(parsed.referrerName);
         customReferralLinks[parsed.shortCode.toLowerCase()] = {
           ...parsed,
-          maskedReferrerName: formatMaskedPersonName(parsed.referrerName),
+          referrerName: maskedName,
+          maskedReferrerName: maskedName,
+          referrerUpi: '',
+          maskedReferrerUpi: '',
         };
       }
     }
@@ -446,8 +475,44 @@ export async function POST(req: NextRequest) {
         );
       }
 
+      const configuredUserInr = getCampaignUnitPayoutInINR(
+        matchedCampaign,
+        catalog.exchangeRates
+      );
+      const configuredRefInr = getCampaignReferralPayoutInINR(
+        matchedCampaign,
+        catalog.exchangeRates
+      );
+      const maxCampaignBudgetInr = roundPaise(
+        configuredUserInr + configuredRefInr
+      );
+
       const userPayoutInr = roundPaise(Number(body.userPayoutInr ?? 0));
       const referrerPayoutInr = roundPaise(Number(body.referrerPayoutInr ?? 0));
+      if (
+        !Number.isFinite(userPayoutInr) ||
+        !Number.isFinite(referrerPayoutInr) ||
+        userPayoutInr < 0 ||
+        referrerPayoutInr < 0
+      ) {
+        return NextResponse.json(
+          { ok: false, error: 'Payout split values must be non-negative numbers.' },
+          { status: 400, headers: rlHeaders }
+        );
+      }
+      if (
+        maxCampaignBudgetInr > 0 &&
+        roundPaise(userPayoutInr + referrerPayoutInr) >
+          roundPaise(maxCampaignBudgetInr + 0.01)
+      ) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: `Combined payout split (₹${roundPaise(userPayoutInr + referrerPayoutInr)}) exceeds this campaign's configured budget of ₹${maxCampaignBudgetInr}.`,
+          },
+          { status: 400, headers: rlHeaders }
+        );
+      }
       const shortCode = encodeCustomReferralShortCode({
         campaignId: matchedCampaign.id,
         referrerUpi: upiValidation.normalizedUpi,
@@ -471,7 +536,7 @@ export async function POST(req: NextRequest) {
         createdAt: new Date().toISOString(),
       };
 
-      customReferralShortLinkMemoryRegistry.set(shortCode, refConfig);
+      setBoundedReferralMemoryEntry(shortCode, refConfig);
 
       const campaignSlug = buildCampaignUrlSlug(
         matchedCampaign,
