@@ -23,22 +23,31 @@ function getEphemeralProcessFallbackSecret(): string {
   return globalMasterKeyHolder.__CROSX_EPHEMERAL_MASTER_KEY__;
 }
 
+let cachedMasterKeyInput = '';
+let cachedMasterKeyBuf: Buffer | null = null;
+
 function getServerMasterKey(): Buffer {
   if (typeof window !== 'undefined') {
     throw new Error(
       'SECURITY VIOLATION: Server cryptographic keys must never be accessed in browser context.'
     );
   }
-  const rawSecret =
+  const rawSecret = (
     process.env.CROSX_SESSION_SECRET ||
     process.env.SUPABASE_SERVICE_ROLE_KEY ||
     process.env.TURNSTILE_SECRET_KEY ||
-    getEphemeralProcessFallbackSecret();
+    getEphemeralProcessFallbackSecret()
+  ).trim();
 
-  return crypto
-    .createHash('sha256')
-    .update(`crosx_military_kdf_v1:${rawSecret.trim()}`)
-    .digest();
+  if (!cachedMasterKeyBuf || cachedMasterKeyInput !== rawSecret) {
+    cachedMasterKeyBuf = crypto
+      .createHash('sha256')
+      .update(`crosx_military_kdf_v1:${rawSecret}`)
+      .digest();
+    cachedMasterKeyInput = rawSecret;
+  }
+
+  return cachedMasterKeyBuf;
 }
 
 /**
@@ -78,13 +87,37 @@ export function verifyAdminPasswordScrypt(
   const parts = storedHash.split('$');
   if (parts.length !== 6) return false;
   const [, nStr, rStr, pStr, salt, expectedHex] = parts;
-  const N = Number(nStr) || 16384;
-  const r = Number(rStr) || 8;
-  const p = Number(pStr) || 1;
-  if (!salt || !expectedHex || expectedHex.length !== 128) return false;
+  const N = Number.parseInt(nStr, 10);
+  const r = Number.parseInt(rStr, 10);
+  const p = Number.parseInt(pStr, 10);
+  const isPowerOfTwo = N > 0 && (N & (N - 1)) === 0;
+  if (
+    !Number.isInteger(N) ||
+    !isPowerOfTwo ||
+    N < 16384 ||
+    N > 65536 ||
+    !Number.isInteger(r) ||
+    r < 1 ||
+    r > 16 ||
+    !Number.isInteger(p) ||
+    p < 1 ||
+    p > 8 ||
+    !salt ||
+    salt.length < 16 ||
+    salt.length > 128 ||
+    !expectedHex ||
+    !/^[0-9a-f]{128}$/i.test(expectedHex)
+  ) {
+    return false;
+  }
 
   try {
-    const derived = crypto.scryptSync(password, salt, 64, { N, r, p });
+    const derived = crypto.scryptSync(password, salt, 64, {
+      N,
+      r,
+      p,
+      maxmem: 128 * 1024 * 1024,
+    });
     const expectedBuf = Buffer.from(expectedHex, 'hex');
     if (derived.length !== expectedBuf.length) return false;
     return crypto.timingSafeEqual(derived, expectedBuf);
@@ -159,14 +192,14 @@ export function signClickAttributionToken(
   timestampMs = Date.now()
 ): string {
   const cleanCamp = (campaignId || 'CMP').trim().toUpperCase();
-  const nonce = crypto.randomBytes(4).toString('hex');
+  const nonce = crypto.randomBytes(8).toString('hex');
   const ts36 = Math.floor(timestampMs / 1000).toString(36);
   const base = `${cleanCamp}:${nonce}:${ts36}`;
   const mac = crypto
     .createHmac('sha256', getServerMasterKey())
     .update(`crosx_click_sig_v1:${base}`)
     .digest('hex')
-    .slice(0, 10);
+    .slice(0, 16);
   return `cx_clk_${nonce}_${ts36}_${mac}`;
 }
 
@@ -179,10 +212,16 @@ export function verifyClickAttributionToken(
 ): boolean {
   if (!clickId || !clickId.startsWith('cx_clk_')) return false;
   const parts = clickId.split('_');
-  // cx_clk_<nonce8>_<ts36>_<hmac10> => 5 parts
   if (parts.length !== 5) return false;
   const [, , nonce, ts36, providedMac] = parts;
-  if (!nonce || !ts36 || !providedMac || providedMac.length !== 10) return false;
+  if (
+    !nonce ||
+    !ts36 ||
+    !providedMac ||
+    (providedMac.length !== 16 && providedMac.length !== 10)
+  ) {
+    return false;
+  }
 
   const cleanCamp = (campaignId || 'CMP').trim().toUpperCase();
   const base = `${cleanCamp}:${nonce}:${ts36}`;
@@ -190,7 +229,7 @@ export function verifyClickAttributionToken(
     .createHmac('sha256', getServerMasterKey())
     .update(`crosx_click_sig_v1:${base}`)
     .digest('hex')
-    .slice(0, 10);
+    .slice(0, providedMac.length);
 
   return constantTimeCompare(providedMac.toLowerCase(), expectedMac.toLowerCase());
 }
@@ -352,13 +391,17 @@ export function inspectPayloadForMaliciousPatterns(
   }
 
   if (typeof payload === 'string') {
-    // Allow data:image/* base64 strings up to 4MB for verified avatar and campaign logo uploads, cap all other strings at 8192 chars
     const lowerField = fieldPath.toLowerCase();
-    const isDataImage =
-      (lowerField.includes('avatar') ||
-        lowerField.includes('logo') ||
-        lowerField.includes('dataurl')) &&
-      payload.startsWith('data:image/');
+    const isImageField =
+      lowerField.includes('avatar') ||
+      lowerField.includes('logo') ||
+      lowerField.includes('dataurl');
+    const dataImageMatch = isImageField
+      ? /^data:image\/(png|jpe?g|webp|gif|svg\+xml);base64,([A-Za-z0-9+/=\s]+)$/i.exec(
+          payload
+        )
+      : null;
+    const isDataImage = Boolean(dataImageMatch);
     const maxLen = isDataImage ? 4_200_000 : 8192;
 
     if (payload.length > maxLen) {
@@ -379,38 +422,64 @@ export function inspectPayloadForMaliciousPatterns(
       };
     }
 
-    if (!isDataImage) {
-      for (const regex of SQL_INJECTION_PATTERNS) {
-        if (regex.test(payload)) {
-          return {
-            safe: false,
-            threatCategory: 'sqli',
-            matchedField: fieldPath,
-            reason: `SQL Injection signature detected in '${fieldPath}' and blocked by WAF.`,
-          };
-        }
-      }
-
-      for (const regex of XSS_INJECTION_PATTERNS) {
-        if (regex.test(payload)) {
+    if (dataImageMatch) {
+      const subtype = dataImageMatch[1].toLowerCase();
+      if (subtype === 'svg+xml') {
+        const decodedSvg = Buffer.from(
+          dataImageMatch[2].replace(/\s+/g, ''),
+          'base64'
+        ).toString('utf8');
+        if (
+          /<\s*(?:script|foreignObject|iframe|object|embed|animate|set)\b/i.test(
+            decodedSvg
+          ) ||
+          /\bon[a-z]+\s*=/i.test(decodedSvg) ||
+          /javascript\s*:/i.test(decodedSvg) ||
+          /\b(?:href|xlink:href)\s*=\s*['"]?\s*(?:https?:|data:|javascript:)/i.test(
+            decodedSvg
+          )
+        ) {
           return {
             safe: false,
             threatCategory: 'xss',
             matchedField: fieldPath,
-            reason: `Cross-Site Scripting (XSS) signature detected in '${fieldPath}' and blocked by WAF.`,
+            reason: `Active script/event content inside SVG data URI at '${fieldPath}' blocked by WAF.`,
           };
         }
       }
+      return { safe: true, threatCategory: null, matchedField: null, reason: null };
+    }
 
-      for (const regex of CMD_INJECTION_PATTERNS) {
-        if (regex.test(payload)) {
-          return {
-            safe: false,
-            threatCategory: 'cmdi',
-            matchedField: fieldPath,
-            reason: `Command / Path Traversal injection detected in '${fieldPath}' and blocked by WAF.`,
-          };
-        }
+    for (const regex of SQL_INJECTION_PATTERNS) {
+      if (regex.test(payload)) {
+        return {
+          safe: false,
+          threatCategory: 'sqli',
+          matchedField: fieldPath,
+          reason: `SQL Injection signature detected in '${fieldPath}' and blocked by WAF.`,
+        };
+      }
+    }
+
+    for (const regex of XSS_INJECTION_PATTERNS) {
+      if (regex.test(payload)) {
+        return {
+          safe: false,
+          threatCategory: 'xss',
+          matchedField: fieldPath,
+          reason: `Cross-Site Scripting (XSS) signature detected in '${fieldPath}' and blocked by WAF.`,
+        };
+      }
+    }
+
+    for (const regex of CMD_INJECTION_PATTERNS) {
+      if (regex.test(payload)) {
+        return {
+          safe: false,
+          threatCategory: 'cmdi',
+          matchedField: fieldPath,
+          reason: `Command / Path Traversal injection detected in '${fieldPath}' and blocked by WAF.`,
+        };
       }
     }
 
@@ -534,6 +603,25 @@ export interface RateLimitEvaluationResult {
  * Distributed rate limiter backed by Upstash Redis (@upstash/ratelimit).
  * Throws UpstashConfigurationError if Redis env vars are missing — never silently falls back to memory.
  */
+const FALLBACK_RATE_LIMIT_MAX_KEYS = 4096;
+const fallbackRateLimitState: Record<string, SlidingWindowEntry> = {};
+
+function pruneFallbackRateLimitState(nowMs: number): void {
+  const keys = Object.keys(fallbackRateLimitState);
+  if (keys.length < FALLBACK_RATE_LIMIT_MAX_KEYS) return;
+  for (const k of keys) {
+    const entry = fallbackRateLimitState[k];
+    if (
+      !entry ||
+      (entry.quarantinedUntilMs <= nowMs &&
+        (entry.timestamps.length === 0 ||
+          entry.timestamps[entry.timestamps.length - 1] < nowMs - 120_000))
+    ) {
+      delete fallbackRateLimitState[k];
+    }
+  }
+}
+
 export async function enforceUpstashDistributedRateLimit(
   clientIp: string,
   bucket: UpstashRateLimitBucket
@@ -560,9 +648,13 @@ export async function enforceUpstashDistributedRateLimit(
         : `Rate limit exceeded for '${bucket}' (${res.limit} requests per window). Retry after ${res.retryAfterSeconds}s.`,
     };
   } catch {
+    const nowMs = Date.now();
+    pruneFallbackRateLimitState(nowMs);
     return evaluateRateLimitAndDdosShield(
       clientIp || '0.0.0.0',
-      mappedBucket
+      mappedBucket,
+      nowMs,
+      fallbackRateLimitState
     );
   }
 }

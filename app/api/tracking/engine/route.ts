@@ -412,6 +412,14 @@ export async function GET(req: NextRequest) {
       sp.get('protocol') || sp.get('method') || 'GET'
     );
     const enforceIpParam = sp.get('enforce_ip');
+    let enforceIpWhitelist: boolean | undefined =
+      enforceIpParam === '1' ? true : undefined;
+    if (enforceIpParam === '0') {
+      const adminSession = await verifyRequestSession(req);
+      if (adminSession) {
+        enforceIpWhitelist = false;
+      }
+    }
     const postbackResult = await processTrackingPostbackIngestion({
       protocol,
       mode: (sp.get('mode') as 'simulation' | 'production') || 'production',
@@ -476,12 +484,7 @@ export async function GET(req: NextRequest) {
         sp.get('time') ||
         sp.get('datetime') ||
         undefined,
-      enforceIpWhitelist:
-        enforceIpParam === '1'
-          ? true
-          : enforceIpParam === '0'
-            ? false
-            : undefined,
+      enforceIpWhitelist,
       providedSignature:
         sp.get('sig') ||
         sp.get('signature') ||
@@ -580,6 +583,15 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const wantsPrivilegedOverride =
+      Boolean(body.sourceIp) ||
+      (action === 'click' && Boolean(body.ip)) ||
+      (action === 'submission' && Boolean(body.ipAddress)) ||
+      body.enforceIpWhitelist === false;
+    const adminSession = wantsPrivilegedOverride
+      ? await verifyRequestSession(req)
+      : null;
+
     if (action === 'click') {
       const clickResult = await processTrackingClickIngestion({
         campaignId: String(body.campaignId || body.campaign_id || 'CMP-8492'),
@@ -588,7 +600,7 @@ export async function POST(req: NextRequest) {
         upiId: body.upiId ? String(body.upiId) : undefined,
         subId: body.subId ? String(body.subId) : undefined,
         source: body.source ? String(body.source) : undefined,
-        ip: body.ip ? String(body.ip) : meta.ip,
+        ip: adminSession && body.ip ? String(body.ip) : meta.ip,
         userAgent: meta.userAgent,
         country: body.country ? String(body.country) : meta.country,
       });
@@ -618,7 +630,8 @@ export async function POST(req: NextRequest) {
         subId: body.subId ? String(body.subId) : undefined,
         clickId: body.clickId ? String(body.clickId) : undefined,
         userData: body.userData,
-        ipAddress: body.ipAddress ? String(body.ipAddress) : meta.ip,
+        ipAddress:
+          adminSession && body.ipAddress ? String(body.ipAddress) : meta.ip,
         userAgent: meta.userAgent,
       });
       return NextResponse.json(
@@ -777,7 +790,7 @@ export async function POST(req: NextRequest) {
         body.callbackUrl || body.callback_url
           ? String(body.callbackUrl || body.callback_url)
           : undefined,
-      ip: body.sourceIp ? String(body.sourceIp) : meta.ip,
+      ip: adminSession && body.sourceIp ? String(body.sourceIp) : meta.ip,
       clientIp:
         body.clientIp || body.client_ip || body.click_ip || body.ip
           ? String(body.clientIp || body.client_ip || body.click_ip || body.ip)
@@ -791,9 +804,11 @@ export async function POST(req: NextRequest) {
         body.time ??
         body.datetime,
       enforceIpWhitelist:
-        typeof body.enforceIpWhitelist === 'boolean'
-          ? body.enforceIpWhitelist
-          : undefined,
+        body.enforceIpWhitelist === true
+          ? true
+          : body.enforceIpWhitelist === false && adminSession
+            ? false
+            : undefined,
       providedSignature:
         typeof body.signature === 'string'
           ? body.signature

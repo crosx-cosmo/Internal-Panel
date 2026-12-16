@@ -75,6 +75,11 @@ export function getSupabaseRuntimeTelemetry(): SupabaseRuntimeTelemetry {
   };
 }
 
+let cachedServerKey = '';
+let cachedServerClient: SupabaseClient | null = null;
+let cachedAuthKey = '';
+let cachedAuthClient: SupabaseClient | null = null;
+
 /**
  * Server-only Supabase client using SUPABASE_SERVICE_ROLE_KEY (or NEXT_PUBLIC_SUPABASE_ANON_KEY fallback).
  */
@@ -102,12 +107,17 @@ export function getSupabaseServerClient(): SupabaseClient | null {
     return null;
   }
 
-  return createClient(url, activeKey, {
-    auth: {
-      persistSession: false,
-      autoRefreshToken: false,
-    },
-  });
+  const cacheId = `${url}\0${activeKey}`;
+  if (!cachedServerClient || cachedServerKey !== cacheId) {
+    cachedServerClient = createClient(url, activeKey, {
+      auth: {
+        persistSession: false,
+        autoRefreshToken: false,
+      },
+    });
+    cachedServerKey = cacheId;
+  }
+  return cachedServerClient;
 }
 
 /**
@@ -139,11 +149,16 @@ export function getSupabaseAuthClient(): SupabaseClient | null {
     return null;
   }
 
-  return createClient(url, authKey, {
-    auth: {
-      persistSession: false,
-      autoRefreshToken: false,
-      detectSessionInUrl: false,
-    },
-  });
+  const cacheId = `${url}\0${authKey}`;
+  if (!cachedAuthClient || cachedAuthKey !== cacheId) {
+    cachedAuthClient = createClient(url, authKey, {
+      auth: {
+        persistSession: false,
+        autoRefreshToken: false,
+        detectSessionInUrl: false,
+      },
+    });
+    cachedAuthKey = cacheId;
+  }
+  return cachedAuthClient;
 }

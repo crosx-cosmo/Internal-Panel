@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import type { NextRequest } from 'next/server';
 import { getSupabaseServerClient } from './supabase-server';
+import { clearAuthTelemetryInRedis } from './session-server';
 import {
   REDIS_CACHE_KEYS,
   getRedisCache,
@@ -82,6 +83,8 @@ import {
   isSameCampaignOrOffer,
   getCampaignEffectiveReferralPayoutInINR,
   buildAdvertiserRedirectUrl,
+  parseCompositeClickId,
+  buildCompositeClickId,
   deduplicateSubmissions,
   reconcileCampaignMetricsFromLedger,
   normalizePostbackStatusAlias,
@@ -420,6 +423,55 @@ async function upsertRowResilient(
   }
 }
 
+/**
+ * Bulk-batched resilient Supabase upsert:
+ * 1. Sends chunks of up to 50 rows in a SINGLE HTTP round-trip (`supabase.from(table).upsert(chunk)`).
+ * 2. If a chunk fails (e.g. legacy schema column mismatch or secondary unique key collision),
+ *    automatically falls back to bounded-concurrency parallel `upsertRowResilient` calls.
+ * Eliminates O(N) sequential N+1 DB round-trips on CRM imports, status updates, and deletions.
+ */
+async function upsertRowsBatchResilient(
+  supabase: NonNullable<ReturnType<typeof getSupabaseServerClient>>,
+  table: string,
+  rows: Record<string, unknown>[],
+  options?: {
+    onConflict?: string;
+    secondaryUniqueKey?: string;
+    chunkSize?: number;
+    concurrency?: number;
+  }
+): Promise<void> {
+  if (!Array.isArray(rows) || rows.length === 0) return;
+  if (rows.length === 1) {
+    await upsertRowResilient(supabase, table, rows[0], options);
+    return;
+  }
+
+  const conflictCol = options?.onConflict || 'id';
+  const chunkSize = options?.chunkSize ?? 50;
+  const concurrency = options?.concurrency ?? 10;
+
+  for (let i = 0; i < rows.length; i += chunkSize) {
+    const chunk = rows.slice(i, i + chunkSize);
+    try {
+      const { error } = await supabase
+        .from(table)
+        .upsert(chunk, { onConflict: conflictCol });
+      if (!error) continue;
+    } catch {
+      // Fall through to per-row resilient fallback
+    }
+
+    for (let j = 0; j < chunk.length; j += concurrency) {
+      await Promise.allSettled(
+        chunk
+          .slice(j, j + concurrency)
+          .map((row) => upsertRowResilient(supabase, table, row, options))
+      );
+    }
+  }
+}
+
 function writeDiskOperationalVault(store: BackendOperationalStore): void {
   const hasSupabase = Boolean(getSupabaseServerClient());
   // Only refresh slim public catalog in-memory cache (for fast public offer/tracker pages).
@@ -548,6 +600,10 @@ function mapRowToCampaign(row: Record<string, unknown>): CampaignRecord {
     currency: (row.currency as SupportedCurrency) || 'INR',
     exchangeRateToInr: Number(row.exchange_rate_to_inr ?? 1),
     payableEventId: String(row.payable_event_id || 'kyc_approved'),
+    leadEventId:
+      typeof row.lead_event_id === 'string' && row.lead_event_id.trim()
+        ? row.lead_event_id.trim()
+        : undefined,
     conversionCondition: 'Verified Payable Event',
     dailyCap: Number(row.daily_cap ?? 500),
     advancedOptions:
@@ -1067,6 +1123,8 @@ export async function loadBackendStoreFromSupabase(
             rawCategory === 'Editorial Studio' ||
             rawCategory === 'Cobalt FinTech' ||
             rawCategory === 'Obsidian Neon' ||
+            rawCategory === 'Midnight Beam' ||
+            rawCategory === 'Violet Prism' ||
             rawCategory === 'Aurora Glass'
               ? rawCategory
               : 'Aurora Glass'
@@ -1301,7 +1359,7 @@ export async function persistActivityLogToSupabase(
   contextStore?: BackendOperationalStore
 ): Promise<void> {
   const item: ActivityLogItem = {
-    id: `ACT-${Date.now()}-${Math.floor(100 + Math.random() * 899)}`,
+    id: `ACT-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
     actor,
     action,
     target,
@@ -1334,7 +1392,7 @@ async function persistTrackingTelemetryToSupabase(
   options?: { persistToDiskVault?: boolean }
 ): Promise<void> {
   const logItem: TrackingEngineTelemetryLog = {
-    id: `TRK-LOG-${Date.now()}-${Math.floor(100 + Math.random() * 899)}`,
+    id: `TRK-LOG-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
     timestamp: new Date().toISOString(),
     ...entry,
   };
@@ -1382,7 +1440,7 @@ async function persistReportSnapshotToSupabase(
   if (!supabase) return;
   try {
     await supabase.from('reports_snapshots').insert({
-      id: `RPT-${Date.now()}-${Math.floor(100 + Math.random() * 899)}`,
+      id: `RPT-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
       report_type: reportType,
       campaign_id: campaignId,
       reference_id: referenceId,
@@ -1548,7 +1606,11 @@ export function validateSafeOutboundCallbackUrl(rawUrl: string): {
       '127.0.0.0/8',
       '169.254.0.0/16',
       '172.16.0.0/12',
+      '192.0.0.0/24',
       '192.168.0.0/16',
+      '198.18.0.0/15',
+      '224.0.0.0/4',
+      '240.0.0.0/4',
     ];
     for (const cidr of blockedRanges) {
       if (isIpMatchingCidrOrExact(bareHost, cidr)) {
@@ -1571,7 +1633,10 @@ export function validateSafeOutboundCallbackUrl(rawUrl: string): {
       '::ffff:127.0.0.0/104',
       '::ffff:169.254.0.0/112',
       '::ffff:172.16.0.0/108',
+      '::ffff:192.0.0.0/120',
       '::ffff:192.168.0.0/112',
+      '::ffff:198.18.0.0/111',
+      '::ffff:224.0.0.0/100',
     ];
     for (const cidr of blockedV6Ranges) {
       if (isIpMatchingCidrOrExact(bareHost, cidr)) {
@@ -1990,6 +2055,8 @@ export async function processTrackingSubmissionIntake(
   statusCode: number;
   submission: SubmissionRecord | null;
   clickId: string | null;
+  subId?: string | null;
+  redirectUrl?: string | null;
   normalizedUpi: string | null;
   errors: string[];
 }> {
@@ -2030,6 +2097,8 @@ export async function processTrackingSubmissionIntake(
       statusCode: 403,
       submission: null,
       clickId: null,
+      subId: null,
+      redirectUrl: null,
       normalizedUpi: null,
       errors: [wafCheck.reason || 'Malicious submission blocked by WAF.'],
     };
@@ -2050,7 +2119,9 @@ export async function processTrackingSubmissionIntake(
 
   let normalizedUpi: string | null = null;
   if (input.upiId && input.upiId.trim()) {
-    const upiCheck = validateAndNormalizeUpiId(input.upiId);
+    const rawBaseUpi =
+      parseCompositeClickId(input.upiId.trim()).baseUpi || input.upiId.trim();
+    const upiCheck = validateAndNormalizeUpiId(rawBaseUpi);
     if (!upiCheck.valid) {
       errors.push(upiCheck.error || 'Invalid UPI ID format.');
     } else {
@@ -2106,85 +2177,223 @@ export async function processTrackingSubmissionIntake(
       statusCode: 400,
       submission: null,
       clickId: null,
+      subId: null,
+      redirectUrl: null,
       normalizedUpi: null,
       errors,
     };
   }
 
-  let resolvedClickId = (input.clickId || '').trim();
-  if (!resolvedClickId || resolvedClickId === '—') {
-    const clickResult = await processTrackingClickIngestion(
-      {
-        campaignId: campaign.id,
-        upiId: normalizedUpi || undefined,
-        subId: input.subId || 'SUBM-INTAKE',
-        ip: input.ipAddress,
-        userAgent: input.userAgent,
-      },
-      store
-    );
-    resolvedClickId = clickResult.click?.clickId || `cx_clk_${Date.now()}`;
+  // Server-side authoritative Referrer UPI lookup so outbound `sub1` ({x}) carries
+  // the Referrer's human-readable UPI ID (enabling manual CSV mapping from advertiser panel
+  // if CrosX is ever offline) without exposing raw Referrer PII in public page HTML.
+  let resolvedReferrerUpi = String(
+    input.userData?.referrer_upi || input.userData?.referrerUpi || ''
+  )
+    .trim()
+    .toLowerCase();
+  const lookupRefCode = (input.referralId || input.subId || '').trim().toLowerCase();
+  if (!resolvedReferrerUpi && lookupRefCode && lookupRefCode !== 'direct' && lookupRefCode !== 'direct_s2s') {
+    for (const trk of store.trackers) {
+      if (!trk.postbackCallbackUrl?.startsWith('crosx-refsplit://')) continue;
+      try {
+        const rawJson = decodeURIComponent(
+          trk.postbackCallbackUrl.replace('crosx-refsplit://', '')
+        );
+        const parsed = JSON.parse(rawJson) as {
+          shortCode?: string;
+          referralId?: string;
+          referrerUpi?: string;
+        };
+        if (
+          parsed.shortCode?.toLowerCase() === lookupRefCode ||
+          parsed.referralId?.toLowerCase() === lookupRefCode
+        ) {
+          if (parsed.referrerUpi && parsed.referrerUpi.includes('@')) {
+            resolvedReferrerUpi = parsed.referrerUpi.trim().toLowerCase();
+            break;
+          }
+        }
+      } catch {
+        // ignore malformed metadata
+      }
+    }
+  }
+  if (resolvedReferrerUpi && !validateAndNormalizeUpiId(resolvedReferrerUpi).valid) {
+    resolvedReferrerUpi = '';
   }
 
-  // Permanent per-user per-campaign deduplication guard:
-  // Repeat submissions from the same user (same UPI, clickId, email, or phone) on the same campaign
-  // NEVER create duplicate rows or inflate submission counts.
-  const normalizedClickLower = resolvedClickId.toLowerCase();
+  const effectiveSubId =
+    resolvedReferrerUpi ||
+    (input.subId && input.subId.trim() && input.subId.trim() !== '—'
+      ? input.subId.trim()
+      : 'direct');
+
+  // Hybrid Suffix Multi-Submission Guard:
+  // - Same UPI + SAME IP on the same campaign -> deduplicate accidental double-click/refresh.
+  // - Same UPI + NEW/DIFFERENT IP on the same campaign -> allow new entry with incremental suffix
+  //   (UserUPI__1, UserUPI__2, UserUPI__3...) so multi-account/CPR users track & convert cleanly
+  //   while remaining 100% human-readable on the advertiser's panel.
+  const incomingNormalizedIp = normalizeClientIp(input.ipAddress);
+  const explicitClickInput = (input.clickId || '').trim();
+  const explicitClickLower = explicitClickInput.toLowerCase();
   const normalizedLeadEmail = (input.leadEmail || '').trim().toLowerCase();
   const normalizedPhone = (input.mobileNumber || '').replace(/\D/g, '').trim();
-  const existingDuplicate = store.submissions.find((existing) => {
-    if (existing.campaignId !== campaign.id) return false;
-    const existingUpi = String(existing.userData?.upi_id || '')
-      .trim()
-      .toLowerCase();
-    const existingClick = (existing.clickId || '').trim().toLowerCase();
-    const existingEmail = (existing.leadEmail || '').trim().toLowerCase();
-    const existingPhone = String(
-      existing.userData?.phone_mobile ||
-        existing.userData?.mobile ||
-        existing.userData?.phone ||
-        ''
-    )
-      .replace(/\D/g, '')
-      .trim();
 
-    if (normalizedUpi && existingUpi && existingUpi === normalizedUpi) {
-      return true;
-    }
+  // Single-pass O(S) scan across campaign submissions: collects same-UPI entries,
+  // checks same-IP duplicates, and builds the exact Click ID collision Set in one loop.
+  const sameUpiSubs: SubmissionRecord[] = [];
+  const existingClickSet = new Set<string>();
+  let existingDuplicate: SubmissionRecord | undefined;
+
+  for (let i = 0; i < store.submissions.length; i++) {
+    const existing = store.submissions[i];
+    if (existing.campaignId !== campaign.id) continue;
+
+    const existingClick = (existing.clickId || '').trim().toLowerCase();
+    if (existingClick) existingClickSet.add(existingClick);
+
+    const existingUpi = parseCompositeClickId(
+      String(existing.userData?.upi_id || '').trim().toLowerCase()
+    ).baseUpi;
+    const existingClickBase = parseCompositeClickId(existing.clickId).baseUpi;
+
     if (
-      normalizedClickLower &&
-      normalizedClickLower !== '—' &&
-      existingClick === normalizedClickLower
+      normalizedUpi &&
+      (existingUpi === normalizedUpi || existingClickBase === normalizedUpi)
     ) {
-      return true;
+      sameUpiSubs.push(existing);
     }
+
+    if (existingDuplicate) continue;
+
+    const existingIp = normalizeClientIp(existing.ipAddress);
+    const sameIp = Boolean(
+      incomingNormalizedIp &&
+        incomingNormalizedIp !== '0.0.0.0' &&
+        existingIp &&
+        existingIp !== '0.0.0.0' &&
+        existingIp === incomingNormalizedIp
+    );
+    const ipUnknown =
+      !incomingNormalizedIp ||
+      incomingNormalizedIp === '0.0.0.0' ||
+      !existingIp ||
+      existingIp === '0.0.0.0';
+
+    if (normalizedUpi && existingUpi === normalizedUpi) {
+      // Deduplicate ONLY when the same IP repeats the submission (or when IP is completely unknown)
+      if (sameIp || ipUnknown) existingDuplicate = existing;
+      continue;
+    }
+
     if (
+      !normalizedUpi &&
+      explicitClickLower &&
+      explicitClickLower !== '—' &&
+      existingClick === explicitClickLower
+    ) {
+      existingDuplicate = existing;
+      continue;
+    }
+
+    if (
+      !normalizedUpi &&
       normalizedLeadEmail &&
       normalizedLeadEmail !== 'unknown@lead.local' &&
       normalizedLeadEmail !== 'applicant@crosx.in' &&
-      existingEmail === normalizedLeadEmail
+      (existing.leadEmail || '').trim().toLowerCase() === normalizedLeadEmail &&
+      (sameIp || ipUnknown)
     ) {
-      return true;
+      existingDuplicate = existing;
+      continue;
     }
-    if (
-      normalizedPhone.length >= 7 &&
-      existingPhone.length >= 7 &&
-      existingPhone === normalizedPhone
-    ) {
-      return true;
+
+    if (!normalizedUpi && normalizedPhone.length >= 7 && (sameIp || ipUnknown)) {
+      const existingPhone = String(
+        existing.userData?.phone_mobile ||
+          existing.userData?.mobile ||
+          existing.userData?.phone ||
+          ''
+      )
+        .replace(/\D/g, '')
+        .trim();
+      if (existingPhone.length >= 7 && existingPhone === normalizedPhone) {
+        existingDuplicate = existing;
+      }
     }
-    return false;
-  });
+  }
 
   if (existingDuplicate) {
+    const dupRedirectUrl = buildAdvertiserRedirectUrl(
+      campaign,
+      existingDuplicate.clickId,
+      existingDuplicate.subId || effectiveSubId
+    );
     return {
       ok: true,
       statusCode: 200,
       submission: existingDuplicate,
       clickId: existingDuplicate.clickId,
+      subId: existingDuplicate.subId || effectiveSubId,
+      redirectUrl: dupRedirectUrl,
       normalizedUpi,
       errors: [],
     };
+  }
+
+  // Allocate deterministic hybrid composite Click ID (UserUPI__1, UserUPI__2, ...) when UPI is provided
+  let resolvedClickId = explicitClickInput;
+  if (normalizedUpi) {
+    const explicitParsed = parseCompositeClickId(explicitClickInput);
+    if (
+      explicitParsed.isComposite &&
+      explicitParsed.baseUpi === normalizedUpi &&
+      !existingClickSet.has(explicitClickLower)
+    ) {
+      resolvedClickId = explicitClickInput.toLowerCase();
+    } else {
+      let maxSeq = 0;
+      for (const sub of sameUpiSubs) {
+        const parsed = parseCompositeClickId(sub.clickId);
+        if (parsed.sequence && parsed.sequence > maxSeq) {
+          maxSeq = parsed.sequence;
+        } else {
+          maxSeq = Math.max(maxSeq, 1);
+        }
+      }
+      let nextSeq = sameUpiSubs.length === 0 ? 1 : Math.max(maxSeq, sameUpiSubs.length) + 1;
+      resolvedClickId = buildCompositeClickId(normalizedUpi, nextSeq);
+      while (existingClickSet.has(resolvedClickId.toLowerCase())) {
+        nextSeq += 1;
+        resolvedClickId = buildCompositeClickId(normalizedUpi, nextSeq);
+      }
+    }
+  }
+
+  // Ensure an attributed ClickRecord exists for this exact resolvedClickId
+  const existingClickRecord = resolvedClickId
+    ? store.clicks.find(
+        (clk) =>
+          clk.campaignId === campaign.id &&
+          clk.clickId.toLowerCase() === resolvedClickId.toLowerCase()
+      )
+    : undefined;
+
+  if (!existingClickRecord) {
+    const clickResult = await processTrackingClickIngestion(
+      {
+        campaignId: campaign.id,
+        clickId: resolvedClickId || undefined,
+        upiId: resolvedClickId || normalizedUpi || undefined,
+        subId: effectiveSubId,
+        ip: input.ipAddress,
+        userAgent: input.userAgent,
+      },
+      store
+    );
+    resolvedClickId =
+      resolvedClickId || clickResult.click?.clickId || `cx_clk_${Date.now()}`;
   }
 
   const rawUa = input.userAgent || '';
@@ -2205,6 +2414,10 @@ export async function processTrackingSubmissionIntake(
   if (normalizedUpi) {
     mergedUserData.upi_id = normalizedUpi;
     mergedUserData.upi_hash = hashUpiId(normalizedUpi);
+    mergedUserData.composite_click_id = resolvedClickId;
+  }
+  if (resolvedReferrerUpi) {
+    mergedUserData.referrer_upi = resolvedReferrerUpi;
   }
 
   const summaryPairs = Object.entries(mergedUserData)
@@ -2223,7 +2436,9 @@ export async function processTrackingSubmissionIntake(
   const tpl = store.templates.find(
     (t) => t.id === (input.templateId || campaign.templateId)
   );
-  const matchedClick = store.clicks.find((clk) => clk.clickId === resolvedClickId);
+  const matchedClick = store.clicks.find(
+    (clk) => clk.clickId.toLowerCase() === resolvedClickId.toLowerCase()
+  );
 
   const newSub: SubmissionRecord = {
     id: `SUB-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
@@ -2232,11 +2447,11 @@ export async function processTrackingSubmissionIntake(
     campaignName: campaign.name,
     clickId: resolvedClickId,
     source: matchedClick?.source || 'direct_submission',
-    subId: (input.subId || 'SUB-DIR-01').trim(),
+    subId: effectiveSubId,
     leadEmail,
     userData: mergedUserData,
     referralId: input.referralId || null,
-    referralStatus: input.referralId ? 'pending' : 'none',
+    referralStatus: input.referralId || resolvedReferrerUpi ? 'pending' : 'none',
     templateId: tpl?.id || campaign.templateId || 'TPL-DEFAULT',
     templateName: tpl?.name || 'Standard Intake Schema',
     os,
@@ -2311,11 +2526,19 @@ export async function processTrackingSubmissionIntake(
   }
   await safeInvalidateRedisCaches();
 
+  const redirectUrl = buildAdvertiserRedirectUrl(
+    campaign,
+    resolvedClickId,
+    effectiveSubId
+  );
+
   return {
     ok: true,
     statusCode: 201,
     submission: newSub,
     clickId: resolvedClickId,
+    subId: effectiveSubId,
+    redirectUrl,
     normalizedUpi,
     errors: [],
   };
@@ -2416,7 +2639,9 @@ export async function processReferralRegistration(
     };
   }
 
-  const referredCheck = validateAndNormalizeUpiId(input.referredUpi);
+  const baseReferredUpi =
+    parseCompositeClickId(input.referredUpi).baseUpi || input.referredUpi;
+  const referredCheck = validateAndNormalizeUpiId(baseReferredUpi);
   if (!referredCheck.valid) {
     return {
       ok: false,
@@ -2625,52 +2850,52 @@ export async function processTrackingPostbackIngestion(
   // 3. Unconverted submission matching clickId (+ subId if present)
   // 4. Most recent matching submission / click
   const clickLookupKey = (cleanClickId || cleanUpiId).toLowerCase();
+  const clickLookupBaseUpi = parseCompositeClickId(clickLookupKey).baseUpi;
   const cleanSubIdLower = cleanSubId.toLowerCase();
 
-  const claimedSubmissionIdsPre = new Set(
-    store.conversions
-      .filter(
-        (c) =>
-          (c.status || '').toLowerCase() === 'approved' && Boolean(c.submissionId)
-      )
-      .map((c) => c.submissionId as string)
-  );
-  const convertedCampClickKeysPre = new Set(
-    store.conversions
-      .filter((c) => (c.status || '').toLowerCase() === 'approved')
-      .map(
-        (c) =>
-          `${(c.campaignId || '').toLowerCase()}::${(c.clickId || '').toLowerCase()}`
-      )
-  );
+  const claimedSubmissionIdsPre = new Set<string>();
+  const convertedCampClickKeysPre = new Set<string>();
+  for (const c of store.conversions) {
+    if ((c.status || '').toLowerCase() !== 'approved') continue;
+    if (c.submissionId) claimedSubmissionIdsPre.add(c.submissionId);
+    convertedCampClickKeysPre.add(
+      `${(c.campaignId || '').toLowerCase()}::${(c.clickId || '').toLowerCase()}`
+    );
+  }
+
+  const campaignByIdLower = new Map<string, CampaignRecord>();
+  const campaignByOfferIdLower = new Map<string, CampaignRecord>();
+  for (const camp of store.campaigns) {
+    const campIdLow = camp.id.toLowerCase();
+    if (!campaignByIdLower.has(campIdLow)) campaignByIdLower.set(campIdLow, camp);
+    const offerIdLow = camp.offerId.toLowerCase();
+    if (offerIdLow && !campaignByOfferIdLower.has(offerIdLow)) {
+      campaignByOfferIdLower.set(offerIdLow, camp);
+    }
+  }
 
   const explicitCampMatch = cleanCampaignId
-    ? store.campaigns.find(
-        (c) => c.id.toLowerCase() === cleanCampaignId.toLowerCase()
-      )
+    ? campaignByIdLower.get(cleanCampaignId.toLowerCase())
     : undefined;
 
   const internalOfferCampMatch = cleanOfferId
-    ? store.campaigns.find(
-        (c) => c.offerId.toLowerCase() === cleanOfferId.toLowerCase()
-      )
+    ? campaignByOfferIdLower.get(cleanOfferId.toLowerCase())
     : undefined;
 
-  const externalOfferUrlCampMatch =
-    !internalOfferCampMatch && cleanOfferId
-      ? store.campaigns.find((c) => {
-          const urls = [c.trackingUrl].filter(Boolean);
-          const escapedOffer = cleanOfferId.replace(
-            /[.*+?^${}()|[\]\\]/g,
-            '\\$&'
-          );
-          const boundaryPattern = new RegExp(
-            `(?:[?&](?:offer_id|camp_id|o|oid|campaign_id|cid|offer)=|/)${escapedOffer}(?:[&/#?]|$)`,
-            'i'
-          );
-          return urls.some((u) => boundaryPattern.test(String(u)));
-        })
-      : undefined;
+  let externalOfferUrlCampMatch: CampaignRecord | undefined;
+  if (!internalOfferCampMatch && cleanOfferId) {
+    const escapedOffer = cleanOfferId.replace(
+      /[.*+?^${}()|[\]\\]/g,
+      '\\$&'
+    );
+    const boundaryPattern = new RegExp(
+      `(?:[?&](?:offer_id|camp_id|o|oid|campaign_id|cid|offer)=|/)${escapedOffer}(?:[&/#?]|$)`,
+      'i'
+    );
+    externalOfferUrlCampMatch = store.campaigns.find(
+      (c) => Boolean(c.trackingUrl) && boundaryPattern.test(String(c.trackingUrl))
+    );
+  }
 
   const preferredCampIdLower = (
     explicitCampMatch?.id ||
@@ -2679,73 +2904,106 @@ export async function processTrackingPostbackIngestion(
     ''
   ).toLowerCase();
 
-  const matchingSubmissions = clickLookupKey
-    ? store.submissions.filter(
-        (sub) =>
-          (sub.clickId !== '—' && sub.clickId.toLowerCase() === clickLookupKey) ||
-          (sub.userData?.upi_id &&
-            String(sub.userData.upi_id).trim().toLowerCase() === clickLookupKey)
-      )
-    : [];
+  let matchedSubmissionRecord: SubmissionRecord | undefined;
+  let bestSubmissionScore = -1;
+  let bestSubmissionTs = -Infinity;
+  const checkSubIdMatch =
+    Boolean(cleanSubIdLower) &&
+    cleanSubIdLower !== 'direct' &&
+    cleanSubIdLower !== 'direct_s2s';
 
-  const scoreSubmissionCandidate = (sub: SubmissionRecord): number => {
-    let score = 0;
-    if (
-      preferredCampIdLower &&
-      sub.campaignId.toLowerCase() === preferredCampIdLower
-    ) {
-      score += 100;
-    }
-    const isAlreadyConverted =
-      claimedSubmissionIdsPre.has(sub.id) ||
-      convertedCampClickKeysPre.has(
-        `${sub.campaignId.toLowerCase()}::${clickLookupKey}`
-      );
-    if (!isAlreadyConverted) {
-      score += 50;
-    }
-    if (
-      cleanSubIdLower &&
-      cleanSubIdLower !== 'direct' &&
-      cleanSubIdLower !== 'direct_s2s' &&
-      ((sub.subId && sub.subId.toLowerCase() === cleanSubIdLower) ||
-        (sub.referralId && sub.referralId.toLowerCase() === cleanSubIdLower))
-    ) {
-      score += 30;
-    }
-    return score;
-  };
+  if (clickLookupKey) {
+    for (const sub of store.submissions) {
+      const subClickLower = (sub.clickId || '').trim().toLowerCase();
+      const exactClickMatch =
+        subClickLower.length > 0 &&
+        subClickLower !== '—' &&
+        subClickLower === clickLookupKey;
+      const subClickBase = exactClickMatch
+        ? clickLookupBaseUpi
+        : parseCompositeClickId(subClickLower).baseUpi;
+      const subUpiBase = sub.userData?.upi_id
+        ? parseCompositeClickId(String(sub.userData.upi_id).trim().toLowerCase())
+            .baseUpi
+        : '';
+      const baseUpiMatch =
+        clickLookupBaseUpi.length > 0 &&
+        (subClickBase === clickLookupBaseUpi ||
+          subUpiBase === clickLookupBaseUpi);
 
-  const matchedSubmissionRecord =
-    matchingSubmissions.length > 0
-      ? [...matchingSubmissions].sort((a, b) => {
-          const diff = scoreSubmissionCandidate(b) - scoreSubmissionCandidate(a);
-          if (diff !== 0) return diff;
-          return Date.parse(b.timestamp) - Date.parse(a.timestamp);
-        })[0]
-      : undefined;
+      if (!exactClickMatch && !baseUpiMatch) continue;
 
-  const matchedClickRecord = clickLookupKey
-    ? store.clicks.find(
-        (clk) =>
-          clk.clickId.toLowerCase() === clickLookupKey &&
-          (!preferredCampIdLower ||
-            clk.campaignId.toLowerCase() === preferredCampIdLower)
-      ) ||
-      store.clicks.find((clk) => clk.clickId.toLowerCase() === clickLookupKey)
-    : undefined;
+      let score = exactClickMatch ? 200 : 0;
+      const subCampLow = sub.campaignId.toLowerCase();
+      if (preferredCampIdLower && subCampLow === preferredCampIdLower) {
+        score += 100;
+      }
+      const isAlreadyConverted =
+        claimedSubmissionIdsPre.has(sub.id) ||
+        convertedCampClickKeysPre.has(
+          `${subCampLow}::${subClickLower || clickLookupKey}`
+        );
+      if (!isAlreadyConverted) {
+        score += 50;
+      }
+      if (
+        checkSubIdMatch &&
+        ((sub.subId && sub.subId.toLowerCase() === cleanSubIdLower) ||
+          (sub.referralId && sub.referralId.toLowerCase() === cleanSubIdLower) ||
+          (sub.userData?.referrer_upi &&
+            String(sub.userData.referrer_upi).trim().toLowerCase() ===
+              cleanSubIdLower))
+      ) {
+        score += 30;
+      }
+
+      const subTs = Date.parse(sub.timestamp) || 0;
+      if (
+        !matchedSubmissionRecord ||
+        score > bestSubmissionScore ||
+        (score === bestSubmissionScore && subTs > bestSubmissionTs)
+      ) {
+        matchedSubmissionRecord = sub;
+        bestSubmissionScore = score;
+        bestSubmissionTs = subTs;
+      }
+    }
+  }
+
+  let matchedClickRecord: ClickRecord | undefined;
+  if (clickLookupKey) {
+    let fallbackExactClick: ClickRecord | undefined;
+    let fallbackBaseClick: ClickRecord | undefined;
+    for (const clk of store.clicks) {
+      const clkIdLow = clk.clickId.toLowerCase();
+      const matchesCamp =
+        !preferredCampIdLower ||
+        clk.campaignId.toLowerCase() === preferredCampIdLower;
+      if (clkIdLow === clickLookupKey) {
+        if (matchesCamp) {
+          matchedClickRecord = clk;
+          break;
+        }
+        if (!fallbackExactClick) fallbackExactClick = clk;
+      } else if (
+        !fallbackBaseClick &&
+        clickLookupBaseUpi.length > 0 &&
+        matchesCamp &&
+        parseCompositeClickId(clkIdLow).baseUpi === clickLookupBaseUpi
+      ) {
+        fallbackBaseClick = clk;
+      }
+    }
+    if (!matchedClickRecord) {
+      matchedClickRecord = fallbackExactClick || fallbackBaseClick;
+    }
+  }
 
   const subMatchedCamp = matchedSubmissionRecord
-    ? store.campaigns.find(
-        (c) =>
-          c.id.toLowerCase() === matchedSubmissionRecord.campaignId.toLowerCase()
-      )
+    ? campaignByIdLower.get(matchedSubmissionRecord.campaignId.toLowerCase())
     : undefined;
   const clickMatchedCamp = matchedClickRecord
-    ? store.campaigns.find(
-        (c) =>
-          c.id.toLowerCase() === matchedClickRecord.campaignId.toLowerCase()
-      )
+    ? campaignByIdLower.get(matchedClickRecord.campaignId.toLowerCase())
     : undefined;
 
   const matchedCamp =
@@ -3074,12 +3332,12 @@ export async function processTrackingPostbackIngestion(
       (clk) => clk.clickId.toLowerCase() === norm.clickId.toLowerCase()
     );
 
+    // STRICT Campaign-Configured Revenue: always pull from Campaign Creation's advertiserPayout (INR),
+    // never from client-supplied `&payout=` macro params.
     const resolvedAdvRevenueInr = isPayable
-      ? norm.advertiserPayoutInr > 0
-        ? norm.advertiserPayoutInr
-        : matchedCamp
-          ? getCampaignAdvertiserPayoutInINR(matchedCamp, store.settings.exchangeRates)
-          : norm.contractualPayoutInr
+      ? matchedCamp
+        ? getCampaignAdvertiserPayoutInINR(matchedCamp, store.settings.exchangeRates)
+        : norm.advertiserPayoutInr
       : 0;
 
     const convRecord: ConversionRecord = {
@@ -3131,54 +3389,55 @@ export async function processTrackingPostbackIngestion(
       );
 
       let targetUpiHash: string | null = null;
-      const candidateUpi =
+      const rawCandidateUpi =
         (input.upiId && input.upiId.trim()) ||
         (input.clickId && input.clickId.includes('@') ? input.clickId.trim() : '');
-      if (candidateUpi) {
-        const upiCheck = validateAndNormalizeUpiId(candidateUpi);
+      const candidateBaseUpi =
+        parseCompositeClickId(rawCandidateUpi).baseUpi || rawCandidateUpi;
+      if (candidateBaseUpi) {
+        const upiCheck = validateAndNormalizeUpiId(candidateBaseUpi);
         if (upiCheck.valid) {
           targetUpiHash = upiCheck.upiHash;
         }
       }
 
-      // Bind this conversion 1:1 to AT MOST ONE unclaimed submission (matched by Offer ID or Campaign ID)
-      for (const sub of store.submissions) {
-        if (alreadyClaimedSubmissionIds.has(sub.id)) continue;
-        const sameCampaign = isSameCampaignOrOffer(sub, convRecord);
-        const clickMatches =
+      const convClickLower = (convRecord.clickId || '').trim().toLowerCase();
+      const convClickBase = parseCompositeClickId(convClickLower).baseUpi;
+
+      // Bind this conversion 1:1 to AT MOST ONE unclaimed submission:
+      // Pass A: Exact Click ID match first (e.g. Amal@ptsbi__2 -> Submission #2)
+      let boundSub: SubmissionRecord | undefined = store.submissions.find((sub) => {
+        if (alreadyClaimedSubmissionIds.has(sub.id)) return false;
+        if (!isSameCampaignOrOffer(sub, convRecord)) return false;
+        return (
           sub.clickId !== '—' &&
-          sub.clickId.toLowerCase() === convRecord.clickId.toLowerCase();
-        const upiMatches =
-          sub.userData?.upi_id &&
-          (String(sub.userData.upi_id).toLowerCase() ===
-            convRecord.clickId.toLowerCase() ||
-            (candidateUpi &&
-              String(sub.userData.upi_id).toLowerCase() ===
-                candidateUpi.toLowerCase()));
-        if (sameCampaign && (clickMatches || upiMatches)) {
-          sub.status = 'verified';
-          convRecord.submissionId = sub.id;
-          matchedSubmission = sub;
-          matchedSubmissionId = sub.id;
-          break;
-        }
+          sub.clickId.trim().toLowerCase() === convClickLower
+        );
+      });
+
+      // Pass B: Base UPI fallback only when no exact Click ID submission matched
+      const fallbackBases = new Set(
+        [convClickBase, candidateBaseUpi]
+          .map((v) => (v || '').trim().toLowerCase())
+          .filter((v) => v.length > 0 && v !== '—')
+      );
+      if (!boundSub && fallbackBases.size > 0) {
+        boundSub = store.submissions.find((sub) => {
+          if (alreadyClaimedSubmissionIds.has(sub.id)) return false;
+          if (!isSameCampaignOrOffer(sub, convRecord)) return false;
+          const subUpiBase = parseCompositeClickId(
+            String(sub.userData?.upi_id || '').trim().toLowerCase()
+          ).baseUpi;
+          const subClickBase = parseCompositeClickId(sub.clickId).baseUpi;
+          return fallbackBases.has(subUpiBase) || fallbackBases.has(subClickBase);
+        });
       }
 
-      // Reconcile campaign totals from live approved PAYABLE conversion ledger
-      store.campaigns = reconcileCampaignMetricsFromLedger(
-        store.campaigns,
-        store.submissions,
-        store.conversions,
-        store.settings.exchangeRates
-      );
-      if (matchedCamp) {
-        const refreshed = store.campaigns.find((c) => c.id === matchedCamp.id);
-        if (refreshed) {
-          matchedCamp.conversions = refreshed.conversions;
-          matchedCamp.revenue = refreshed.revenue;
-          matchedCamp.payoutTotal = refreshed.payoutTotal;
-          matchedCamp.clicks = refreshed.clicks;
-        }
+      if (boundSub) {
+        boundSub.status = 'verified';
+        convRecord.submissionId = boundSub.id;
+        matchedSubmission = boundSub;
+        matchedSubmissionId = boundSub.id;
       }
 
       const normSubId = (convRecord.subId || '').trim().toLowerCase();
@@ -3201,7 +3460,8 @@ export async function processTrackingPostbackIngestion(
           normSubId !== 'direct' &&
           normSubId !== 'direct_s2s' &&
           (ref.referrerId.toLowerCase() === normSubId ||
-            ref.id.toLowerCase() === normSubId) &&
+            ref.id.toLowerCase() === normSubId ||
+            (ref.referrerUpi && ref.referrerUpi.trim().toLowerCase() === normSubId)) &&
           (!targetUpiHash ||
             !ref.referredUpiHash ||
             ref.referredUpiHash === targetUpiHash);
@@ -3210,7 +3470,9 @@ export async function processTrackingPostbackIngestion(
           matchedSubRefCode !== 'direct' &&
           matchedSubRefCode !== 'direct_s2s' &&
           (ref.referrerId.toLowerCase() === matchedSubRefCode ||
-            ref.id.toLowerCase() === matchedSubRefCode) &&
+            ref.id.toLowerCase() === matchedSubRefCode ||
+            (ref.referrerUpi &&
+              ref.referrerUpi.trim().toLowerCase() === matchedSubRefCode)) &&
           (!targetUpiHash ||
             !ref.referredUpiHash ||
             ref.referredUpiHash === targetUpiHash);
@@ -3234,6 +3496,23 @@ export async function processTrackingPostbackIngestion(
           trk.lastPingAt = 'Just now (verified 200 OK)';
           updatedTrackers.push(trk);
         }
+      }
+    }
+
+    // Reconcile campaign totals for EVERY delivered event (all non-rejected events count as conversions; revenue/payout stay payable-only)
+    store.campaigns = reconcileCampaignMetricsFromLedger(
+      store.campaigns,
+      store.submissions,
+      store.conversions,
+      store.settings.exchangeRates
+    );
+    if (matchedCamp) {
+      const refreshed = store.campaigns.find((c) => c.id === matchedCamp.id);
+      if (refreshed) {
+        matchedCamp.conversions = refreshed.conversions;
+        matchedCamp.revenue = refreshed.revenue;
+        matchedCamp.payoutTotal = refreshed.payoutTotal;
+        matchedCamp.clicks = refreshed.clicks;
       }
     }
   }
@@ -3443,10 +3722,13 @@ export async function processTrackingPostbackIngestion(
           { onConflict: 'id' }
         );
       }
-      for (const trk of updatedTrackers) {
-        await upsertRowResilient(supabase, 'trackers', mapTrackerToRow(trk), {
-          onConflict: 'id',
-        });
+      if (updatedTrackers.length > 0) {
+        await upsertRowsBatchResilient(
+          supabase,
+          'trackers',
+          updatedTrackers.map((trk) => mapTrackerToRow(trk)),
+          { onConflict: 'id' }
+        );
       }
       await persistReportSnapshotToSupabase(
         'conversion',
@@ -3740,6 +4022,8 @@ export async function getPublicCatalogSnapshot(
                 rawCategory === 'Editorial Studio' ||
                 rawCategory === 'Cobalt FinTech' ||
                 rawCategory === 'Obsidian Neon' ||
+                rawCategory === 'Midnight Beam' ||
+                rawCategory === 'Violet Prism' ||
                 rawCategory === 'Aurora Glass'
                   ? rawCategory
                   : 'Aurora Glass'
@@ -3879,7 +4163,7 @@ export async function getBackendStateSnapshot(
   return buildSnapshotFromStore(store);
 }
 
-function buildSnapshotFromStore(store: BackendOperationalStore) {
+export function buildSnapshotFromStore(store: BackendOperationalStore) {
   const dashboardKpis = calculateDashboardKPIs(
     store.campaigns,
     store.settings.exchangeRates,
@@ -3934,6 +4218,7 @@ export async function applyBackendStoreAction(
   statusCode: number;
   message: string;
   data?: unknown;
+  store?: BackendOperationalStore;
 }> {
   const actor =
     typeof actorOrStore === 'string'
@@ -3959,7 +4244,10 @@ export async function applyBackendStoreAction(
   if (result.ok && !contextStore) {
     writeDiskOperationalVault(store);
   }
-  return result;
+  return {
+    ...result,
+    store,
+  };
 }
 
 async function executeBackendStoreActionSwitch(
@@ -4002,7 +4290,6 @@ async function executeBackendStoreActionSwitch(
         c,
         ...store.campaigns.filter((item) => item.id !== c.id),
       ];
-      writeDiskOperationalVault(store);
       if (supabase) {
         const res = await upsertRowResilient(
           supabase,
@@ -4069,7 +4356,6 @@ async function executeBackendStoreActionSwitch(
             },
           } as CampaignRecord;
           store.campaigns.unshift(upserted);
-          writeDiskOperationalVault(store);
           if (supabase) {
             await upsertRowResilient(
               supabase,
@@ -4102,7 +4388,6 @@ async function executeBackendStoreActionSwitch(
         referralPayout: nextReferralPayout,
         advancedOptions: mergedAdvanced,
       });
-      writeDiskOperationalVault(store);
       if (supabase) {
         await upsertRowResilient(
           supabase,
@@ -4142,20 +4427,21 @@ async function executeBackendStoreActionSwitch(
       const ids = Array.isArray(payload.ids)
         ? (payload.ids as string[])
         : [String(payload.id || '')];
+      const idSet = new Set(ids);
       const status = payload.status as CampaignRecord['status'];
       const updatedRows: Record<string, unknown>[] = [];
       const updatedCampaigns: CampaignRecord[] = [];
       store.campaigns.forEach((c) => {
-        if (ids.includes(c.id)) {
+        if (idSet.has(c.id)) {
           c.status = status;
           updatedRows.push(mapCampaignToRow(c));
           updatedCampaigns.push(c);
         }
       });
       if (supabase && updatedRows.length > 0) {
-        for (const row of updatedRows) {
-          await upsertRowResilient(supabase, 'campaigns', row, { onConflict: 'id' });
-        }
+        await upsertRowsBatchResilient(supabase, 'campaigns', updatedRows, {
+          onConflict: 'id',
+        });
       }
       await persistActivityLogToSupabase(
         actor,
@@ -4164,19 +4450,23 @@ async function executeBackendStoreActionSwitch(
         'campaign',
         contextStore
       );
-      for (const camp of updatedCampaigns) {
-        await triggerOutboundWebhooksForStore(
-          store,
-          'campaign.status_changed',
-          {
-            campaignId: camp.id,
-            offerId: camp.offerId,
-            name: camp.name,
-            status: camp.status,
-            actor,
-            timestamp: new Date().toISOString(),
-          },
-          { campaignId: camp.id, contextStore }
+      if (updatedCampaigns.length > 0) {
+        await Promise.allSettled(
+          updatedCampaigns.map((camp) =>
+            triggerOutboundWebhooksForStore(
+              store,
+              'campaign.status_changed',
+              {
+                campaignId: camp.id,
+                offerId: camp.offerId,
+                name: camp.name,
+                status: camp.status,
+                actor,
+                timestamp: new Date().toISOString(),
+              },
+              { campaignId: camp.id, contextStore }
+            )
+          )
         );
       }
       await safeInvalidateRedisCaches();
@@ -4224,10 +4514,11 @@ async function executeBackendStoreActionSwitch(
       const ids = Array.isArray(payload.ids)
         ? (payload.ids as string[])
         : [String(payload.id || '')];
+      const idSet = new Set(ids);
       const status = payload.status as ReferralStatus;
       const rows: Record<string, unknown>[] = [];
       store.referrals.forEach((r) => {
-        if (ids.includes(r.id)) {
+        if (idSet.has(r.id)) {
           r.status = status;
           if (status === 'approved') {
             r.conversionCompleted = true;
@@ -4236,7 +4527,9 @@ async function executeBackendStoreActionSwitch(
         }
       });
       if (supabase && rows.length > 0) {
-        await supabase.from('referrals').upsert(rows);
+        await upsertRowsBatchResilient(supabase, 'referrals', rows, {
+          onConflict: 'id',
+        });
       }
       await persistActivityLogToSupabase(
         actor,
@@ -4329,16 +4622,19 @@ async function executeBackendStoreActionSwitch(
       const ids = Array.isArray(payload.ids)
         ? (payload.ids as string[])
         : [String(payload.id || '')];
+      const idSet = new Set(ids);
       const status = payload.status as SubmissionRecord['status'];
       const rows: Record<string, unknown>[] = [];
       store.submissions.forEach((s) => {
-        if (ids.includes(s.id)) {
+        if (idSet.has(s.id)) {
           s.status = status;
           rows.push(mapSubmissionToRow(s));
         }
       });
       if (supabase && rows.length > 0) {
-        await supabase.from('submissions').upsert(rows);
+        await upsertRowsBatchResilient(supabase, 'submissions', rows, {
+          onConflict: 'id',
+        });
       }
       await persistActivityLogToSupabase(
         actor,
@@ -4355,13 +4651,16 @@ async function executeBackendStoreActionSwitch(
       const ids = Array.isArray(payload.ids)
         ? (payload.ids as string[])
         : [String(payload.id || '')];
+      const idSet = new Set(ids);
       const status = payload.status as ConversionRecord['status'];
       const rows: Record<string, unknown>[] = [];
+      const touchedConversions: ConversionRecord[] = [];
       const affectedCampaignIds = new Set<string>();
       const affectedSubIds = new Set<string>();
       store.conversions.forEach((c) => {
-        if (ids.includes(c.id)) {
+        if (idSet.has(c.id)) {
           c.status = status;
+          touchedConversions.push(c);
           affectedCampaignIds.add(c.campaignId);
           if (c.submissionId) affectedSubIds.add(c.submissionId);
           rows.push(mapConversionToRow(c, c.submissionId || null));
@@ -4370,16 +4669,16 @@ async function executeBackendStoreActionSwitch(
 
       const updatedSubs: SubmissionRecord[] = [];
       if (status === 'chargeback' || status === 'pending') {
-        const activeApprovedSubIds = new Set(
-          store.conversions
-            .filter(
-              (c) =>
-                (c.status || '').toLowerCase() === 'approved' &&
-                c.isPayableEvent !== false &&
-                Boolean(c.submissionId)
-            )
-            .map((c) => c.submissionId as string)
-        );
+        const activeApprovedSubIds = new Set<string>();
+        for (const c of store.conversions) {
+          if (
+            (c.status || '').toLowerCase() === 'approved' &&
+            c.isPayableEvent !== false &&
+            c.submissionId
+          ) {
+            activeApprovedSubIds.add(c.submissionId);
+          }
+        }
         for (const sub of store.submissions) {
           if (
             affectedSubIds.has(sub.id) &&
@@ -4399,25 +4698,24 @@ async function executeBackendStoreActionSwitch(
         store.settings.exchangeRates
       );
       if (supabase && rows.length > 0) {
-        for (const row of rows) {
-          await upsertRowResilient(supabase, 'conversions', row, {
-            onConflict: 'id',
-            secondaryUniqueKey: 'conversion_id',
-          });
-        }
-        for (const sub of updatedSubs) {
-          await upsertRowResilient(supabase, 'submissions', mapSubmissionToRow(sub), {
-            onConflict: 'id',
-          });
-        }
         const updatedCamps = store.campaigns
           .filter((camp) => affectedCampaignIds.has(camp.id))
           .map((camp) => mapCampaignToRow(camp));
-        for (const campRow of updatedCamps) {
-          await upsertRowResilient(supabase, 'campaigns', campRow, {
+        await Promise.all([
+          upsertRowsBatchResilient(supabase, 'conversions', rows, {
             onConflict: 'id',
-          });
-        }
+            secondaryUniqueKey: 'conversion_id',
+          }),
+          upsertRowsBatchResilient(
+            supabase,
+            'submissions',
+            updatedSubs.map((sub) => mapSubmissionToRow(sub)),
+            { onConflict: 'id' }
+          ),
+          upsertRowsBatchResilient(supabase, 'campaigns', updatedCamps, {
+            onConflict: 'id',
+          }),
+        ]);
       }
       await persistActivityLogToSupabase(
         actor,
@@ -4426,37 +4724,38 @@ async function executeBackendStoreActionSwitch(
         'postback',
         contextStore
       );
-      if ((store.outboundWebhooks?.length ?? 0) > 0) {
+      if ((store.outboundWebhooks?.length ?? 0) > 0 && touchedConversions.length > 0) {
         const statusEventType: OutboundWebhookEventType =
           status === 'chargeback'
             ? 'conversion.rejected'
             : status === 'pending'
               ? 'conversion.pending'
               : 'conversion.approved';
-        const touched = store.conversions.filter((c) => ids.includes(c.id));
-        for (const conv of touched.slice(0, 20)) {
-          await triggerOutboundWebhooksForStore(
-            store,
-            statusEventType,
-            {
-              id: conv.id,
-              conversionId: conv.conversionId,
-              txnId: conv.txnId || conv.conversionId,
-              clickId: conv.clickId,
-              subId: conv.subId,
-              campaignId: conv.campaignId,
-              offerId: conv.offerId,
-              campaignName: conv.campaignName,
-              event: conv.eventType,
-              payout: conv.payout,
-              revenue: conv.revenue,
-              status: conv.status,
-              actor,
-              timestamp: new Date().toISOString(),
-            },
-            { campaignId: conv.campaignId, contextStore }
-          );
-        }
+        await Promise.allSettled(
+          touchedConversions.slice(0, 20).map((conv) =>
+            triggerOutboundWebhooksForStore(
+              store,
+              statusEventType,
+              {
+                id: conv.id,
+                conversionId: conv.conversionId,
+                txnId: conv.txnId || conv.conversionId,
+                clickId: conv.clickId,
+                subId: conv.subId,
+                campaignId: conv.campaignId,
+                offerId: conv.offerId,
+                campaignName: conv.campaignName,
+                event: conv.eventType,
+                payout: conv.payout,
+                revenue: conv.revenue,
+                status: conv.status,
+                actor,
+                timestamp: new Date().toISOString(),
+              },
+              { campaignId: conv.campaignId, contextStore }
+            )
+          )
+        );
       }
       await safeInvalidateRedisCaches();
       return { ok: true, statusCode: 200, message: 'Conversion updated.' };
@@ -4498,11 +4797,11 @@ async function executeBackendStoreActionSwitch(
           .from('conversions')
           .update({ submission_id: null })
           .in('submission_id', ids);
-        for (const conv of unlinkedConversions) {
-          await upsertRowResilient(
+        if (unlinkedConversions.length > 0) {
+          await upsertRowsBatchResilient(
             supabase,
             'conversions',
-            mapConversionToRow(conv, null),
+            unlinkedConversions.map((conv) => mapConversionToRow(conv, null)),
             { onConflict: 'id', secondaryUniqueKey: 'conversion_id' }
           );
         }
@@ -4520,9 +4819,9 @@ async function executeBackendStoreActionSwitch(
         const updatedCamps = store.campaigns
           .filter((camp) => affectedCampaignIds.has(camp.id))
           .map((camp) => mapCampaignToRow(camp));
-        for (const row of updatedCamps) {
-          await upsertRowResilient(supabase, 'campaigns', row, { onConflict: 'id' });
-        }
+        await upsertRowsBatchResilient(supabase, 'campaigns', updatedCamps, {
+          onConflict: 'id',
+        });
       }
       await persistActivityLogToSupabase(
         actor,
@@ -4548,26 +4847,27 @@ async function executeBackendStoreActionSwitch(
       if (ids.length === 0) {
         return { ok: false, statusCode: 400, message: 'No conversion IDs specified.' };
       }
+      const idSet = new Set(ids);
       const affectedCampaignIds = new Set<string>();
       const affectedSubIds = new Set<string>();
       store.conversions.forEach((c) => {
-        if (ids.includes(c.id)) {
+        if (idSet.has(c.id)) {
           affectedCampaignIds.add(c.campaignId);
           if (c.submissionId) affectedSubIds.add(c.submissionId);
         }
       });
-      store.conversions = store.conversions.filter((c) => !ids.includes(c.id));
+      store.conversions = store.conversions.filter((c) => !idSet.has(c.id));
 
-      const activeApprovedSubIds = new Set(
-        store.conversions
-          .filter(
-            (c) =>
-              (c.status || '').toLowerCase() === 'approved' &&
-              c.isPayableEvent !== false &&
-              Boolean(c.submissionId)
-          )
-          .map((c) => c.submissionId as string)
-      );
+      const activeApprovedSubIds = new Set<string>();
+      for (const c of store.conversions) {
+        if (
+          (c.status || '').toLowerCase() === 'approved' &&
+          c.isPayableEvent !== false &&
+          c.submissionId
+        ) {
+          activeApprovedSubIds.add(c.submissionId);
+        }
+      }
       const revertedSubs: SubmissionRecord[] = [];
       for (const sub of store.submissions) {
         if (
@@ -4598,17 +4898,20 @@ async function executeBackendStoreActionSwitch(
             message: `Failed to delete conversion(s) from database: ${deleteErr.message}`,
           };
         }
-        for (const sub of revertedSubs) {
-          await upsertRowResilient(supabase, 'submissions', mapSubmissionToRow(sub), {
-            onConflict: 'id',
-          });
-        }
         const updatedCamps = store.campaigns
           .filter((camp) => affectedCampaignIds.has(camp.id))
           .map((camp) => mapCampaignToRow(camp));
-        for (const row of updatedCamps) {
-          await upsertRowResilient(supabase, 'campaigns', row, { onConflict: 'id' });
-        }
+        await Promise.all([
+          upsertRowsBatchResilient(
+            supabase,
+            'submissions',
+            revertedSubs.map((sub) => mapSubmissionToRow(sub)),
+            { onConflict: 'id' }
+          ),
+          upsertRowsBatchResilient(supabase, 'campaigns', updatedCamps, {
+            onConflict: 'id',
+          }),
+        ]);
       }
       await persistActivityLogToSupabase(
         actor,
@@ -4902,38 +5205,37 @@ async function executeBackendStoreActionSwitch(
           ...createdConversions.map((c) => mapConversionToRow(c, c.submissionId)),
           ...updatedConversions.map((c) => mapConversionToRow(c, c.submissionId)),
         ];
-        for (const row of allConvRows) {
-          await upsertRowResilient(supabase, 'conversions', row, {
-            onConflict: 'id',
-            secondaryUniqueKey: 'conversion_id',
-          });
-        }
-        for (const sub of updatedSubmissions) {
-          await upsertRowResilient(supabase, 'submissions', mapSubmissionToRow(sub), {
-            onConflict: 'id',
-          });
-        }
-        for (const ref of updatedReferrals) {
-          await upsertRowResilient(supabase, 'referrals', mapReferralToRow(ref), {
-            onConflict: 'id',
-          });
-        }
-        const updatedTrackers = store.trackers.filter((t) =>
-          affectedCampaignIds.has(t.campaignId)
+        const updatedSubRows = updatedSubmissions.map((sub) =>
+          mapSubmissionToRow(sub)
         );
-        for (const trk of updatedTrackers) {
-          await upsertRowResilient(supabase, 'trackers', mapTrackerToRow(trk), {
-            onConflict: 'id',
-          });
-        }
+        const updatedRefRows = updatedReferrals.map((ref) =>
+          mapReferralToRow(ref)
+        );
+        const updatedTrackerRows = store.trackers
+          .filter((t) => affectedCampaignIds.has(t.campaignId))
+          .map((trk) => mapTrackerToRow(trk));
         const updatedCampRows = store.campaigns
           .filter((c) => affectedCampaignIds.has(c.id))
           .map((c) => mapCampaignToRow(c));
-        for (const campRow of updatedCampRows) {
-          await upsertRowResilient(supabase, 'campaigns', campRow, {
+
+        await Promise.all([
+          upsertRowsBatchResilient(supabase, 'conversions', allConvRows, {
             onConflict: 'id',
-          });
-        }
+            secondaryUniqueKey: 'conversion_id',
+          }),
+          upsertRowsBatchResilient(supabase, 'submissions', updatedSubRows, {
+            onConflict: 'id',
+          }),
+          upsertRowsBatchResilient(supabase, 'referrals', updatedRefRows, {
+            onConflict: 'id',
+          }),
+          upsertRowsBatchResilient(supabase, 'trackers', updatedTrackerRows, {
+            onConflict: 'id',
+          }),
+          upsertRowsBatchResilient(supabase, 'campaigns', updatedCampRows, {
+            onConflict: 'id',
+          }),
+        ]);
       }
 
       await persistActivityLogToSupabase(
@@ -4944,35 +5246,37 @@ async function executeBackendStoreActionSwitch(
         contextStore
       );
       if ((store.outboundWebhooks?.length ?? 0) > 0 && createdConversions.length > 0) {
-        for (const conv of createdConversions.slice(0, 20)) {
-          const crmEvt: OutboundWebhookEventType =
-            conv.status === 'chargeback'
-              ? 'conversion.rejected'
-              : conv.status === 'pending'
-                ? 'conversion.pending'
-                : 'conversion.approved';
-          await triggerOutboundWebhooksForStore(
-            store,
-            crmEvt,
-            {
-              id: conv.id,
-              conversionId: conv.conversionId,
-              txnId: conv.txnId || conv.conversionId,
-              clickId: conv.clickId,
-              subId: conv.subId,
-              campaignId: conv.campaignId,
-              offerId: conv.offerId,
-              campaignName: conv.campaignName,
-              event: conv.eventType,
-              payout: conv.payout,
-              revenue: conv.revenue,
-              status: conv.status,
-              source: 'crm_import',
-              timestamp: conv.timestamp,
-            },
-            { campaignId: conv.campaignId, contextStore }
-          );
-        }
+        await Promise.allSettled(
+          createdConversions.slice(0, 20).map((conv) => {
+            const crmEvt: OutboundWebhookEventType =
+              conv.status === 'chargeback'
+                ? 'conversion.rejected'
+                : conv.status === 'pending'
+                  ? 'conversion.pending'
+                  : 'conversion.approved';
+            return triggerOutboundWebhooksForStore(
+              store,
+              crmEvt,
+              {
+                id: conv.id,
+                conversionId: conv.conversionId,
+                txnId: conv.txnId || conv.conversionId,
+                clickId: conv.clickId,
+                subId: conv.subId,
+                campaignId: conv.campaignId,
+                offerId: conv.offerId,
+                campaignName: conv.campaignName,
+                event: conv.eventType,
+                payout: conv.payout,
+                revenue: conv.revenue,
+                status: conv.status,
+                source: 'crm_import',
+                timestamp: conv.timestamp,
+              },
+              { campaignId: conv.campaignId, contextStore }
+            );
+          })
+        );
       }
       await safeInvalidateRedisCaches();
 
@@ -5821,28 +6125,34 @@ async function executeBackendStoreActionSwitch(
               .delete()
               .eq('report_type', 'conversion'),
           ]);
-          for (const sub of resetSubs) {
-            await upsertRowResilient(supabase, 'submissions', mapSubmissionToRow(sub), {
-              onConflict: 'id',
-            });
-          }
-          for (const ref of resetRefs) {
-            await upsertRowResilient(supabase, 'referrals', mapReferralToRow(ref), {
-              onConflict: 'id',
-            });
-          }
-          for (const trk of resetTrackers) {
-            await upsertRowResilient(supabase, 'trackers', mapTrackerToRow(trk), {
-              onConflict: 'id',
-            });
-          }
+          await Promise.all([
+            upsertRowsBatchResilient(
+              supabase,
+              'submissions',
+              resetSubs.map((sub) => mapSubmissionToRow(sub)),
+              { onConflict: 'id' }
+            ),
+            upsertRowsBatchResilient(
+              supabase,
+              'referrals',
+              resetRefs.map((ref) => mapReferralToRow(ref)),
+              { onConflict: 'id' }
+            ),
+            upsertRowsBatchResilient(
+              supabase,
+              'trackers',
+              resetTrackers.map((trk) => mapTrackerToRow(trk)),
+              { onConflict: 'id' }
+            ),
+          ]);
         }
       }
 
       if (categories.includes('authentication')) {
-        clearedCounts.authentication = store.activityLogs.filter(
-          (a) => a.category === 'security'
-        ).length;
+        const clearedRedisAuthCount = await clearAuthTelemetryInRedis();
+        clearedCounts.authentication =
+          store.activityLogs.filter((a) => a.category === 'security').length +
+          clearedRedisAuthCount;
         store.activityLogs = store.activityLogs.filter(
           (a) => a.category !== 'security'
         );
@@ -5885,12 +6195,13 @@ async function executeBackendStoreActionSwitch(
           store.conversions,
           store.settings.exchangeRates
         );
-        if (supabase) {
-          for (const camp of store.campaigns) {
-            await upsertRowResilient(supabase, 'campaigns', mapCampaignToRow(camp), {
-              onConflict: 'id',
-            });
-          }
+        if (supabase && store.campaigns.length > 0) {
+          await upsertRowsBatchResilient(
+            supabase,
+            'campaigns',
+            store.campaigns.map((camp) => mapCampaignToRow(camp)),
+            { onConflict: 'id' }
+          );
         }
       }
 

@@ -36,6 +36,7 @@ import {
   validateTemplatePreviewSubmission,
   getSelectOptionsForTemplateField,
   deduplicateSubmissions,
+  isDeliveredNonRejectedConversion,
   type CampaignRecord,
 } from '@/lib/crosx-logic';
 import { DataTable } from '@/components/shared/data-table';
@@ -104,6 +105,29 @@ export function CampaignListView() {
     () => deduplicateSubmissions(submissions, conversions),
     [submissions, conversions]
   );
+
+  // Pre-aggregated O(S + V) per-campaign counts for O(1) table cell & card lookup
+  const campaignLiveStatsMap = useMemo(() => {
+    const map = new Map<string, { submissions: number; conversions: number }>();
+    for (const s of deduplicatedSubmissions) {
+      const entry = map.get(s.campaignId);
+      if (entry) {
+        entry.submissions += 1;
+      } else {
+        map.set(s.campaignId, { submissions: 1, conversions: 0 });
+      }
+    }
+    for (const cv of conversions) {
+      if (!isDeliveredNonRejectedConversion(cv)) continue;
+      const entry = map.get(cv.campaignId);
+      if (entry) {
+        entry.conversions += 1;
+      } else {
+        map.set(cv.campaignId, { submissions: 0, conversions: 1 });
+      }
+    }
+    return map;
+  }, [deduplicatedSubmissions, conversions]);
 
   const defaultAuthorizedReferrerId = 'PRT-204';
 
@@ -505,13 +529,9 @@ export function CampaignListView() {
       {
         id: 'submissionCount',
         header: 'Submission',
-        accessorFn: (row) =>
-          deduplicatedSubmissions.filter((s) => s.campaignId === row.id).length,
+        accessorFn: (row) => campaignLiveStatsMap.get(row.id)?.submissions ?? 0,
         cell: ({ row }) => {
-          const c = row.original;
-          const subCount = deduplicatedSubmissions.filter(
-            (s) => s.campaignId === c.id
-          ).length;
+          const subCount = campaignLiveStatsMap.get(row.original.id)?.submissions ?? 0;
           return (
             <span className="font-mono font-medium tabular-nums text-slate-800 dark:text-slate-200">
               {formatCompactNumber(subCount)}
@@ -522,22 +542,12 @@ export function CampaignListView() {
       {
         id: 'conversionCount',
         header: 'Conversion',
-        accessorFn: (row) =>
-          conversions.filter(
-            (cv) =>
-              cv.campaignId === row.id &&
-              (cv.status || '').toLowerCase() === 'approved'
-          ).length,
+        accessorFn: (row) => campaignLiveStatsMap.get(row.id)?.conversions ?? 0,
         cell: ({ row }) => {
-          const c = row.original;
-          const approvedCount = conversions.filter(
-            (cv) =>
-              cv.campaignId === c.id &&
-              (cv.status || '').toLowerCase() === 'approved'
-          ).length;
+          const convCount = campaignLiveStatsMap.get(row.original.id)?.conversions ?? 0;
           return (
             <span className="font-mono font-semibold tabular-nums text-slate-800 dark:text-slate-200">
-              {formatCompactNumber(approvedCount)}
+              {formatCompactNumber(convCount)}
             </span>
           );
         },
@@ -680,8 +690,7 @@ export function CampaignListView() {
       },
     ],
     [
-      deduplicatedSubmissions,
-      conversions,
+      campaignLiveStatsMap,
       updateCampaign,
       settings.exchangeRates,
     ]
@@ -1138,14 +1147,9 @@ export function CampaignListView() {
           const unitInr = getCampaignUnitPayoutInINR(c, settings.exchangeRates);
           const refInr = getCampaignReferralPayoutInINR(c, settings.exchangeRates);
           const margins = calculateProfitMargins(advInr, unitInr, refInr);
-          const subCount = deduplicatedSubmissions.filter(
-            (s) => s.campaignId === c.id
-          ).length;
-          const approvedConvCount = conversions.filter(
-            (cv) =>
-              cv.campaignId === c.id &&
-              (cv.status || '').toLowerCase() === 'approved'
-          ).length;
+          const liveStats = campaignLiveStatsMap.get(c.id);
+          const subCount = liveStats?.submissions ?? 0;
+          const approvedConvCount = liveStats?.conversions ?? 0;
 
           return (
             <motion.div

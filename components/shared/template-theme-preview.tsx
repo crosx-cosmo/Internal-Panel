@@ -56,7 +56,9 @@ export function TemplateThemePreview({
   const displayTitle = templateName.trim() || 'Instant UPI Cashback Offer';
   const isCompact = viewport === 'mobile';
 
-  const renderFieldInputs = (variant: 'aurora' | 'editorial' | 'cobalt' | 'obsidian') => {
+  const renderFieldInputs = (
+    variant: 'aurora' | 'editorial' | 'cobalt' | 'obsidian' | 'midnight' | 'violet'
+  ) => {
     const isDark = variant === 'obsidian';
 
     return (
@@ -546,6 +548,192 @@ export function TemplateThemePreview({
             <span>{submitLabel}</span>
             <span className="flex h-6 w-6 items-center justify-center rounded-full bg-emerald-400/20 text-emerald-300">
               <Plus className="h-3.5 w-3.5" />
+            </span>
+          </motion.button>
+        </div>
+      </div>
+    );
+  }
+
+  // ==========================================================================
+  // THEME 05: MIDNIGHT BEAM (Starlight Navy + Electric Blue Upward Beam + Crisp White Card)
+  // ==========================================================================
+  if (theme.id === 'midnight_beam') {
+    const rewardDigits = ['₹', ...payoutLabel.replace(/[^\d.,]/g, '').split('')];
+    return (
+      <div
+        data-testid="template-preview-midnight_beam"
+        className="crosx-midnight-canvas relative overflow-hidden rounded-2xl p-4 sm:p-5 border border-blue-500/20 text-white"
+      >
+        <div
+          aria-hidden="true"
+          className="crosx-midnight-beam pointer-events-none absolute -bottom-16 left-1/2 -translate-x-1/2 h-48 w-72 opacity-90"
+        />
+        <div className="relative z-10 mx-auto max-w-[360px] space-y-4">
+          <div className="crosx-midnight-card rounded-[24px] p-4 sm:p-5 text-[#0F172A] space-y-4">
+            <div className="flex flex-col items-center text-center space-y-2">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#0F172A] text-white font-display font-extrabold text-sm shadow-sm">
+                X
+              </div>
+              <div className="space-y-0.5">
+                <h3 className="font-display text-base font-extrabold tracking-tight text-[#0F172A]">
+                  {displayTitle}
+                </h3>
+                <p className="text-[10px] font-mono text-slate-500">{offerTag}</p>
+              </div>
+              <div className="flex items-center justify-center gap-1.5 pt-1">
+                {rewardDigits.map((ch, idx) => (
+                  <span
+                    key={`mb-digit-${idx}`}
+                    className="flex h-9 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white font-display text-sm font-extrabold text-[#0F172A] shadow-2xs tabular-nums"
+                  >
+                    {ch}
+                  </span>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-2.5">
+              <div className="space-y-1">
+                <Label className="text-[11px] font-bold text-[#0F172A] flex items-center gap-1">
+                  <Zap className="h-3 w-3 text-[#2563EB]" />
+                  <span>Your UPI ID (For Cashback Payout) *</span>
+                </Label>
+                <Input
+                  value={previewUpi}
+                  onChange={(e) => onPreviewUpiChange?.(e.target.value)}
+                  className="h-9 rounded-xl bg-slate-50 border-slate-200 font-mono text-xs text-[#0F172A] focus-visible:ring-[#2563EB]"
+                />
+              </div>
+
+              {fields.length > 0 && renderFieldInputs('midnight')}
+
+              <motion.button
+                type="button"
+                whileHover={{ scale: 1.01 }}
+                whileTap={{ scale: 0.985 }}
+                onClick={onSimulateSubmit}
+                className="w-full h-10 rounded-xl bg-[#0F172A] hover:bg-[#2563EB] px-4 text-white font-display font-bold text-xs flex items-center justify-between cursor-pointer transition-colors"
+              >
+                <span>{submitLabel}</span>
+                <ArrowRight className="h-3.5 w-3.5" />
+              </motion.button>
+            </div>
+
+            <div className="rounded-xl border border-[#F3E2B3] bg-[#FEF9EC] px-3 py-2 text-[10px] text-[#785A18] leading-relaxed">
+              <strong className="font-bold text-[#9A6B10] block">
+                Instant Verification Guard
+              </strong>
+              Complete the official offer step in one session for direct UPI payout.
+            </div>
+
+            <div className="flex justify-center">
+              <span className="inline-flex items-center gap-1.5 rounded-lg bg-[#475569] px-3 py-1 font-mono text-[10px] font-semibold text-white">
+                <ShieldCheck className="h-3 w-3 text-sky-300" />
+                <span>NPCI Verified · Direct Redirect</span>
+              </span>
+            </div>
+          </div>
+
+          <div className="text-center text-[10px] text-blue-100/80">
+            CrosX · TrackerX · Instant Cashback Portal
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // ==========================================================================
+  // THEME 06: VIOLET PRISM (Royal Indigo-Violet + Periwinkle Highlights + Glass Prism)
+  // ==========================================================================
+  if (theme.id === 'violet_prism') {
+    return (
+      <div
+        data-testid="template-preview-violet_prism"
+        className="crosx-violet-canvas rounded-2xl p-4 sm:p-5 border border-[#B7ABFF]/25 text-white space-y-4"
+      >
+        {/* Story-style progress hairline matching reference */}
+        <div className="grid grid-cols-2 gap-1.5">
+          <div className="h-0.5 rounded-full bg-white/85" />
+          <div className="h-0.5 rounded-full bg-white/20" />
+        </div>
+
+        <div className="flex items-center justify-between text-[11px] text-[#D9D3FF]">
+          <span className="font-display font-bold text-white">CrosX Offer</span>
+          <span className="font-mono text-[10px] text-[#B7ABFF]">{offerTag}</span>
+        </div>
+
+        {/* Hero with sculpted SVG violet prism artwork */}
+        <div className="crosx-violet-stage rounded-2xl p-4 space-y-3 overflow-hidden relative">
+          <div className="space-y-1 relative z-10">
+            <h3 className="font-display text-lg font-extrabold tracking-tight leading-snug text-white">
+              Claim instant reward on{' '}
+              <span className="text-[#B7ABFF]">{displayTitle}</span>
+            </h3>
+            <p className="text-[11px] text-[#D7D2FF]/85">
+              Verified INR cashback of{' '}
+              <strong className="text-white font-mono">₹{payoutLabel}</strong> directly to your UPI ID.
+            </p>
+          </div>
+
+          {/* Sculpted translucent violet glass chevron bars */}
+          <svg
+            viewBox="0 0 320 68"
+            className="w-full h-14 rounded-xl"
+            aria-hidden="true"
+          >
+            <defs>
+              <linearGradient id="vp-prev-bg" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stopColor="#160F38" />
+                <stop offset="50%" stopColor="#43349A" />
+                <stop offset="100%" stopColor="#1A1242" />
+              </linearGradient>
+              <linearGradient id="vp-prev-blade" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stopColor="#B7ABFF" stopOpacity="0.9" />
+                <stop offset="45%" stopColor="#634EE0" stopOpacity="0.55" />
+                <stop offset="100%" stopColor="#2D245B" stopOpacity="0.92" />
+              </linearGradient>
+            </defs>
+            <rect width="320" height="68" rx="12" fill="url(#vp-prev-bg)" />
+            {[0, 1, 2, 3, 4, 5].map((i) => (
+              <polygon
+                key={i}
+                points={`${24 + i * 48},8 ${54 + i * 48},8 ${68 + i * 48},34 ${54 + i * 48},60 ${24 + i * 48},60 ${38 + i * 48},34`}
+                fill="url(#vp-prev-blade)"
+                stroke="#B7ABFF"
+                strokeOpacity="0.45"
+                strokeWidth="1"
+              />
+            ))}
+          </svg>
+        </div>
+
+        {/* Crisp Off-White Contrast Intake Panel */}
+        <div className="crosx-violet-surface rounded-2xl p-4 text-[#1A133A] space-y-3">
+          <div className="space-y-1">
+            <Label className="text-[11px] font-bold text-[#1A133A] flex items-center gap-1">
+              <Zap className="h-3 w-3 text-[#43349A]" />
+              <span>Your UPI ID (For Cashback Payout) *</span>
+            </Label>
+            <Input
+              value={previewUpi}
+              onChange={(e) => onPreviewUpiChange?.(e.target.value)}
+              className="h-9 rounded-xl bg-white border-[#D6D0F7] font-mono text-xs text-[#1A133A] focus-visible:ring-[#43349A]"
+            />
+          </div>
+
+          {fields.length > 0 && renderFieldInputs('violet')}
+
+          <motion.button
+            type="button"
+            whileHover={{ scale: 1.01 }}
+            whileTap={{ scale: 0.985 }}
+            onClick={onSimulateSubmit}
+            className="w-full h-10 rounded-full bg-[#43349A] hover:bg-[#2D245B] px-4 text-white font-display font-bold text-xs flex items-center justify-between cursor-pointer transition-colors"
+          >
+            <span>{submitLabel}</span>
+            <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#B7ABFF]/25 text-[#ECEAFF]">
+              <ArrowRight className="h-3.5 w-3.5" />
             </span>
           </motion.button>
         </div>

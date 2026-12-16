@@ -405,3 +405,66 @@
     inset 0 1px 0 0 rgba(255, 255, 255, 0.18);
 }
 
+/* Theme 05: Midnight Beam (Deep Starlight Midnight + Upward Electric Cobalt Beam + Pure White Card) */
+.crosx-midnight-canvas {
+  position: relative;
+  background-color: #040511;
+  background-image:
+    radial-gradient(1.5px 1.5px at 14% 18%, rgba(255, 255, 255, 0.55) 0%, transparent 100%),
+    radial-gradient(1.5px 1.5px at 26% 42%, rgba(191, 219, 254, 0.45) 0%, transparent 100%),
+    radial-gradient(1.2px 1.2px at 78% 22%, rgba(255, 255, 255, 0.5) 0%, transparent 100%),
+    radial-gradient(1.5px 1.5px at 84% 58%, rgba(147, 197, 253, 0.45) 0%, transparent 100%),
+    radial-gradient(1.2px 1.2px at 20% 72%, rgba(255, 255, 255, 0.4) 0%, transparent 100%),
+    radial-gradient(1.2px 1.2px at 71% 76%, rgba(255, 255, 255, 0.38) 0%, transparent 100%),
+    radial-gradient(62% 44% at 50% 98%, rgba(37, 99, 235, 0.52) 0%, rgba(29, 78, 216, 0.2) 45%, transparent 78%),
+    linear-gradient(180deg, #03040E 0%, #050819 64%, #081234 100%);
+}
+
+.crosx-midnight-beam {
+  background: conic-gradient(
+    from 180deg at 50% 0%,
+    transparent 138deg,
+    rgba(56, 189, 248, 0.42) 162deg,
+    rgba(191, 219, 254, 0.85) 180deg,
+    rgba(56, 189, 248, 0.42) 198deg,
+    transparent 222deg
+  );
+  filter: blur(22px);
+}
+
+.crosx-midnight-card {
+  background: #ffffff;
+  box-shadow:
+    0 32px 80px -18px rgba(37, 99, 235, 0.42),
+    0 12px 30px -10px rgba(0, 0, 0, 0.6);
+}
+
+/* Theme 06: Violet Prism (Royal Indigo-Violet Canvas + Periwinkle Highlights + Sculpted Glass Prism) */
+.crosx-violet-canvas {
+  position: relative;
+  background-color: #130D2E;
+  background-image:
+    radial-gradient(60% 48% at 18% 14%, rgba(183, 171, 255, 0.22) 0%, transparent 66%),
+    radial-gradient(58% 52% at 82% 24%, rgba(67, 52, 154, 0.62) 0%, rgba(45, 36, 91, 0.2) 55%, transparent 82%),
+    radial-gradient(70% 46% at 50% 94%, rgba(91, 72, 206, 0.34) 0%, transparent 72%),
+    linear-gradient(160deg, #100B26 0%, #1F174A 48%, #2D245B 100%);
+}
+
+.crosx-violet-stage {
+  background: linear-gradient(
+    155deg,
+    rgba(67, 52, 154, 0.48) 0%,
+    rgba(45, 36, 91, 0.82) 56%,
+    rgba(22, 16, 52, 0.94) 100%
+  );
+  border: 1px solid rgba(183, 171, 255, 0.2);
+  box-shadow: 0 32px 72px -20px rgba(8, 5, 24, 0.78);
+}
+
+.crosx-violet-surface {
+  background: #F6F5FC;
+  border: 1px solid rgba(183, 171, 255, 0.35);
+  box-shadow: 0 28px 64px -18px rgba(10, 6, 30, 0.68);
+}
+
+

@@ -99,6 +99,7 @@ interface WizardFormValues {
   referralPayout: number;
   currency: SupportedCurrency;
   payableEventId: string;
+  leadEventId: string;
   conversionCondition: string;
 }
 
@@ -287,6 +288,7 @@ export function CampaignCreateView() {
         editingCampaign?.payableEventId ||
         editingCampaign?.conversionEvents?.[0]?.identifier ||
         '',
+      leadEventId: editingCampaign?.leadEventId || '',
       conversionCondition: editingCampaign?.conversionCondition ?? '',
     },
   });
@@ -324,6 +326,7 @@ export function CampaignCreateView() {
           editingCampaign.payableEventId ||
           editingCampaign.conversionEvents?.[0]?.identifier ||
           '',
+        leadEventId: editingCampaign.leadEventId || '',
         conversionCondition: editingCampaign.conversionCondition,
       });
       setLogoAsset(editingCampaign.logoAsset ?? null);
@@ -466,6 +469,22 @@ export function CampaignCreateView() {
     [conversionEvents]
   );
 
+  const leadEventOptions = useMemo(
+    () => [
+      {
+        label: 'None (Disable Lead Counting)',
+        value: '',
+        description: 'Do not count any event from this campaign toward Dashboard Total Leads',
+      },
+      ...conversionEvents.map((evt) => ({
+        label: `${evt.name} (${evt.identifier})`,
+        value: evt.identifier,
+        description: evt.description,
+      })),
+    ],
+    [conversionEvents]
+  );
+
   const handleLogoFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -562,6 +581,9 @@ export function CampaignCreateView() {
     setConversionEvents(nextEvents);
     if (watched.payableEventId === evt.identifier) {
       form.setValue('payableEventId', nextEvents[0]?.identifier || '');
+    }
+    if (watched.leadEventId === evt.identifier) {
+      form.setValue('leadEventId', '');
     }
     toast.success(`Removed conversion event "${evt.name}" (${evt.identifier})`);
   };
@@ -851,6 +873,7 @@ export function CampaignCreateView() {
         watched.payableEventId ||
         ensuredEvents[0]?.identifier ||
         'campaign_complete',
+      leadEventId: watched.leadEventId?.trim() || undefined,
       conversionCondition:
         watched.conversionCondition.trim() || 'Verified Conversion Event',
       dailyCap: cleanTotalCap,
@@ -2423,7 +2446,7 @@ export function CampaignCreateView() {
                     </div>
                   </div>
 
-                  {/* Mandatory Payable Event Selector & Condition */}
+                  {/* Mandatory Payable Event Selector, Lead Event Selector & Condition */}
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                     <div className="space-y-1.5">
                       <Label htmlFor="cmp-payable-event">
@@ -2438,7 +2461,7 @@ export function CampaignCreateView() {
                         searchable={false}
                       />
                       <p className="text-[11px] text-slate-400">
-                        Partner payout is settled strictly upon server-validated completion of this event.
+                        Revenue &amp; User Payout are calculated strictly from this event using Campaign Payout (client payout macro ignored).
                       </p>
                     </div>
 
@@ -2452,6 +2475,33 @@ export function CampaignCreateView() {
                       <p className="text-[11px] text-slate-400">
                         Contractual qualification rule audited before ledger settlement.
                       </p>
+                    </div>
+                  </div>
+
+                  {/* Eligible Lead Event Selector (Feeds Dashboard Total Leads KPI) */}
+                  <div className="rounded-xl border border-slate-200/80 bg-slate-50/50 p-4 dark:border-slate-800 dark:bg-[#090D16]/60">
+                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 items-start">
+                      <div className="space-y-1.5">
+                        <Label htmlFor="cmp-lead-event">
+                          Eligible Lead Event (Dashboard Total Leads)
+                        </Label>
+                        <ThemedSelect
+                          id="cmp-lead-event"
+                          ariaLabel="Eligible Lead Event"
+                          value={watched.leadEventId || ''}
+                          onValueChange={(val) => form.setValue('leadEventId', val)}
+                          options={leadEventOptions}
+                          searchable={false}
+                        />
+                      </div>
+                      <div className="space-y-1 pt-1 sm:pt-6">
+                        <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                          Separate Lead Funnel vs Revenue Accounting
+                        </div>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                          Choose which Step 02 event (such as <span className="font-mono">App_installed</span> or <span className="font-mono">Registration</span>) counts toward Dashboard <strong>Total Leads</strong>. Lead events never inflate <strong>Total Conversion</strong> or <strong>Total Revenue</strong>.
+                        </p>
+                      </div>
                     </div>
                   </div>
                 </CardContent>
@@ -2470,36 +2520,15 @@ export function CampaignCreateView() {
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-5 pt-5">
-                  {/* A. Restricted IP Spoofing / Sandbox IP Simulation */}
+                  {/* A. Sandbox IP Simulation */}
                   <div className="rounded-xl border border-slate-200 bg-slate-50/40 p-4 space-y-3 dark:border-slate-800 dark:bg-[#090D16]/60">
                     <div className="flex items-center justify-between">
                       <div>
                         <div className="text-xs font-semibold text-slate-900 dark:text-white">
-                          A. IP Spoofing Header Policy & Sandbox IP Simulation
+                          A. Controlled Sandbox-Only Synthetic IP Test Mode
                         </div>
                         <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                          Production attribution always resolves client IP from trusted server headers and never fabricates live traffic IPs.
-                        </div>
-                      </div>
-                      <Switch
-                        aria-label="Enable IP Spoofing Config Flag"
-                        checked={advancedOptions.ipSpoofingConfigEnabled}
-                        onCheckedChange={(val) =>
-                          setAdvancedOptions((prev) => ({
-                            ...prev,
-                            ipSpoofingConfigEnabled: val,
-                          }))
-                        }
-                      />
-                    </div>
-
-                    <div className="flex items-center justify-between border-t border-slate-200 pt-3 dark:border-slate-800">
-                      <div>
-                        <div className="text-xs font-medium text-slate-800 dark:text-slate-200">
-                          Controlled Sandbox-Only Synthetic IP Test Mode
-                        </div>
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                          Simulate geo/IP routing rules in staging without affecting production logs.
+                          Simulate geo/IP routing rules in staging without affecting live production attribution headers.
                         </div>
                       </div>
                       <Switch
@@ -2872,9 +2901,12 @@ export function CampaignCreateView() {
                     </div>
                     <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
                       <div>
-                        <div className="text-[11px] text-slate-400">Payout Model & Event</div>
+                        <div className="text-[11px] text-slate-400">Payout &amp; Lead Events</div>
                         <div className="font-mono font-semibold text-slate-900 dark:text-white">
                           {watched.payoutType} → {watched.payableEventId}
+                        </div>
+                        <div className="text-[11px] text-slate-500 font-mono mt-0.5">
+                          Lead: {watched.leadEventId || 'Disabled'}
                         </div>
                       </div>
                       <div>

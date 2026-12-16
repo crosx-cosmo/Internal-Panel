@@ -3,6 +3,7 @@ import { z } from 'zod';
 import {
   ApiKeyConfigurationError,
   BackendDatabaseFetchError,
+  buildSnapshotFromStore,
   getBackendStateSnapshot,
   applyBackendStoreAction,
   processTrackingClickIngestion,
@@ -268,10 +269,9 @@ export async function POST(req: NextRequest) {
           upiId: payload.upiId ? String(payload.upiId) : undefined,
           subId: payload.subId ? String(payload.subId) : undefined,
           source: payload.source ? String(payload.source) : undefined,
-          ip: payload.ipAddress
-            ? String(payload.ipAddress)
-            : payload.ip
-              ? String(payload.ip)
+          ip:
+            optionalSession && (payload.ipAddress || payload.ip)
+              ? String(payload.ipAddress || payload.ip)
               : meta.ip,
           userAgent: meta.userAgent,
           country: payload.country ? String(payload.country) : meta.country,
@@ -309,7 +309,10 @@ export async function POST(req: NextRequest) {
           userData: payload.userData as
             | Record<string, string | number | boolean>
             | undefined,
-          ipAddress: payload.ipAddress ? String(payload.ipAddress) : meta.ip,
+          ipAddress:
+            optionalSession && payload.ipAddress
+              ? String(payload.ipAddress)
+              : meta.ip,
           userAgent: meta.userAgent,
         });
         return NextResponse.json(
@@ -404,7 +407,10 @@ export async function POST(req: NextRequest) {
           callbackUrl: payload.callbackUrl
             ? String(payload.callbackUrl)
             : undefined,
-          ip: payload.sourceIp ? String(payload.sourceIp) : meta.ip,
+          ip:
+            optionalSession && payload.sourceIp
+              ? String(payload.sourceIp)
+              : meta.ip,
           clientIp:
             payload.clientIp || payload.ip
               ? String(payload.clientIp || payload.ip)
@@ -421,9 +427,11 @@ export async function POST(req: NextRequest) {
                 ? payload.sig
                 : undefined,
           enforceIpWhitelist:
-            typeof payload.enforceIpWhitelist === 'boolean'
-              ? payload.enforceIpWhitelist
-              : undefined,
+            payload.enforceIpWhitelist === true
+              ? true
+              : payload.enforceIpWhitelist === false && optionalSession
+                ? false
+                : undefined,
         });
         return NextResponse.json(
           {
@@ -542,7 +550,9 @@ export async function POST(req: NextRequest) {
     }
 
     const mutationResult = await applyBackendStoreAction(action, payload, actor);
-    const rawSnapshot = await getBackendStateSnapshot();
+    const rawSnapshot = mutationResult.store
+      ? buildSnapshotFromStore(mutationResult.store)
+      : await getBackendStateSnapshot();
     return NextResponse.json(
       {
         ok: mutationResult.ok,

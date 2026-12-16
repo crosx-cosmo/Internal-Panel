@@ -504,15 +504,17 @@ export function CampaignSubmissionPortalView({
     submittingRef.current = true;
     setIsSubmitting(true);
 
-    // CRITICAL ATTRIBUTION MAPPING:
-    // Click ID ({c} / click_id) = User's normalized UPI ID
-    // Sub ID ({x} / sub_id) = Referral ID (or 'direct' if no referrer)
-    const clickIdValue = upiCheck.normalizedUpi;
-    const subIdValue = activeReferralId;
+    // CRITICAL ATTRIBUTION MAPPING (Hybrid Suffix Multi-Submission):
+    // Click ID ({c} / click_id) = Server-allocated UserUPI__1, UserUPI__2, ... (same UPI on new IP gets next suffix)
+    // Sub ID ({x} / sub1) = Referrer's direct UPI ID (resolved server-side) or 'direct'
+    const baseUpiValue = upiCheck.normalizedUpi;
+    const fallbackClickId = `${baseUpiValue}__1`;
+    const initialSubIdValue =
+      customReferralConfig?.referrerUpi?.trim() || activeReferralId;
 
     const userDataPayload: Record<string, string | number | boolean> = {
       ...tplValidation.normalizedValues,
-      upi_id: clickIdValue,
+      upi_id: baseUpiValue,
       upi_hash: upiCheck.upiHash,
       short_code: routingKey,
       campaign_path: displayOfferPath,
@@ -520,7 +522,9 @@ export function CampaignSubmissionPortalView({
     };
     if (customReferralConfig) {
       userDataPayload.referral_id = customReferralConfig.referralId;
-      userDataPayload.referrer_upi = customReferralConfig.referrerUpi;
+      if (customReferralConfig.referrerUpi) {
+        userDataPayload.referrer_upi = customReferralConfig.referrerUpi;
+      }
       userDataPayload.referrer_payout_inr =
         customReferralConfig.referrerPayoutInr;
     }
@@ -529,40 +533,97 @@ export function CampaignSubmissionPortalView({
       String(
         tplValidation.normalizedValues.full_name ||
           tplValidation.normalizedValues.name ||
-          upiCheck.normalizedUpi.split('@')[0]
+          baseUpiValue.split('@')[0]
       ).trim() || 'Campaign User';
 
     const leadEmail =
       String(
         tplValidation.normalizedValues.work_email ||
           tplValidation.normalizedValues.email ||
-          `${upiCheck.normalizedUpi.split('@')[0]}@upi-verified.in`
+          `${baseUpiValue.split('@')[0]}@upi-verified.in`
       ).trim();
 
-    const destinationUrl = buildAdvertiserRedirectUrl(
-      resolvedCampaign,
-      clickIdValue,
-      subIdValue
-    );
+    const sourceTag = customReferralConfig
+      ? `referral_${customReferralConfig.referralId}`
+      : `campaign_${routingKey}`;
+
+    // Single authoritative backend intake (records Click + Submission atomically and allocates UserUPI__N + Referrer UPI sub1)
+    let resolvedClickId = fallbackClickId;
+    let resolvedSubId = initialSubIdValue;
+    let serverRedirectUrl: string | null = null;
+
+    try {
+      const controller = new AbortController();
+      const timeoutHandle = setTimeout(() => controller.abort(), 1600);
+      const submitRes = await fetch('/api/backend/state', {
+        method: 'POST',
+        keepalive: true,
+        signal: controller.signal,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'submit_lead',
+          payload: {
+            campaignId: resolvedCampaign.id,
+            templateId: boundTemplate?.id || resolvedCampaign.templateId,
+            userName,
+            leadEmail,
+            upiId: baseUpiValue,
+            subId: initialSubIdValue,
+            referralId: customReferralConfig
+              ? customReferralConfig.referralId
+              : null,
+            userData: userDataPayload,
+          },
+        }),
+      }).finally(() => clearTimeout(timeoutHandle));
+
+      if (submitRes.ok) {
+        const parsed = (await submitRes.json().catch(() => null)) as {
+          result?: {
+            clickId?: string | null;
+            subId?: string | null;
+            redirectUrl?: string | null;
+          };
+        } | null;
+        if (parsed?.result?.clickId) {
+          resolvedClickId = parsed.result.clickId;
+        }
+        if (parsed?.result?.subId) {
+          resolvedSubId = parsed.result.subId;
+        }
+        if (parsed?.result?.redirectUrl) {
+          serverRedirectUrl = parsed.result.redirectUrl;
+        }
+      }
+    } catch {
+      // Fall back to deterministic local __1 clickId so redirect never stalls
+    }
+
+    const destinationUrl =
+      serverRedirectUrl ||
+      buildAdvertiserRedirectUrl(
+        resolvedCampaign,
+        resolvedClickId,
+        resolvedSubId
+      );
 
     const instantStealthToken = encodeStealthDeepLinkPayload(
       destinationUrl,
       routingKey
     );
 
-    const sourceTag = customReferralConfig
-      ? `referral_${customReferralConfig.referralId}`
-      : `campaign_${routingKey}`;
-
     // Update local React store ONLY (skipBackendSync: true) so we NEVER fire duplicate backend submissions
     try {
       addSubmission({
         campaignId: resolvedCampaign.id,
-        clickId: clickIdValue,
-        subId: subIdValue,
+        clickId: resolvedClickId,
+        subId: resolvedSubId,
         source: sourceTag,
         leadEmail,
-        userData: userDataPayload,
+        userData: {
+          ...userDataPayload,
+          composite_click_id: resolvedClickId,
+        },
         referralId: customReferralConfig
           ? customReferralConfig.referralId
           : null,
@@ -575,49 +636,9 @@ export function CampaignSubmissionPortalView({
       // Non-blocking
     }
 
-    // Fire SINGLE authoritative backend write per event with keepalive: true so instant redirect never drops data
-
-    try {
-      void fetch('/api/backend/state', {
-        method: 'POST',
-        keepalive: true,
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'record_click',
-          payload: {
-            campaignId: resolvedCampaign.id,
-            offerId: resolvedCampaign.offerId,
-            clickId: clickIdValue,
-            upiId: clickIdValue,
-            subId: subIdValue,
-            source: sourceTag,
-          },
-        }),
-      });
-
-      void fetch('/api/backend/state', {
-        method: 'POST',
-        keepalive: true,
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'submit_lead',
-          payload: {
-            campaignId: resolvedCampaign.id,
-            templateId: boundTemplate?.id || resolvedCampaign.templateId,
-            userName,
-            leadEmail,
-            upiId: clickIdValue,
-            clickId: clickIdValue,
-            subId: subIdValue,
-            referralId: customReferralConfig
-              ? customReferralConfig.referralId
-              : null,
-            userData: userDataPayload,
-          },
-        }),
-      });
-
-      if (customReferralConfig) {
+    // Register referral asynchronously with keepalive so redirect remains immediate
+    if (customReferralConfig) {
+      try {
         void fetch('/api/backend/state', {
           method: 'POST',
           keepalive: true,
@@ -627,7 +648,7 @@ export function CampaignSubmissionPortalView({
             payload: {
               campaignId: resolvedCampaign.id,
               referrerUpi: customReferralConfig.referrerUpi,
-              referredUpi: clickIdValue,
+              referredUpi: baseUpiValue,
               referrerUser: customReferralConfig.referrerName,
               referredUser: userName,
               referredEmail: leadEmail,
@@ -637,16 +658,16 @@ export function CampaignSubmissionPortalView({
             },
           }),
         });
+      } catch {
+        // Non-blocking
       }
-    } catch {
-      // Non-blocking
     }
 
-    setSubmittedClickId(clickIdValue);
+    setSubmittedClickId(resolvedClickId);
     setStealthDeepLinkToken(instantStealthToken);
     setIsSubmitting(false);
 
-    // Instant direct redirect with deep linking (zero artificial delay)
+    // Instant direct redirect with deep linking
     executeStealthDeepLinkRedirect(instantStealthToken, true);
   };
 

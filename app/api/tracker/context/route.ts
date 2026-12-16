@@ -3,7 +3,7 @@ import { z } from 'zod';
 import {
   validateAndNormalizeUpiId,
   maskIpAddress,
-  isValidIPv4OrCIDR,
+  normalizeClientIp,
   isAutomatedOrBotUserAgent,
   buildTrackerVisitorFingerprint,
   encodeCustomReferralShortCode,
@@ -29,6 +29,7 @@ import {
   buildRateLimitResponseHeaders,
   enforceUpstashDistributedRateLimit,
   inspectPayloadForMaliciousPatterns,
+  sanitizeUntrustedString,
   signTrackerSessionHmac,
 } from '@/lib/security-shield';
 import { UpstashConfigurationError } from '@/lib/upstash-redis';
@@ -122,18 +123,25 @@ function resolveTrustedServerIp(req: NextRequest): {
   let source = 'Server Edge Socket';
 
   if (trustedProxy) {
+    const cfIp = normalizeClientIp(req.headers.get('cf-connecting-ip'));
+    if (cfIp) {
+      candidateIp = cfIp;
+      source = 'Trusted Reverse Proxy (CF-Connecting-IP)';
+    }
     const xff = req.headers.get('x-forwarded-for');
-    const realIp = req.headers.get('x-real-ip');
-    if (xff) {
-      const firstHop = xff.split(',')[0]?.trim() || '';
-      if (isValidIPv4OrCIDR(firstHop)) {
+    if (!candidateIp && xff) {
+      const firstHop = normalizeClientIp(xff.split(',')[0]);
+      if (firstHop) {
         candidateIp = firstHop;
         source = 'Trusted Reverse Proxy (X-Forwarded-For Hop 0)';
       }
     }
-    if (!candidateIp && realIp && isValidIPv4OrCIDR(realIp.trim())) {
-      candidateIp = realIp.trim();
-      source = 'Trusted Reverse Proxy (X-Real-IP)';
+    if (!candidateIp) {
+      const realIp = normalizeClientIp(req.headers.get('x-real-ip'));
+      if (realIp) {
+        candidateIp = realIp;
+        source = 'Trusted Reverse Proxy (X-Real-IP)';
+      }
     }
   }
 
@@ -520,15 +528,16 @@ export async function POST(req: NextRequest) {
         referrerPayoutInr,
       });
 
+      const safeReferrerName =
+        sanitizeUntrustedString(body.referrerName || '', 120) ||
+        'Partner Influencer';
       const refConfig: CustomReferralShortLinkConfig = {
         shortCode,
         referralId: shortCode,
         campaignId: matchedCampaign.id,
         offerId: matchedCampaign.offerId,
-        referrerName: (body.referrerName || 'Partner Influencer').trim(),
-        maskedReferrerName: formatMaskedPersonName(
-          (body.referrerName || 'Partner Influencer').trim()
-        ),
+        referrerName: safeReferrerName,
+        maskedReferrerName: formatMaskedPersonName(safeReferrerName),
         referrerUpi: upiValidation.normalizedUpi,
         maskedReferrerUpi: upiValidation.maskedUpi,
         userPayoutInr,

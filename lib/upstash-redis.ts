@@ -16,6 +16,10 @@ export class UpstashConfigurationError extends Error {
  * (KV_REST_API_URL, KV_REST_API_TOKEN) and initializes Redis.fromEnv().
  * Fails safely with a clear server error when missing — never falls back to in-memory state.
  */
+let cachedRedisKey = '';
+let cachedRedisClient: Redis | null = null;
+const cachedRateLimiters = new Map<string, Ratelimit>();
+
 export function getUpstashRedis(): Redis {
   if (typeof window !== 'undefined') {
     throw new Error(
@@ -47,7 +51,14 @@ export function getUpstashRedis(): Redis {
     process.env.UPSTASH_REDIS_REST_TOKEN = token;
   }
 
-  return Redis.fromEnv();
+  const credKey = `${url}\0${token}`;
+  if (!cachedRedisClient || cachedRedisKey !== credKey) {
+    cachedRedisClient = new Redis({ url, token });
+    cachedRedisKey = credKey;
+    cachedRateLimiters.clear();
+  }
+
+  return cachedRedisClient;
 }
 
 export type UpstashRateLimitBucket =
@@ -94,12 +105,16 @@ export async function checkUpstashRateLimit(
 ): Promise<UpstashRateLimitResult> {
   const redis = getUpstashRedis();
   const cfg = BUCKET_CONFIG[bucket];
-  const ratelimit = new Ratelimit({
-    redis,
-    limiter: Ratelimit.slidingWindow(cfg.requests, cfg.window),
-    analytics: false,
-    prefix: `crosx:ratelimit:${bucket}`,
-  });
+  let ratelimit = cachedRateLimiters.get(bucket);
+  if (!ratelimit) {
+    ratelimit = new Ratelimit({
+      redis,
+      limiter: Ratelimit.slidingWindow(cfg.requests, cfg.window),
+      analytics: false,
+      prefix: `crosx:ratelimit:${bucket}`,
+    });
+    cachedRateLimiters.set(bucket, ratelimit);
+  }
 
   const cleanId = (identifier || 'anonymous').trim().toLowerCase();
   const { success, limit, remaining, reset } = await ratelimit.limit(cleanId);

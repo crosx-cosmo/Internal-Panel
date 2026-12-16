@@ -91,7 +91,16 @@ export async function POST(req: NextRequest) {
     const body = parsed.data;
     const store = await loadBackendStoreFromSupabase();
 
-    const campaignId = String(body.campaign_id || body.campaignId || 'CMP-8492');
+    const campaignId = String(body.campaign_id || body.campaignId || '').trim();
+    if (!campaignId) {
+      return NextResponse.json(
+        {
+          schema_valid: false,
+          error: 'campaign_id is required.',
+        },
+        { status: 400, headers: rl.headers }
+      );
+    }
     const templateId =
       body.template_id || body.templateId
         ? String(body.template_id || body.templateId)

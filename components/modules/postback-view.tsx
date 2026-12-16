@@ -70,14 +70,14 @@ const ACTIVE_POSTBACK_PARAMETERS: PostbackParamSpec[] = [
     displayKey: 'click_id / c',
     macro: '{click_id}',
     required: true,
-    desc: 'User Click / UPI ID sent via our {c} macro into client click_id parameter',
+    desc: 'User Click / UPI ID (auto-suffixed as user@upi__1, __2 on new IPs) sent via {c}',
   },
   {
     key: 'sub_id',
     displayKey: 'sub_id / x',
     macro: '{sub1}',
     required: true,
-    desc: 'Referral / Sub ID sent via our {x} macro into client sub1 parameter',
+    desc: 'Referrer direct UPI ID (or direct) sent via {x} into client sub1 parameter',
   },
   {
     key: 'offer_id',
@@ -87,12 +87,7 @@ const ACTIVE_POSTBACK_PARAMETERS: PostbackParamSpec[] = [
   {
     key: 'event',
     macro: '{event}',
-    desc: 'Conversion event identifier fired by the client (defaults to Payable Event)',
-  },
-  {
-    key: 'payout',
-    macro: '{payout}',
-    desc: 'Advertiser payout amount (auto-defaults to Campaign Payout if omitted)',
+    desc: 'Conversion or Lead event identifier fired by the client (Revenue always uses Campaign Payout — client payout macro disabled)',
   },
   {
     key: 'txn_id',

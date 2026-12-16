@@ -115,7 +115,8 @@ export async function POST(req: NextRequest) {
         body.event || body.event_type
           ? String(body.event || body.event_type)
           : undefined,
-      payout: body.payout !== undefined ? Number(body.payout) : undefined,
+      // Client-supplied payout macro is intentionally disabled; revenue always uses Campaign Creation payout.
+      payout: undefined,
       status: body.status || 'approved',
       txnId:
         body.txn_id || body.txnId || body.tx_id

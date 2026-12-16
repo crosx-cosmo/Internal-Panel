@@ -90,12 +90,18 @@ const ALLOWED_NATIVE_DEEP_LINK_SCHEMES = new Set([
 const PRIVATE_OR_METADATA_HOST_PATTERNS: RegExp[] = [
   /^localhost$/i,
   /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/,
-  /^0\.0\.0\.0$/,
-  /^\[?::1\]?$/,
+  /^0\.\d{1,3}\.\d{1,3}\.\d{1,3}$/,
+  /^\[?::(?:1)?\]?$/,
+  /^\[?(?:fc|fd)[0-9a-f]{2}:/i,
+  /^\[?fe[89ab][0-9a-f]:/i,
+  /^\[?::ffff:(?:127|10|0|169\.254|192\.168|172\.(?:1[6-9]|2\d|3[0-1])|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7]))/i,
   /^169\.254\.\d{1,3}\.\d{1,3}$/,
   /^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/,
+  /^100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}$/,
   /^172\.(?:1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3}$/,
   /^192\.168\.\d{1,3}\.\d{1,3}$/,
+  /^0x[0-9a-f]+$/i,
+  /^\d+$/,
   /\.internal$/i,
   /\.local$/i,
 ];
@@ -199,18 +205,12 @@ export function isSameOriginMutationRequest(
   input: SameOriginMutationCheckInput
 ): boolean {
   const requestedWith = (input.requestedWith || '').trim().toLowerCase();
-  if (
-    requestedWith === 'crosx-internal-client' ||
-    requestedWith === 'xmlhttprequest'
-  ) {
-    return true;
-  }
+  const originOrReferer = (input.origin || input.referer || '').trim();
 
   if (input.hasBearerOrApiKey || input.hasSessionHeader) {
     return true;
   }
 
-  const originOrReferer = (input.origin || input.referer || '').trim();
   if (!originOrReferer) {
     return true;
   }
@@ -224,7 +224,7 @@ export function isSameOriginMutationRequest(
 
   const rawHost = (input.forwardedHost || input.host || '').trim();
   if (!rawHost) {
-    return true;
+    return requestedWith === 'crosx-internal-client';
   }
 
   const hostClean = rawHost.split(',')[0].trim().toLowerCase();
@@ -232,10 +232,6 @@ export function isSameOriginMutationRequest(
   const originHostname = parsedOrigin.hostname.toLowerCase();
 
   if (originHost === hostClean) {
-    return true;
-  }
-
-  if (originHostname === 'crosmo.crosx.in') {
     return true;
   }
 

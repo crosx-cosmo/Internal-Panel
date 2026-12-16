@@ -1,7 +1,9 @@
 import crypto from 'node:crypto';
 import {
   ADMIN_ROLE_DEFINITIONS,
+  mergeAuthActivityLogs,
   type AdminRoleCode,
+  type AuthLoginAttemptRecord,
   type BruteForceState,
   type ProvisionedAdminAccount,
   type VerifiedAdminSession,
@@ -18,6 +20,11 @@ const REDIS_SESSIONS_INDEX_KEY = 'crosx:sessions:active_ids';
 const REDIS_ADMIN_SESSIONS_PREFIX = 'crosx:admin_sessions:';
 const REDIS_BRUTEFORCE_PREFIX = 'crosx:bruteforce:';
 const REDIS_AUDIT_LIST_KEY = 'crosx:audit_logs:recent';
+const REDIS_AUTH_ATTEMPTS_LIST_KEY = 'crosx:auth_login_attempts:recent';
+const REDIS_AUTH_ATTEMPTS_CLEARED_AT_KEY = 'crosx:auth_login_attempts:cleared_at';
+
+let inMemoryAuthLoginAttempts: AuthLoginAttemptRecord[] = [];
+let inMemoryAuthLogsClearedAt: string | null = null;
 
 export class SessionConfigurationError extends Error {
   public readonly statusCode = 503;
@@ -74,6 +81,12 @@ export interface ActiveSessionRecord {
   revokedAt: string | null;
 }
 
+export function isValidSessionIdFormat(
+  value: string | null | undefined
+): boolean {
+  return typeof value === 'string' && /^SES-[A-Za-z0-9_-]{8,96}$/.test(value.trim());
+}
+
 /**
  * Persists an operational audit event to Supabase PostgreSQL (public.admin_audit_logs)
  * and pushes to Upstash Redis recent audit list (TTL 24h).
@@ -87,7 +100,7 @@ export async function recordAudit(
   ipAddress: string
 ): Promise<void> {
   const entry: ServerAuditLogRecord = {
-    id: `AUD-${Date.now()}-${Math.floor(100 + Math.random() * 899)}`,
+    id: `AUD-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
     actorEmail,
     actorRole,
     eventCategory,
@@ -177,6 +190,106 @@ export async function listRecentServerAuditLogs(
   return parsed;
 }
 
+/**
+ * Persists an authentication login attempt in Upstash Redis (30-day rolling list)
+ * with an in-memory fallback ring buffer so Authentication Activity Logs remain
+ * available even if Supabase table schemas differ or lag.
+ */
+export async function recordAuthLoginAttemptInRedis(
+  attempt: AuthLoginAttemptRecord
+): Promise<void> {
+  inMemoryAuthLoginAttempts = mergeAuthActivityLogs(
+    [attempt],
+    inMemoryAuthLoginAttempts,
+    100
+  );
+
+  try {
+    const redis = getUpstashRedis();
+    await redis.lpush(REDIS_AUTH_ATTEMPTS_LIST_KEY, JSON.stringify(attempt));
+    await redis.ltrim(REDIS_AUTH_ATTEMPTS_LIST_KEY, 0, 99);
+    await redis.expire(REDIS_AUTH_ATTEMPTS_LIST_KEY, 30 * 24 * 60 * 60);
+  } catch {
+    // In-memory ring buffer retains the event if Redis is temporarily unavailable
+  }
+}
+
+export async function listAuthLoginAttemptsFromRedis(
+  limit = 50
+): Promise<AuthLoginAttemptRecord[]> {
+  let redisEntries: AuthLoginAttemptRecord[] = [];
+  try {
+    const redis = getUpstashRedis();
+    const rawItems = await redis.lrange<string | AuthLoginAttemptRecord>(
+      REDIS_AUTH_ATTEMPTS_LIST_KEY,
+      0,
+      Math.max(0, limit - 1)
+    );
+    if (Array.isArray(rawItems)) {
+      for (const item of rawItems) {
+        if (typeof item === 'string') {
+          try {
+            const parsed = JSON.parse(item) as AuthLoginAttemptRecord;
+            if (parsed && parsed.id && parsed.email) {
+              redisEntries.push(parsed);
+            }
+          } catch {
+            // Skip malformed JSON item
+          }
+        } else if (item && typeof item === 'object' && item.id && item.email) {
+          redisEntries.push(item as AuthLoginAttemptRecord);
+        }
+      }
+    }
+  } catch {
+    // Fall back to in-memory ring buffer
+  }
+
+  return mergeAuthActivityLogs(redisEntries, inMemoryAuthLoginAttempts, limit);
+}
+
+export async function getAuthLogsClearedAtFromRedis(): Promise<string | null> {
+  try {
+    const redis = getUpstashRedis();
+    const val = await redis.get<string>(REDIS_AUTH_ATTEMPTS_CLEARED_AT_KEY);
+    if (typeof val === 'string' && val.trim()) {
+      return val.trim();
+    }
+  } catch {
+    // Fall back to in-memory marker
+  }
+  return inMemoryAuthLogsClearedAt;
+}
+
+export async function clearAuthTelemetryInRedis(): Promise<number> {
+  const prevCount = inMemoryAuthLoginAttempts.length;
+  const nowIso = new Date().toISOString();
+  inMemoryAuthLoginAttempts = [];
+  inMemoryAuthLogsClearedAt = nowIso;
+
+  let redisCount = 0;
+  try {
+    const redis = getUpstashRedis();
+    const existing = await redis.lrange<string | AuthLoginAttemptRecord>(
+      REDIS_AUTH_ATTEMPTS_LIST_KEY,
+      0,
+      99
+    );
+    redisCount = Array.isArray(existing) ? existing.length : 0;
+    await Promise.allSettled([
+      redis.del(REDIS_AUTH_ATTEMPTS_LIST_KEY),
+      redis.del(REDIS_AUDIT_LIST_KEY),
+      redis.set(REDIS_AUTH_ATTEMPTS_CLEARED_AT_KEY, nowIso, {
+        ex: 30 * 24 * 60 * 60,
+      }),
+    ]);
+  } catch {
+    // Non-fatal if Redis is unavailable
+  }
+
+  return Math.max(prevCount, redisCount);
+}
+
 export async function getBruteForceStateFromRedis(
   ipAddress: string,
   email: string
@@ -227,7 +340,7 @@ export function extractSessionIdFromCookieOrToken(
     return { sessionId: null, embeddedSession: null };
   }
   const trimmed = rawCookieOrToken.trim();
-  if (trimmed.startsWith('SES-')) {
+  if (isValidSessionIdFormat(trimmed)) {
     return { sessionId: trimmed, embeddedSession: null };
   }
 
@@ -259,13 +372,18 @@ export function extractSessionIdFromCookieOrToken(
     const parsed = JSON.parse(
       Buffer.from(payloadBase64, 'base64url').toString('utf8')
     ) as VerifiedAdminSession;
-    if (!parsed || !parsed.sessionId || !parsed.email || !parsed.roleCode) {
+    if (
+      !parsed ||
+      !isValidSessionIdFormat(parsed.sessionId) ||
+      !parsed.email ||
+      !parsed.roleCode
+    ) {
       return { sessionId: null, embeddedSession: null };
     }
     if (new Date(parsed.expiresAt).getTime() <= Date.now()) {
       return { sessionId: null, embeddedSession: null };
     }
-    return { sessionId: parsed.sessionId, embeddedSession: parsed };
+    return { sessionId: parsed.sessionId.trim(), embeddedSession: parsed };
   } catch {
     return { sessionId: null, embeddedSession: null };
   }
@@ -357,7 +475,7 @@ export async function buildVerifiedSession(
   const ttlSeconds = durationMinutes * 60;
   const now = new Date();
   const expires = new Date(now.getTime() + ttlSeconds * 1000);
-  const sessionId = `SES-${crypto.randomUUID().slice(0, 12).toUpperCase()}`;
+  const sessionId = `SES-${crypto.randomBytes(16).toString('hex').toUpperCase()}`;
 
   const session: VerifiedAdminSession = {
     sessionId,
@@ -414,7 +532,7 @@ export async function updateActiveSessionInRedis(
   updatedSession: VerifiedAdminSession
 ): Promise<void> {
   const cleanId = (sessionId || '').trim();
-  if (!cleanId) return;
+  if (!isValidSessionIdFormat(cleanId)) return;
 
   const remainingMs = Math.max(
     60_000,
@@ -452,7 +570,7 @@ export async function getSessionMetaFromRedis(
   sessionId: string
 ): Promise<ActiveSessionRecord | null> {
   const cleanId = (sessionId || '').trim();
-  if (!cleanId) return null;
+  if (!isValidSessionIdFormat(cleanId)) return null;
   const redis = getUpstashRedis();
   const meta = await redis.get<ActiveSessionRecord>(
     `${REDIS_SESSION_META_PREFIX}${cleanId}`
@@ -467,7 +585,7 @@ export async function revokeSessionInRedis(
   sessionId: string
 ): Promise<ActiveSessionRecord | null> {
   const cleanId = (sessionId || '').trim();
-  if (!cleanId) return null;
+  if (!isValidSessionIdFormat(cleanId)) return null;
 
   const redis = getUpstashRedis();
   const meta = await redis.get<ActiveSessionRecord>(
@@ -507,22 +625,26 @@ export async function revokeAllSessionsInRedis(
     return 0;
   }
 
-  let revokedCount = 0;
-  for (const id of sessionIds) {
-    const sid = String(id || '').trim();
-    if (!sid) continue;
-    await revokeSessionInRedis(sid);
-    revokedCount += 1;
+  const cleanIds = sessionIds
+    .map((id) => String(id || '').trim())
+    .filter(Boolean);
+
+  // Revoke sessions in parallel chunks instead of sequential N+1 round-trips
+  const CHUNK_SIZE = 12;
+  for (let i = 0; i < cleanIds.length; i += CHUNK_SIZE) {
+    await Promise.all(
+      cleanIds.slice(i, i + CHUNK_SIZE).map((sid) => revokeSessionInRedis(sid))
+    );
   }
 
   if (emailFilter) {
     await redis.del(setKey);
   }
-  return revokedCount;
+  return cleanIds.length;
 }
 
 /**
- * Lists active session metadata records stored in Upstash Redis.
+ * Lists active session metadata records stored in Upstash Redis (parallel fetch, zero N+1).
  */
 export async function listActiveSessionsFromRedis(
   limit = 25
@@ -533,23 +655,41 @@ export async function listActiveSessionsFromRedis(
     return [];
   }
 
+  const candidateIds = sessionIds
+    .slice(0, limit)
+    .map((rawId) => String(rawId || '').trim())
+    .filter(Boolean);
+
+  if (candidateIds.length === 0) return [];
+
+  const nowMs = Date.now();
+  const metas = await Promise.all(
+    candidateIds.map((sid) =>
+      redis.get<ActiveSessionRecord>(`${REDIS_SESSION_META_PREFIX}${sid}`)
+    )
+  );
+
   const results: ActiveSessionRecord[] = [];
-  for (const rawId of sessionIds.slice(0, limit)) {
-    const sid = String(rawId || '').trim();
-    if (!sid) continue;
-    const meta = await redis.get<ActiveSessionRecord>(
-      `${REDIS_SESSION_META_PREFIX}${sid}`
-    );
+  const expiredIds: string[] = [];
+
+  for (let i = 0; i < candidateIds.length; i++) {
+    const meta = metas[i];
     if (meta && !meta.revokedAt) {
-      if (new Date(meta.expiresAt).getTime() > Date.now()) {
+      if (Date.parse(meta.expiresAt) > nowMs) {
         results.push(meta);
       } else {
-        await redis.srem(REDIS_SESSIONS_INDEX_KEY, sid);
+        expiredIds.push(candidateIds[i]);
       }
     }
   }
 
+  if (expiredIds.length > 0) {
+    await Promise.allSettled(
+      expiredIds.map((sid) => redis.srem(REDIS_SESSIONS_INDEX_KEY, sid))
+    );
+  }
+
   return results.sort(
-    (a, b) => new Date(b.issuedAt).getTime() - new Date(a.issuedAt).getTime()
+    (a, b) => Date.parse(b.issuedAt) - Date.parse(a.issuedAt)
   );
 }

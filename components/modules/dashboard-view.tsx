@@ -46,11 +46,11 @@ import {
   calculateDashboardKPIs,
   buildMonthlySubmissionConversionSeries,
   buildMonthlyCategoryRevenueScatter,
-  convertToINR,
+  isDeliveredNonRejectedConversion,
+  resolveConversionAmountInr,
   formatINR,
   formatCompactINR,
   formatCompactNumber,
-  type SupportedCurrency,
 } from '@/lib/crosx-logic';
 import { MotionActionButton } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
@@ -284,7 +284,7 @@ export function DashboardView() {
     );
   }, [submissionConversionData]);
 
-  // Live approved-conversion category analytics (reconciles immediately on reject/delete)
+  // Live conversion category analytics (reconciles immediately on reject/delete)
   const categoryAnalytics = useMemo(() => {
     const campById = new Map(campaigns.map((c) => [c.id, c]));
     const map = new Map<
@@ -304,34 +304,29 @@ export function DashboardView() {
     }
 
     for (const conv of conversions) {
-      if ((conv.status || '').toLowerCase() !== 'approved') continue;
+      if (!isDeliveredNonRejectedConversion(conv)) continue;
       const camp = campById.get(conv.campaignId);
       const cat = camp?.category || 'General';
-      const currency = (conv.sourceCurrency || camp?.currency || 'INR') as SupportedCurrency;
-      const rateOverride =
-        currency === 'INR'
-          ? 1
-          : conv.exchangeRateToInr && conv.exchangeRateToInr > 0
-            ? conv.exchangeRateToInr
-            : settings.exchangeRates[currency];
-      const effectiveRates = rateOverride
-        ? { ...settings.exchangeRates, [currency]: rateOverride }
-        : settings.exchangeRates;
-      const revInr = convertToINR(Number(conv.revenue) || 0, currency, effectiveRates).amountInInr;
-      const existing = map.get(cat) ?? {
-        category: cat,
-        revenueInr: 0,
-        conversions: 0,
-      };
-      existing.revenueInr += revInr;
+      let existing = map.get(cat);
+      if (!existing) {
+        existing = { category: cat, revenueInr: 0, conversions: 0 };
+        map.set(cat, existing);
+      }
       existing.conversions += 1;
-      map.set(cat, existing);
+      if ((conv.status || '').toLowerCase() === 'approved' && conv.isPayableEvent !== false) {
+        existing.revenueInr += resolveConversionAmountInr(
+          Number(conv.revenue) || 0,
+          conv.sourceCurrency || camp?.currency,
+          conv.exchangeRateToInr,
+          settings.exchangeRates
+        );
+      }
     }
 
     return Array.from(map.values()).sort((a, b) => b.revenueInr - a.revenueInr);
   }, [campaigns, conversions, settings.exchangeRates]);
 
-  // Live Recharts Scatter Series strictly from real approved conversion timestamps & INR revenue
+  // Live Recharts Scatter Series strictly from real conversion timestamps & INR revenue
   const revenueScatterSeries = useMemo(() => {
     const realSeries = buildMonthlyCategoryRevenueScatter(
       campaigns,
@@ -341,57 +336,25 @@ export function DashboardView() {
     );
     if (realSeries.length === 0) return [];
 
-    const approvedConvs = conversions.filter(
-      (c) => (c.status || '').toLowerCase() === 'approved'
-    );
-    const campById = new Map(campaigns.map((c) => [c.id, c]));
-    const convTimestamps = approvedConvs
-      .map((c) => Date.parse(c.timestamp || ''))
-      .filter((ms) => Number.isFinite(ms));
-    const targetYear =
-      convTimestamps.length > 0
-        ? new Date(Math.max(...convTimestamps)).getFullYear()
-        : new Date().getFullYear();
-
-    const monthlyConvCountByCategory = new Map<string, number[]>();
-    for (const conv of approvedConvs) {
-      const cat = campById.get(conv.campaignId)?.category || 'General';
-      if (!monthlyConvCountByCategory.has(cat)) {
-        monthlyConvCountByCategory.set(cat, Array(12).fill(0));
-      }
-      const ms = Date.parse(conv.timestamp || '');
-      if (Number.isFinite(ms)) {
-        const d = new Date(ms);
-        if (d.getFullYear() === targetYear) {
-          monthlyConvCountByCategory.get(cat)![d.getMonth()] += 1;
-        }
-      }
-    }
-
     const totalRev = realSeries.reduce((acc, s) => acc + s.totalRevenueInr, 0);
 
     return realSeries.map((series, sIdx) => {
       const xOffset = (sIdx - (realSeries.length - 1) / 2) * 0.14;
-      const monthlyConvs = monthlyConvCountByCategory.get(series.category) || Array(12).fill(0);
-      const totalConvs = monthlyConvs.reduce((acc, n) => acc + n, 0);
+      const points: RevenueScatterPoint[] = [];
 
-      const points: RevenueScatterPoint[] = series.points
-        .map((pt) => {
-          const mConv = monthlyConvs[pt.monthIndex] || 0;
-          return {
-            monthIndex: Number((pt.monthIndex + xOffset).toFixed(2)),
-            month: pt.month,
-            revenueInr: pt.value,
-            conversions: mConv,
-            bubbleSize:
-              pt.value > 0 || mConv > 0
-                ? Math.max(85, Math.min(380, 90 + mConv * 24))
-                : 0,
-            verticalName: series.category,
-            color: series.color,
-          };
-        })
-        .filter((pt) => pt.revenueInr > 0 || pt.conversions > 0);
+      for (const pt of series.points) {
+        const mConv = pt.conversions;
+        if (pt.value <= 0 && mConv <= 0) continue;
+        points.push({
+          monthIndex: Number((pt.monthIndex + xOffset).toFixed(2)),
+          month: pt.month,
+          revenueInr: pt.value,
+          conversions: mConv,
+          bubbleSize: Math.max(85, Math.min(380, 90 + mConv * 24)),
+          verticalName: series.category,
+          color: series.color,
+        });
+      }
 
       return {
         key: `scatter_${sIdx}`,
@@ -400,7 +363,7 @@ export function DashboardView() {
         sharePct:
           totalRev > 0 ? Math.round((series.totalRevenueInr / totalRev) * 100) : 0,
         color: series.color,
-        conversions: totalConvs,
+        conversions: series.totalConversions,
         points,
       };
     });
@@ -417,7 +380,17 @@ export function DashboardView() {
   }, [revenueScatterSeries]);
 
   const revenueParts = splitFormattedMetric(formatINR(kpis.totalRevenue));
-  const epcParts = splitFormattedMetric(formatINR(kpis.epc));
+  const leadConfiguredCampaigns = useMemo(
+    () =>
+      campaigns.filter(
+        (c) => Boolean(c.leadEventId && c.leadEventId.trim() && c.leadEventId.toLowerCase() !== 'none')
+      ).length,
+    [campaigns]
+  );
+  const leadRatePct =
+    kpis.totalSubmissions > 0
+      ? Math.round((kpis.totalLeads / kpis.totalSubmissions) * 100)
+      : 0;
 
   const cyclePeriodMode = () => {
     setPeriodMode((prev) =>
@@ -427,7 +400,7 @@ export function DashboardView() {
 
   return (
     <div className="space-y-6">
-      {/* SECTION 1: SIX PRIMARY CROSX KPI CARDS ON TOP (Total Submission, Total Conversion, Total Campaign, Active Campaign, Average EPC, Total Revenue) */}
+      {/* SECTION 1: SIX PRIMARY CROSX KPI CARDS ON TOP (Total Submission, Total Conversion, Total Campaign, Active Campaign, Total Leads, Total Revenue) */}
       <div
         data-testid="dashboard-kpi-grid"
         className="grid grid-cols-1 gap-4 sm:gap-5 sm:grid-cols-2 lg:grid-cols-3"
@@ -493,7 +466,7 @@ export function DashboardView() {
                 {formatCompactNumber(kpis.totalConversions)}
               </span>
               <span className="text-[#71717A] dark:text-neutral-400 font-medium text-base">
-                verified
+                events
               </span>
             </div>
             <div className="mt-3.5 flex items-center justify-between gap-2 text-sm tabular-nums">
@@ -502,7 +475,7 @@ export function DashboardView() {
                 <span>{kpis.conversionRate}% CVR</span>
               </span>
               <span className="text-neutral-500 dark:text-neutral-400 font-medium">
-                Confirmed conversions
+                All tracked events
               </span>
             </div>
           </div>
@@ -588,39 +561,43 @@ export function DashboardView() {
           </div>
         </motion.div>
 
-        {/* 5. Average EPC */}
+        {/* 5. Total Leads */}
         <motion.div
           whileHover={{ y: -2 }}
           whileTap={{ scale: 0.99 }}
           transition={{ type: 'spring', stiffness: 520, damping: 36, mass: 0.45 }}
-          data-testid="kpi-card-average-epc"
-          onClick={() => setActiveSection('campaign-all')}
+          data-testid="kpi-card-total-leads"
+          onClick={() => setActiveSection('reports-conversion')}
           className="crosx-bento-card rounded-[26px] border border-black/[0.05] bg-white dark:bg-[#16110F] dark:border-white/[0.08] p-6 sm:p-7 flex flex-col justify-between cursor-pointer"
         >
           <div className="flex items-center justify-between gap-2">
             <span className="text-base sm:text-[17px] font-semibold text-[#18181B] dark:text-neutral-100">
-              Average EPC
+              Total Leads
             </span>
             <span className="flex h-10 w-10 items-center justify-center rounded-full bg-[#FFF3EB] text-[#EA4310] dark:bg-[#EA4310]/15">
               <Layers className="h-5 w-5" />
             </span>
           </div>
           <div className="mt-4">
-            <div className="text-3xl sm:text-4xl font-bold tracking-tight tabular-nums leading-none">
+            <div className="text-3xl sm:text-4xl font-bold tracking-tight tabular-nums leading-none flex items-baseline gap-2">
               <span className="text-[#111111] dark:text-white">
-                {epcParts.main}
+                {formatCompactNumber(kpis.totalLeads)}
               </span>
-              <span className="text-[#71717A] dark:text-neutral-400 font-medium">
-                {epcParts.suffix}
+              <span className="text-[#71717A] dark:text-neutral-400 font-medium text-base">
+                leads
               </span>
             </div>
             <div className="mt-3.5 flex items-center justify-between gap-2 text-sm tabular-nums">
               <span className="inline-flex items-center gap-1 font-semibold text-[#D92D10]">
                 <ArrowUpRight className="h-4 w-4" />
-                <span>{kpis.conversionRate}% CVR</span>
+                <span>
+                  {kpis.totalSubmissions > 0
+                    ? `${leadRatePct}% lead rate`
+                    : `${leadConfiguredCampaigns} offers bound`}
+                </span>
               </span>
               <span className="text-neutral-500 dark:text-neutral-400 font-medium">
-                Revenue per submission (INR)
+                Eligible lead events
               </span>
             </div>
           </div>

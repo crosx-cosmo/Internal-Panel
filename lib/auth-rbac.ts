@@ -518,6 +518,120 @@ export function getRecentAuthActivityLogs(
 
 export const INITIAL_AUTH_LOGIN_ATTEMPTS: AuthLoginAttemptRecord[] = [];
 
+/**
+ * Pure function: Merges and deduplicates authentication login attempt records
+ * from multiple sources (Supabase, Upstash Redis, local cache), collapsing
+ * duplicate client/server records for the same email + status within 15s and
+ * preferring the primary (server-authoritative) record with real IP/location.
+ */
+export function mergeAuthActivityLogs(
+  primary: AuthLoginAttemptRecord[],
+  secondary: AuthLoginAttemptRecord[] = [],
+  limit: number = 50
+): AuthLoginAttemptRecord[] {
+  const byId = new Map<string, AuthLoginAttemptRecord>();
+  const addValid = (list: AuthLoginAttemptRecord[]) => {
+    for (let i = 0; i < list.length; i++) {
+      const item = list[i];
+      if (
+        item &&
+        typeof item.id === 'string' &&
+        item.id.trim() &&
+        typeof item.email === 'string' &&
+        item.email.trim() &&
+        (item.status === 'success' || item.status === 'failed') &&
+        typeof item.timestamp === 'string' &&
+        !byId.has(item.id)
+      ) {
+        byId.set(item.id, item);
+      }
+    }
+  };
+  addValid(primary);
+  addValid(secondary);
+
+  // O(N) bucket index keyed by `${email}::${status}` to collapse duplicate client/server events within 15s
+  const deduped: { record: AuthLoginAttemptRecord; ms: number }[] = [];
+  const bucketIndices = new Map<string, number[]>();
+  const isPlaceholderIp = (ip: string | undefined) =>
+    !ip || ip === 'CrosX Edge' || ip === '0.0.0.0';
+
+  for (const candidate of byId.values()) {
+    const candidateMs = Date.parse(candidate.timestamp);
+    const bucketKey = `${candidate.email.trim().toLowerCase()}::${candidate.status}`;
+    const indices = bucketIndices.get(bucketKey);
+
+    let matchedIdx = -1;
+    if (indices && Number.isFinite(candidateMs)) {
+      for (let i = 0; i < indices.length; i++) {
+        const idx = indices[i];
+        const existingMs = deduped[idx].ms;
+        if (Number.isFinite(existingMs) && Math.abs(existingMs - candidateMs) <= 15_000) {
+          matchedIdx = idx;
+          break;
+        }
+      }
+    }
+
+    if (matchedIdx === -1) {
+      const newIdx = deduped.length;
+      deduped.push({ record: candidate, ms: candidateMs });
+      if (indices) indices.push(newIdx);
+      else bucketIndices.set(bucketKey, [newIdx]);
+    } else if (
+      isPlaceholderIp(deduped[matchedIdx].record.ipAddress) &&
+      !isPlaceholderIp(candidate.ipAddress)
+    ) {
+      deduped[matchedIdx] = { record: candidate, ms: candidateMs };
+    }
+  }
+
+  deduped.sort((a, b) => {
+    if (Number.isFinite(a.ms) && Number.isFinite(b.ms) && a.ms !== b.ms) {
+      return b.ms - a.ms;
+    }
+    return 0;
+  });
+
+  const cap = Math.max(1, limit);
+  const out: AuthLoginAttemptRecord[] = [];
+  for (let i = 0; i < deduped.length && i < cap; i++) {
+    out.push(deduped[i].record);
+  }
+  return out;
+}
+
+export function readStoredAuthLoginAttempts(): AuthLoginAttemptRecord[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(AUTH_ACTIVITY_LOGS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return mergeAuthActivityLogs(parsed as AuthLoginAttemptRecord[], [], 50);
+  } catch {
+    return [];
+  }
+}
+
+function getSecureRandomHexBytes(byteLen: number): string {
+  const bytes = new Uint8Array(byteLen);
+  if (
+    typeof globalThis.crypto !== 'undefined' &&
+    typeof globalThis.crypto.getRandomValues === 'function'
+  ) {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    const seed = Date.now() ^ Math.floor(performance.now() * 1000);
+    for (let i = 0; i < byteLen; i++) {
+      bytes[i] = ((seed >> ((i % 4) * 8)) + i * 73) & 0xff;
+    }
+  }
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0'))
+    .join('')
+    .toUpperCase();
+}
+
 export function appendStoredAuthLoginAttempt(
   input: Omit<AuthLoginAttemptRecord, 'id' | 'timestamp'> & {
     id?: string;
@@ -526,20 +640,14 @@ export function appendStoredAuthLoginAttempt(
 ): AuthLoginAttemptRecord {
   const newRecord: AuthLoginAttemptRecord = {
     ...input,
-    id: input.id || `AUTH-${Math.floor(9850 + Math.random() * 900)}`,
+    id: input.id || `AUTH-${getSecureRandomHexBytes(3)}`,
     timestamp: input.timestamp || new Date().toISOString(),
   };
 
   if (typeof window !== 'undefined') {
     try {
-      const raw = window.localStorage.getItem(AUTH_ACTIVITY_LOGS_STORAGE_KEY);
-      const existing: AuthLoginAttemptRecord[] = raw
-        ? JSON.parse(raw)
-        : INITIAL_AUTH_LOGIN_ATTEMPTS;
-      const list = Array.isArray(existing) && existing.length > 0
-        ? existing
-        : INITIAL_AUTH_LOGIN_ATTEMPTS;
-      const updated = [newRecord, ...list].slice(0, 30);
+      const existing = readStoredAuthLoginAttempts();
+      const updated = mergeAuthActivityLogs([newRecord], existing, 50);
       window.localStorage.setItem(
         AUTH_ACTIVITY_LOGS_STORAGE_KEY,
         JSON.stringify(updated)
@@ -870,9 +978,7 @@ export function buildWebAuthnCreationChallenge(input: {
     };
   }
 
-  const suffix =
-    input.seedSuffix ||
-    Math.floor(1000 + Math.random() * 8999).toString(16);
+  const suffix = input.seedSuffix || getSecureRandomHexBytes(3).toLowerCase();
 
   let aaguid = '2fc0579f-8113-47ea-b116-bb5a8db9202a';
   let transports: SecurityKeyTransport[] = ['usb', 'nfc'];
@@ -993,9 +1099,17 @@ export function validateProfileAvatarUpload(input: {
   }
 
   const header = raw.slice(5, headerEnd); // e.g. "image/png;base64"
-  const detectedMime = (input.mimeType || header.split(';')[0] || '')
-    .trim()
-    .toLowerCase();
+  const headerParts = header.split(';').map((p) => p.trim().toLowerCase());
+  const detectedMime = (input.mimeType || headerParts[0] || '').trim().toLowerCase();
+
+  if (!headerParts.includes('base64')) {
+    return {
+      valid: false,
+      error: 'Profile DP Data URL must be Base64-encoded.',
+      normalizedDataUrl: '',
+      mimeType: detectedMime,
+    };
+  }
 
   const isAllowed = (ALLOWED_AVATAR_MIME_TYPES as readonly string[]).includes(
     detectedMime
@@ -1009,10 +1123,54 @@ export function validateProfileAvatarUpload(input: {
     };
   }
 
+  const payloadBase64 = raw.slice(headerEnd + 1).replace(/\s+/g, '');
+  if (!payloadBase64 || !/^[A-Za-z0-9+/=]+$/.test(payloadBase64)) {
+    return {
+      valid: false,
+      error: 'Corrupted or invalid Base64 image payload.',
+      normalizedDataUrl: '',
+      mimeType: detectedMime,
+    };
+  }
+
+  if (detectedMime === 'image/svg+xml') {
+    let decodedSvg = '';
+    try {
+      decodedSvg =
+        typeof Buffer !== 'undefined'
+          ? Buffer.from(payloadBase64, 'base64').toString('utf8')
+          : atob(payloadBase64);
+    } catch {
+      return {
+        valid: false,
+        error: 'Unable to decode SVG image payload.',
+        normalizedDataUrl: '',
+        mimeType: detectedMime,
+      };
+    }
+    if (
+      /<\s*(?:script|foreignObject|iframe|object|embed|animate|set)\b/i.test(
+        decodedSvg
+      ) ||
+      /\bon[a-z]+\s*=/i.test(decodedSvg) ||
+      /javascript\s*:/i.test(decodedSvg) ||
+      /\b(?:href|xlink:href)\s*=\s*['"]?\s*(?:https?:|data:|javascript:)/i.test(
+        decodedSvg
+      )
+    ) {
+      return {
+        valid: false,
+        error: 'SVG upload blocked: embedded scripts, event handlers, and external references are prohibited.',
+        normalizedDataUrl: '',
+        mimeType: detectedMime,
+      };
+    }
+  }
+
   const estimatedBytes =
     typeof input.byteSize === 'number' && input.byteSize > 0
       ? input.byteSize
-      : Math.floor(((raw.length - headerEnd - 1) * 3) / 4);
+      : Math.floor((payloadBase64.length * 3) / 4);
 
   if (estimatedBytes > MAX_AVATAR_UPLOAD_BYTES) {
     return {

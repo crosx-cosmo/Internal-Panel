@@ -117,11 +117,13 @@ export function PublicOfferThemedView({
   )}`;
 
   const renderFormSurface = (
-    variant: 'editorial' | 'cobalt' | 'obsidian'
+    variant: 'editorial' | 'cobalt' | 'obsidian' | 'midnight' | 'violet'
   ) => {
     const isDark = variant === 'obsidian';
     const isCobalt = variant === 'cobalt';
     const isEditorial = variant === 'editorial';
+    const isMidnight = variant === 'midnight';
+    const isViolet = variant === 'violet';
 
     return (
       <AnimatePresence mode="wait">
@@ -633,9 +635,13 @@ export function PublicOfferThemedView({
                 'w-full h-13 px-6 font-display font-bold text-sm flex items-center justify-between gap-3 cursor-pointer disabled:opacity-60 transition-all',
                 isDark
                   ? 'crosx-obsidian-pill-cta rounded-full text-white'
-                  : isCobalt
-                    ? 'rounded-full bg-[#0B0D12] hover:bg-[#1B5CFF] text-white shadow-[0_14px_30px_-10px_rgba(11,13,18,0.4)]'
-                    : 'rounded-full bg-[#0B0B0C] hover:bg-[#1E1E22] text-white shadow-[0_14px_30px_-10px_rgba(11,11,12,0.35)]'
+                  : isMidnight
+                    ? 'rounded-xl bg-[#0F172A] hover:bg-[#2563EB] text-white shadow-[0_14px_30px_-10px_rgba(37,99,235,0.45)]'
+                    : isViolet
+                      ? 'rounded-full bg-[#43349A] hover:bg-[#2D245B] text-white shadow-[0_14px_30px_-10px_rgba(67,52,154,0.45)]'
+                      : isCobalt
+                        ? 'rounded-full bg-[#0B0D12] hover:bg-[#1B5CFF] text-white shadow-[0_14px_30px_-10px_rgba(11,13,18,0.4)]'
+                        : 'rounded-full bg-[#0B0B0C] hover:bg-[#1E1E22] text-white shadow-[0_14px_30px_-10px_rgba(11,11,12,0.35)]'
               )}
             >
               <span className="truncate">
@@ -646,9 +652,13 @@ export function PublicOfferThemedView({
                   'flex h-8 w-8 shrink-0 items-center justify-center rounded-full',
                   isDark
                     ? 'bg-emerald-400/20 text-emerald-300'
-                    : isEditorial
-                      ? 'bg-[#FF4514] text-white'
-                      : 'bg-white/15 text-white'
+                    : isMidnight
+                      ? 'bg-[#2563EB] text-white'
+                      : isViolet
+                        ? 'bg-[#B7ABFF]/25 text-[#F0EEFF]'
+                        : isEditorial
+                          ? 'bg-[#FF4514] text-white'
+                          : 'bg-white/15 text-white'
                 )}
               >
                 {isSubmitting ? (
@@ -671,7 +681,13 @@ export function PublicOfferThemedView({
                 <ShieldCheck
                   className={cn(
                     'h-3.5 w-3.5',
-                    isDark ? 'text-emerald-400' : 'text-emerald-600'
+                    isDark
+                      ? 'text-emerald-400'
+                      : isMidnight
+                        ? 'text-[#2563EB]'
+                        : isViolet
+                          ? 'text-[#43349A]'
+                          : 'text-emerald-600'
                   )}
                 />
                 Instant direct deep-link redirect
@@ -682,9 +698,13 @@ export function PublicOfferThemedView({
                   'font-semibold hover:underline',
                   isDark
                     ? 'text-emerald-300'
-                    : isCobalt
-                      ? 'text-[#1B5CFF]'
-                      : 'text-[#FF4514]'
+                    : isMidnight
+                      ? 'text-[#2563EB]'
+                      : isViolet
+                        ? 'text-[#43349A]'
+                        : isCobalt
+                          ? 'text-[#1B5CFF]'
+                          : 'text-[#FF4514]'
                 )}
               >
                 Check UPI Payout Status →
@@ -1094,6 +1114,419 @@ export function PublicOfferThemedView({
             </div>
           </main>
         </div>
+      </div>
+    );
+  }
+
+  // ============================================================================
+  // THEME 05: MIDNIGHT BEAM (Starlight Midnight + Electric Cobalt Spotlight + Pure White Card)
+  // ============================================================================
+  if (themeId === 'midnight_beam') {
+    const rewardDigits = ['₹', ...formattedRewardNumber.replace(/[^\d.,]/g, '').split('')];
+    return (
+      <div
+        data-testid="public-offer-theme-midnight_beam"
+        className="crosx-midnight-canvas min-h-screen text-white flex flex-col justify-between overflow-x-hidden selection:bg-[#2563EB] selection:text-white"
+      >
+        {/* Subtle 3-Zone Top Bar */}
+        <header className="relative z-20 mx-auto w-full max-w-[1120px] px-4 sm:px-6 pt-5 pb-3 flex items-center justify-between gap-6">
+          <Link
+            href={trackerCampaignHref}
+            className="inline-flex items-center gap-2 font-display text-base font-extrabold tracking-tight text-white whitespace-nowrap shrink-0"
+          >
+            <span className="flex h-8 w-8 items-center justify-center shrink-0">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src="/assets/crosx-logo-light.png"
+                alt="CrosX"
+                className="h-8 w-8 object-contain"
+              />
+            </span>
+            <span>CrosX</span>
+          </Link>
+
+          <nav
+            aria-label="Offer portal navigation"
+            className="hidden sm:flex items-center gap-6 text-xs font-medium text-blue-100/80"
+          >
+            <Link
+              href={trackerCampaignHref}
+              className="hover:text-white transition-colors whitespace-nowrap"
+            >
+              TrackerX
+            </Link>
+            <Link
+              href={trackerReferralHref}
+              className="hover:text-white transition-colors whitespace-nowrap"
+            >
+              ReferralX
+            </Link>
+          </nav>
+
+          <Link
+            href={trackerCampaignHref}
+            className="inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-white/10 hover:bg-[#2563EB] hover:border-[#2563EB] px-4 py-1.5 text-xs font-semibold text-white transition-colors whitespace-nowrap shrink-0"
+          >
+            <span>Track Payout</span>
+            <ArrowRight className="h-3.5 w-3.5" />
+          </Link>
+        </header>
+
+        {/* Centered Pure-White Spotlight Card Rising Over Upward Blue Light Beam */}
+        <main className="relative z-10 mx-auto w-full max-w-[1040px] px-4 sm:px-6 pt-4 pb-16">
+          <div className="relative mx-auto max-w-[600px]">
+            {/* Upward Cobalt Volumetric Spotlight Cone */}
+            <div
+              aria-hidden="true"
+              className="crosx-midnight-beam pointer-events-none absolute -bottom-24 left-1/2 -translate-x-1/2 h-72 w-[420px] sm:w-[520px] opacity-95"
+            />
+
+            <motion.section
+              initial={prefersReducedMotion ? false : { opacity: 0, y: 14 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.28 }}
+              className="crosx-midnight-card relative z-10 rounded-[28px] sm:rounded-[32px] p-6 sm:p-9 text-[#0F172A] space-y-6"
+            >
+              {/* Brand Emblem + Headline + Segmented Reward Digit Tiles */}
+              <div className="flex flex-col items-center text-center space-y-3.5">
+                <div className="rounded-2xl border border-slate-200 bg-slate-50 p-2 shadow-2xs">
+                  <CampaignLogoCircle
+                    logoDataUrl={resolvedCampaign.logoAsset?.dataUrl}
+                    brand={resolvedCampaign.brand}
+                    name={resolvedCampaign.name}
+                    size="lg"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <div className="text-xs font-medium text-slate-500">
+                    <span>{resolvedCampaign.brand}</span>{' '}
+                    <span aria-hidden="true">·</span>{' '}
+                    <span>{resolvedCampaign.category}</span>
+                  </div>
+                  <h1 className="font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-[#0F172A] text-balance">
+                    {resolvedCampaign.name}
+                  </h1>
+                </div>
+
+                {/* Iconic Segmented Cashback Reward Digit Tiles */}
+                <div className="space-y-1.5 pt-1">
+                  <div className="text-[11px] font-semibold text-slate-500">
+                    Verified UPI Cashback on {friendlyPayableEventName}
+                  </div>
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    {rewardDigits.map((ch, idx) => (
+                      <span
+                        key={`midnight-tile-${idx}`}
+                        className="flex h-12 w-11 sm:h-13 sm:w-12 items-center justify-center rounded-xl border border-slate-200 bg-white font-display text-xl sm:text-2xl font-extrabold text-[#0F172A] shadow-xs tabular-nums"
+                      >
+                        {ch}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {customReferralConfig && maskedReferrerName && (
+                <div className="rounded-2xl border border-blue-200 bg-blue-50/70 px-4 py-3 flex items-center justify-between gap-2 text-xs">
+                  <span className="inline-flex items-center gap-1.5 font-semibold text-[#1D4ED8]">
+                    <UserCheck className="h-4 w-4" />
+                    Partner Referral Active
+                  </span>
+                  <strong
+                    data-testid="masked-referrer-name"
+                    className="text-[#0F172A]"
+                  >
+                    {maskedReferrerName}
+                  </strong>
+                </div>
+              )}
+
+              {/* Primary UPI & Intake Form Surface */}
+              <div className="pt-1">{renderFormSurface('midnight')}</div>
+
+              {/* Process Guide & Warm Cream Notice Box (Honoring Reference Screenshot 1) */}
+              <div className="pt-2 border-t border-slate-100">
+                <CampaignProcessGuide
+                  campaign={resolvedCampaign}
+                  userPayoutInr={userRewardInr}
+                  heading="How Your Cashback Works"
+                  themeVariant="midnight"
+                />
+              </div>
+
+              {/* Sleek Charcoal Security Capsule Footer inside Card */}
+              <div className="pt-2 flex flex-col items-center gap-2 text-center">
+                <p className="text-[11px] text-slate-500">
+                  Direct verified offer tracking ·{' '}
+                  <strong className="text-slate-700 font-semibold">
+                    NPCI VPA Protected
+                  </strong>
+                </p>
+                <div className="inline-flex items-center gap-2 rounded-lg bg-[#475569] px-3.5 py-1.5 font-mono text-[11px] font-semibold text-white shadow-xs">
+                  <Lock className="h-3.5 w-3.5 text-sky-300" />
+                  <span>{displayPath || `/l/${shortCode}`}</span>
+                </div>
+              </div>
+            </motion.section>
+          </div>
+        </main>
+
+        {/* Luminous Centered Footer over Spotlight Base */}
+        <footer className="relative z-10 mx-auto w-full max-w-[1040px] px-4 sm:px-6 py-6 text-center space-y-2 text-xs text-blue-100/85">
+          <div className="flex items-center justify-center gap-4 font-medium">
+            <Link href={trackerCampaignHref} className="hover:text-white transition-colors">
+              TrackerX
+            </Link>
+            <span aria-hidden="true">·</span>
+            <Link href={trackerReferralHref} className="hover:text-white transition-colors">
+              ReferralX
+            </Link>
+          </div>
+          <div className="text-[11px] text-blue-200/70">
+            CrosX · Verified Instant Cashback Platform
+          </div>
+        </footer>
+      </div>
+    );
+  }
+
+  // ============================================================================
+  // THEME 06: VIOLET PRISM (Royal Indigo-Violet + Periwinkle Highlights + Glass Prism)
+  // ============================================================================
+  if (themeId === 'violet_prism') {
+    return (
+      <div
+        data-testid="public-offer-theme-violet_prism"
+        className="crosx-violet-canvas min-h-screen text-white flex flex-col justify-between overflow-x-hidden selection:bg-[#B7ABFF] selection:text-[#130D2E]"
+      >
+        {/* Top Progress Hairline + 3-Zone Navigation */}
+        <div className="relative z-20 mx-auto w-full max-w-[1160px] px-4 sm:px-6 pt-4 space-y-3">
+          <div className="grid grid-cols-2 gap-2">
+            <div className="h-0.5 rounded-full bg-white/85" />
+            <div className="h-0.5 rounded-full bg-white/20" />
+          </div>
+
+          <header className="flex items-center justify-between gap-6 py-1">
+            <Link
+              href={trackerCampaignHref}
+              className="inline-flex items-center gap-2 font-display text-base font-extrabold tracking-tight text-white whitespace-nowrap shrink-0"
+            >
+              <span className="flex h-8 w-8 items-center justify-center shrink-0">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src="/assets/crosx-logo-light.png"
+                  alt="CrosX"
+                  className="h-8 w-8 object-contain"
+                />
+              </span>
+              <span>CrosX</span>
+            </Link>
+
+            <nav
+              aria-label="Offer portal navigation"
+              className="hidden sm:flex items-center gap-6 text-xs font-medium text-[#D8D2FF]"
+            >
+              <Link
+                href={trackerCampaignHref}
+                className="hover:text-white transition-colors whitespace-nowrap"
+              >
+                TrackerX
+              </Link>
+              <Link
+                href={trackerReferralHref}
+                className="hover:text-white transition-colors whitespace-nowrap"
+              >
+                ReferralX
+              </Link>
+            </nav>
+
+            <Link
+              href={trackerCampaignHref}
+              className="inline-flex items-center gap-1.5 rounded-full border border-[#B7ABFF]/40 bg-white/10 hover:bg-[#B7ABFF] hover:text-[#130D2E] px-4 py-1.5 text-xs font-bold text-white transition-colors whitespace-nowrap shrink-0"
+            >
+              <span>Track Payout</span>
+              <ArrowRight className="h-3.5 w-3.5" />
+            </Link>
+          </header>
+        </div>
+
+        {/* Main 12-Column Balanced Royal Indigo Split */}
+        <main className="relative z-10 mx-auto w-full max-w-[1160px] px-4 sm:px-6 pt-5 pb-16">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+            {/* Left 6 Columns: Editorial Violet Prism Showcase & Process */}
+            <div className="lg:col-span-6 min-w-0 crosx-violet-stage rounded-[28px] p-6 sm:p-8 flex flex-col justify-between gap-6">
+              <div className="space-y-5">
+                <div className="flex items-center gap-3">
+                  <CampaignLogoCircle
+                    logoDataUrl={resolvedCampaign.logoAsset?.dataUrl}
+                    brand={resolvedCampaign.brand}
+                    name={resolvedCampaign.name}
+                    size="lg"
+                  />
+                  <div className="text-xs font-medium text-[#D8D2FF]">
+                    <span className="font-semibold text-white">
+                      {resolvedCampaign.brand}
+                    </span>{' '}
+                    <span aria-hidden="true">·</span>{' '}
+                    <span className="font-mono text-[#B7ABFF]">
+                      {displayPath || `/l/${shortCode}`}
+                    </span>
+                  </div>
+                </div>
+
+                <h1 className="font-display text-3xl sm:text-4xl font-extrabold tracking-tight leading-[1.12] text-white text-balance">
+                  Instant cashback rewards are ready with{' '}
+                  <span className="text-[#B7ABFF]">{resolvedCampaign.name}.</span>
+                </h1>
+
+                <p className="text-sm text-[#DDD8FF]/85 leading-relaxed">
+                  Submit your payout UPI ID and complete{' '}
+                  <strong className="text-white font-semibold">
+                    {friendlyPayableEventName}
+                  </strong>{' '}
+                  to unlock verified{' '}
+                  <strong className="text-[#B7ABFF] font-mono">
+                    {formatINR(userRewardInr)}
+                  </strong>{' '}
+                  cashback straight to your bank.
+                </p>
+
+                {/* Sculpted Translucent Violet Glass Prism Chevron Artwork */}
+                <div className="relative rounded-2xl overflow-hidden border border-[#B7ABFF]/25 bg-[#120B2B]">
+                  <svg
+                    viewBox="0 0 560 156"
+                    className="w-full h-36 sm:h-40 block"
+                    aria-hidden="true"
+                  >
+                    <defs>
+                      <linearGradient id="vp-hero-bg" x1="0" y1="0" x2="1" y2="1">
+                        <stop offset="0%" stopColor="#120C2B" />
+                        <stop offset="48%" stopColor="#43349A" />
+                        <stop offset="100%" stopColor="#1B1343" />
+                      </linearGradient>
+                      <linearGradient id="vp-blade-a" x1="0" y1="0" x2="1" y2="1">
+                        <stop offset="0%" stopColor="#E4DEFF" stopOpacity="0.92" />
+                        <stop offset="35%" stopColor="#8B7BFF" stopOpacity="0.65" />
+                        <stop offset="100%" stopColor="#2D245B" stopOpacity="0.95" />
+                      </linearGradient>
+                      <linearGradient id="vp-blade-b" x1="0" y1="1" x2="1" y2="0">
+                        <stop offset="0%" stopColor="#43349A" stopOpacity="0.85" />
+                        <stop offset="55%" stopColor="#B7ABFF" stopOpacity="0.72" />
+                        <stop offset="100%" stopColor="#FFFFFF" stopOpacity="0.55" />
+                      </linearGradient>
+                    </defs>
+                    <rect width="560" height="156" fill="url(#vp-hero-bg)" />
+                    {[0, 1, 2, 3, 4, 5, 6].map((i) => {
+                      const x = 18 + i * 74;
+                      return (
+                        <g key={i}>
+                          <polygon
+                            points={`${x},16 ${x + 44},16 ${x + 70},78 ${x + 44},140 ${x},140 ${x + 26},78`}
+                            fill={i % 2 === 0 ? 'url(#vp-blade-a)' : 'url(#vp-blade-b)'}
+                            stroke="#B7ABFF"
+                            strokeOpacity="0.55"
+                            strokeWidth="1.2"
+                          />
+                          <line
+                            x1={x + 26}
+                            y1="78"
+                            x2={x + 70}
+                            y2="78"
+                            stroke="#FFFFFF"
+                            strokeOpacity="0.32"
+                            strokeWidth="1"
+                          />
+                        </g>
+                      );
+                    })}
+                  </svg>
+                  <div className="absolute bottom-3 left-3 right-3 flex items-center justify-between rounded-xl bg-[#130D2E]/80 backdrop-blur-md border border-[#B7ABFF]/25 px-3.5 py-2">
+                    <span className="text-xs font-medium text-[#D8D2FF]">
+                      Verified Cashback Payout
+                    </span>
+                    <span className="font-display text-lg font-extrabold text-white tabular-nums inline-flex items-center">
+                      <IndianRupee className="h-4 w-4 text-[#B7ABFF]" />
+                      {formattedRewardNumber}
+                    </span>
+                  </div>
+                </div>
+
+                {customReferralConfig && maskedReferrerName && (
+                  <div className="rounded-2xl border border-[#B7ABFF]/30 bg-[#43349A]/35 p-4 flex items-center justify-between gap-2 text-xs">
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-[#E8E4FF]">
+                      <UserCheck className="h-4 w-4 text-[#B7ABFF]" />
+                      Partner Referral Active
+                    </span>
+                    <strong
+                      data-testid="masked-referrer-name"
+                      className="text-white"
+                    >
+                      {maskedReferrerName}
+                    </strong>
+                  </div>
+                )}
+
+                <CampaignProcessGuide
+                  campaign={resolvedCampaign}
+                  userPayoutInr={userRewardInr}
+                  heading="How Your Cashback Works"
+                  themeVariant="violet"
+                />
+              </div>
+
+              <div className="pt-4 border-t border-white/10 flex items-center justify-between text-[11px] text-[#CFC8FF]/80">
+                <span className="inline-flex items-center gap-1.5">
+                  <Lock className="h-3.5 w-3.5 text-[#B7ABFF]" />
+                  NPCI VPA Protected
+                </span>
+                <span>{friendlyPayableEventName}</span>
+              </div>
+            </div>
+
+            {/* Right 6 Columns: Crisp Off-White High-Contrast Intake Panel */}
+            <div className="lg:col-span-6 min-w-0 crosx-violet-surface rounded-[28px] p-6 sm:p-8 text-[#1A133A] flex flex-col justify-between gap-6">
+              <div className="space-y-6">
+                <div className="border-b border-[#E3DFF8] pb-4 flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-xs font-semibold text-[#43349A]">
+                      {resolvedCampaign.category} · Instant UPI Settlement
+                    </div>
+                    <h2 className="font-display text-2xl font-extrabold tracking-tight text-[#1A133A] mt-0.5">
+                      Claim {formatINR(userRewardInr)} Cashback
+                    </h2>
+                  </div>
+                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[#43349A] text-white shadow-sm">
+                    <Award className="h-5 w-5" />
+                  </div>
+                </div>
+
+                {renderFormSurface('violet')}
+              </div>
+
+              <div className="rounded-2xl border border-[#DFDAFA] bg-white px-4 py-3 flex items-center justify-between text-xs text-slate-600">
+                <span>Payable Qualification</span>
+                <strong className="font-semibold text-[#2D245B]">
+                  {friendlyPayableEventName}
+                </strong>
+              </div>
+            </div>
+          </div>
+        </main>
+
+        {/* Quiet Violet Footer */}
+        <footer className="relative z-10 mx-auto w-full max-w-[1160px] px-4 sm:px-6 py-5 border-t border-white/10 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-[#CFC8FF]/80">
+          <div>CrosX · Verified Instant Cashback Platform</div>
+          <div className="flex items-center gap-4">
+            <Link href={trackerCampaignHref} className="hover:text-white transition-colors">
+              TrackerX
+            </Link>
+            <span aria-hidden="true">·</span>
+            <Link href={trackerReferralHref} className="hover:text-white transition-colors">
+              ReferralX
+            </Link>
+          </div>
+        </footer>
       </div>
     );
   }

@@ -163,6 +163,8 @@ export interface TemplateRecord {
     | 'Editorial Studio'
     | 'Cobalt FinTech'
     | 'Obsidian Neon'
+    | 'Midnight Beam'
+    | 'Violet Prism'
     | 'Lead Capture'
     | 'Postback Schema'
     | 'Offer Wall'
@@ -215,7 +217,7 @@ export const INITIAL_POSTBACK_CONFIG: GlobalPostbackConfig = {
   enabled: true,
   endpointId: 'EP-MASTER-V2',
   canonicalIngestUrl: 'https://crosmo.crosx.in/api/tracking/engine',
-  url: 'https://crosmo.crosx.in/api/tracking/engine?click_id={click_id}&sub_id={sub1}&offer_id={offer_id}&event={event}&payout={payout}&txn_id={txn_id}&source={source}&device_id={device_id}&gaid={gaid}&ip={ip}&timestamp={timestamp}',
+  url: 'https://crosmo.crosx.in/api/tracking/engine?click_id={click_id}&sub_id={sub1}&offer_id={offer_id}&event={event}&txn_id={txn_id}&source={source}&device_id={device_id}&gaid={gaid}&ip={ip}&timestamp={timestamp}',
   method: 'POST',
   timeoutMs: 3500,
   retryAttempts: 3,
@@ -271,7 +273,6 @@ export const INITIAL_POSTBACK_CONFIG: GlobalPostbackConfig = {
     { key: 'sub_id', macro: '{sub1}', enabled: true },
     { key: 'offer_id', macro: '{offer_id}', enabled: true },
     { key: 'event', macro: '{event}', enabled: true },
-    { key: 'payout', macro: '{payout}', enabled: true },
     { key: 'txn_id', macro: '{txn_id}', enabled: true },
     { key: 'source', macro: '{source}', enabled: true },
     { key: 'device_id', macro: '{device_id}', enabled: true },

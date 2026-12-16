@@ -7,8 +7,6 @@ import {
   Sun,
   Moon,
   Bell,
-  Shield,
-  Cpu,
   Save,
   Check,
   IndianRupee,
@@ -178,14 +176,6 @@ export function SettingsView() {
           <TabsTrigger value="notifications" className="gap-1.5">
             <Bell className="h-3.5 w-3.5" />
             <span>Notifications</span>
-          </TabsTrigger>
-          <TabsTrigger value="security" className="gap-1.5">
-            <Shield className="h-3.5 w-3.5" />
-            <span>Security</span>
-          </TabsTrigger>
-          <TabsTrigger value="system" className="gap-1.5">
-            <Cpu className="h-3.5 w-3.5" />
-            <span>System Preferences</span>
           </TabsTrigger>
           <TabsTrigger value="database" className="gap-1.5">
             <Database className="h-3.5 w-3.5" />
@@ -439,69 +429,7 @@ export function SettingsView() {
           </Card>
         </TabsContent>
 
-        {/* 4. SECURITY */}
-        <TabsContent value="security">
-          <Card>
-            <CardHeader>
-              <CardTitle>Network & Traffic Security Policies</CardTitle>
-              <CardDescription>
-                Enforce automated click deduplication, proxy/VPN filtering, and strict CIDR verification.
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-4 max-w-2xl">
-              <div className="flex items-center justify-between rounded-[20px] border border-[#EDE8E0] bg-[#FAF7F2] p-4 dark:border-neutral-800 dark:bg-neutral-900/50">
-                <div>
-                  <div className="text-xs font-semibold text-[#111111] dark:text-white">
-                    Strict Disposable Domain & Datacenter IP Filtering
-                  </div>
-                  <div className="text-[11px] text-[#71717A] dark:text-neutral-400">
-                    Automatically reject clicks and submissions originating from known ASN proxy ranges
-                  </div>
-                </div>
-                <Switch
-                  aria-label="Strict Disposable Domain Filtering"
-                  checked={draft.strictFraudFiltering}
-                  onCheckedChange={(val) =>
-                    setDraft({ ...draft, strictFraudFiltering: val })
-                  }
-                />
-              </div>
-            </CardContent>
-          </Card>
-        </TabsContent>
-
-        {/* 5. SYSTEM PREFERENCES */}
-        <TabsContent value="system">
-          <Card>
-            <CardHeader>
-              <CardTitle>System & Postback Queue Preferences</CardTitle>
-              <CardDescription>
-                Configure exponential backoff retries and telemetry retention parameters.
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-4 max-w-2xl">
-              <div className="flex items-center justify-between rounded-[20px] border border-[#EDE8E0] bg-[#FAF7F2] p-4 dark:border-neutral-800 dark:bg-neutral-900/50">
-                <div>
-                  <div className="text-xs font-semibold text-[#111111] dark:text-white">
-                    Auto-Retry Failed S2S Postbacks (Exponential Backoff)
-                  </div>
-                  <div className="text-[11px] text-[#71717A] dark:text-neutral-400">
-                    Retry non-2xx partner callbacks up to 5 times over 30 minutes
-                  </div>
-                </div>
-                <Switch
-                  aria-label="Auto-Retry Failed S2S Postbacks"
-                  checked={draft.autoRetryFailedPostbacks}
-                  onCheckedChange={(val) =>
-                    setDraft({ ...draft, autoRetryFailedPostbacks: val })
-                  }
-                />
-              </div>
-            </CardContent>
-          </Card>
-        </TabsContent>
-
-        {/* 6. CLEAR DATABASE RECORDS */}
+        {/* 4. CLEAR DATABASE RECORDS */}
         <TabsContent value="database">
           <Card className="border-rose-500/20">
             <CardHeader>

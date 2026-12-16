@@ -178,23 +178,28 @@ export function DataTable<T extends Record<string, unknown>>({
       toast.error('No records available to export');
       return;
     }
+    const sanitizeCsvCell = (rawValue: unknown): string => {
+      const str = String(rawValue ?? '');
+      const neutralized = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+      return `"${neutralized.replace(/"/g, '""')}"`;
+    };
     let csvLines: string[];
     if (exportColumns && exportColumns.length > 0) {
       csvLines = [
-        exportColumns.map((c) => `"${c.header.replace(/"/g, '""')}"`).join(','),
+        exportColumns.map((c) => sanitizeCsvCell(c.header)).join(','),
         ...rowsToExport.map((row) =>
           exportColumns
-            .map((c) => `"${String(c.getValue(row) ?? '').replace(/"/g, '""')}"`)
+            .map((c) => sanitizeCsvCell(c.getValue(row)))
             .join(',')
         ),
       ];
     } else {
       const headers = Object.keys(rowsToExport[0]);
       csvLines = [
-        headers.join(','),
+        headers.map((h) => sanitizeCsvCell(h)).join(','),
         ...rowsToExport.map((row) =>
           headers
-            .map((h) => `"${String(row[h] ?? '').replace(/"/g, '""')}"`)
+            .map((h) => sanitizeCsvCell(row[h]))
             .join(',')
         ),
       ];

@@ -4,7 +4,9 @@ import { z } from 'zod';
 import {
   ADMIN_ROLE_DEFINITIONS,
   buildWebAuthnCreationChallenge,
+  deriveDeviceIdentifier,
   evaluateBruteForceAttempt,
+  mergeAuthActivityLogs,
   resolveSafePasswordResetRedirectUrl,
   roleHasPermission,
   validateAndNormalizeProfileUpdate,
@@ -17,22 +19,28 @@ import {
   type BiometricCredentialType,
   type ProvisionedAdminAccount,
   type RegisteredHardwareSecurityKey,
+  type VerifiedAdminSession,
 } from '@/lib/auth-rbac';
 import {
   CROSX_SESSION_COOKIE,
   buildVerifiedSession,
   clearBruteForceStateInRedis,
+  getAuthLogsClearedAtFromRedis,
   getBruteForceStateFromRedis,
   getSessionMetaFromRedis,
   listActiveSessionsFromRedis,
+  listAuthLoginAttemptsFromRedis,
   listRecentServerAuditLogs,
   recordAudit,
+  recordAuthLoginAttemptInRedis,
   revokeAllSessionsInRedis,
   revokeSessionInRedis,
   saveBruteForceStateToRedis,
   signSessionPayload,
   updateActiveSessionInRedis,
   verifyRequestSession,
+  type ActiveSessionRecord,
+  type ServerAuditLogRecord,
 } from '@/lib/session-server';
 import { resolveTurnstileSiteKey } from '@/lib/supabase';
 import {
@@ -44,8 +52,10 @@ import {
 import {
   hashAdminPasswordScrypt,
   inspectPayloadForMaliciousPatterns,
+  sanitizeUntrustedString,
   verifyAdminPasswordScrypt,
 } from '@/lib/security-shield';
+import { normalizeClientIp } from '@/lib/crosx-logic';
 import {
   UpstashConfigurationError,
   checkLoginBruteForceLimit,
@@ -103,12 +113,15 @@ const AuthPostRequestSchema = z.object({
 });
 
 function getClientIp(req: NextRequest): string {
-  const cfIp = req.headers.get('cf-connecting-ip');
-  if (cfIp) return cfIp.trim();
+  const cfIp = normalizeClientIp(req.headers.get('cf-connecting-ip'));
+  if (cfIp) return cfIp;
   const forwarded = req.headers.get('x-forwarded-for');
   if (forwarded) {
-    return forwarded.split(',')[0].trim();
+    const firstHop = normalizeClientIp(forwarded.split(',')[0]);
+    if (firstHop) return firstHop;
   }
+  const realIp = normalizeClientIp(req.headers.get('x-real-ip'));
+  if (realIp) return realIp;
   return '0.0.0.0';
 }
 
@@ -196,18 +209,34 @@ async function verifyCloudflareTurnstileToken(
   }
 }
 
+function isUuidString(value: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+    value
+  );
+}
+
 async function persistAuthAttemptAndAuditToSupabase(
   attempt: AuthLoginAttemptRecord,
   roleCode: AdminRoleCode | 'unauthenticated',
   eventAction: string
 ): Promise<void> {
+  // Always persist in Upstash Redis + in-memory ring buffer first so logs never vanish
+  await recordAuthLoginAttemptInRedis(attempt);
+
   const supabaseServer = getSupabaseServerClient();
   if (!supabaseServer) return;
 
+  const dbAttemptId = isUuidString(attempt.id)
+    ? attempt.id
+    : crypto.randomUUID();
+  const dbAuditId = crypto.randomUUID();
+
   try {
-    await Promise.all([
-      supabaseServer.from('admin_login_attempts').insert({
-        id: attempt.id,
+    // 1. Insert into admin_login_attempts with progressive fallback for older schemas
+    const fullAttemptRes = await supabaseServer
+      .from('admin_login_attempts')
+      .insert({
+        id: dbAttemptId,
         email: attempt.email,
         actor_name: attempt.actorName,
         ip_address: attempt.ipAddress,
@@ -217,20 +246,55 @@ async function persistAuthAttemptAndAuditToSupabase(
         succeeded: attempt.status === 'success',
         failure_reason: attempt.failureReason || null,
         attempted_at: attempt.timestamp,
-      }),
-      supabaseServer.from('admin_audit_logs').insert({
-        id: `AUD-${Date.now()}-${Math.floor(100 + Math.random() * 899)}`,
+      });
+
+    if (fullAttemptRes.error) {
+      // Retry with core columns (handles legacy tables missing actor_name/device_type/location)
+      const coreAttemptRes = await supabaseServer
+        .from('admin_login_attempts')
+        .insert({
+          email: attempt.email,
+          ip_address: attempt.ipAddress,
+          user_agent: attempt.deviceIdentifier,
+          succeeded: attempt.status === 'success',
+          failure_reason: attempt.failureReason || null,
+          attempted_at: attempt.timestamp,
+        });
+
+      if (coreAttemptRes.error) {
+        // Final minimal insert
+        await supabaseServer.from('admin_login_attempts').insert({
+          email: attempt.email,
+          ip_address: attempt.ipAddress,
+          succeeded: attempt.status === 'success',
+        });
+      }
+    }
+
+    // 2. Insert into admin_audit_logs with UUID id + fallback
+    const auditRes = await supabaseServer.from('admin_audit_logs').insert({
+      id: dbAuditId,
+      actor_email: attempt.email,
+      actor_role: roleCode,
+      event_category: 'auth',
+      event_action: eventAction,
+      target_resource: 'supabase_auth',
+      ip_address: attempt.ipAddress,
+      created_at: attempt.timestamp,
+    });
+
+    if (auditRes.error) {
+      await supabaseServer.from('admin_audit_logs').insert({
         actor_email: attempt.email,
         actor_role: roleCode,
         event_category: 'auth',
         event_action: eventAction,
         target_resource: 'supabase_auth',
         ip_address: attempt.ipAddress,
-        created_at: attempt.timestamp,
-      }),
-    ]);
+      });
+    }
   } catch {
-    // Non-fatal if tables are initializing
+    // Non-fatal; Upstash Redis already persisted the attempt
   }
 }
 
@@ -324,36 +388,188 @@ async function fetchRegisteredSecurityKeysFromSupabase(
   }
 }
 
+function mapSupabaseLoginAttemptRow(
+  row: Record<string, unknown>
+): AuthLoginAttemptRecord {
+  const rawUa = String(row.user_agent || 'Enterprise Browser');
+  const derived = deriveDeviceIdentifier(rawUa, 'password_vault');
+  const rawDeviceType = row.device_type;
+  const deviceType: AuthLoginAttemptRecord['deviceType'] =
+    rawDeviceType === 'Desktop' ||
+    rawDeviceType === 'Mobile' ||
+    rawDeviceType === 'Hardware Key'
+      ? rawDeviceType
+      : derived.deviceType;
+  const deviceIdentifier =
+    rawUa.includes('·') || rawUa.startsWith('DEV-CX-')
+      ? rawUa
+      : derived.deviceIdentifier;
+
+  return {
+    id: String(row.id || `AUTH-${Date.now()}`),
+    email: String(row.email || ''),
+    actorName: String(row.actor_name || row.email || 'Operator'),
+    status: row.succeeded ? 'success' : 'failed',
+    authMethod: 'password_vault',
+    deviceIdentifier,
+    deviceType,
+    ipAddress: String(row.ip_address || '0.0.0.0'),
+    location: String(row.location || 'CrosX Edge'),
+    failureReason:
+      typeof row.failure_reason === 'string' ? row.failure_reason : null,
+    timestamp: String(
+      row.attempted_at || row.created_at || new Date().toISOString()
+    ),
+  };
+}
+
 async function fetchAuthLoginAttemptsFromSupabase(
-  limit = 25
+  limit = 40
 ): Promise<AuthLoginAttemptRecord[]> {
   const supabase = getSupabaseServerClient();
   if (!supabase) return [];
   try {
-    const { data, error } = await supabase
+    let { data, error } = await supabase
       .from('admin_login_attempts')
       .select('*')
       .order('attempted_at', { ascending: false })
       .limit(limit);
+
+    if (error) {
+      // Fallback for legacy schemas without attempted_at column
+      const fallback = await supabase
+        .from('admin_login_attempts')
+        .select('*')
+        .limit(limit);
+      data = fallback.data;
+      error = fallback.error;
+    }
+
     if (error || !Array.isArray(data)) return [];
-    return data.map((row: Record<string, unknown>) => ({
-      id: String(row.id || `AUTH-${Date.now()}`),
-      email: String(row.email || ''),
-      actorName: String(row.actor_name || row.email || 'Operator'),
-      status: row.succeeded ? 'success' : 'failed',
-      authMethod: 'password_vault',
-      deviceIdentifier: String(row.user_agent || 'Enterprise Browser'),
-      deviceType:
-        (row.device_type as AuthLoginAttemptRecord['deviceType']) || 'Desktop',
-      ipAddress: String(row.ip_address || '0.0.0.0'),
-      location: String(row.location || 'CrosX Edge'),
-      failureReason:
-        typeof row.failure_reason === 'string' ? row.failure_reason : null,
-      timestamp: String(row.attempted_at || new Date().toISOString()),
-    }));
+    return data
+      .map((row) => mapSupabaseLoginAttemptRow(row as Record<string, unknown>))
+      .filter((item) => Boolean(item.email));
   } catch {
     return [];
   }
+}
+
+async function resolveAuthoritativeAuthActivityLogs(
+  session: VerifiedAdminSession,
+  activeSessions: ActiveSessionRecord[],
+  auditLogs: ServerAuditLogRecord[],
+  clearedAt: string | null,
+  limit = 40
+): Promise<AuthLoginAttemptRecord[]> {
+  const [supabaseLogs, redisLogs] = await Promise.all([
+    fetchAuthLoginAttemptsFromSupabase(limit),
+    listAuthLoginAttemptsFromRedis(limit),
+  ]);
+
+  const directMerged = mergeAuthActivityLogs(supabaseLogs, redisLogs, limit);
+  if (directMerged.length > 0) {
+    return directMerged;
+  }
+
+  const clearedAtMs = clearedAt ? Date.parse(clearedAt) : NaN;
+  const isAfterClear = (ts: string): boolean => {
+    if (!Number.isFinite(clearedAtMs)) return true;
+    const ms = Date.parse(ts);
+    return Number.isFinite(ms) && ms > clearedAtMs;
+  };
+
+  // Fallback 1: Synthesize from real auth audit events recorded in admin_audit_logs / Redis
+  const synthesizedFromAudit: AuthLoginAttemptRecord[] = [];
+  for (const log of auditLogs) {
+    if (log.eventCategory !== 'auth' && log.eventCategory !== 'security') {
+      continue;
+    }
+    const actionLower = (log.eventAction || '').toLowerCase();
+    const isSignInOrFailure =
+      actionLower.includes('sign-in') ||
+      actionLower.includes('signed in') ||
+      actionLower.includes('authenticated') ||
+      actionLower.includes('blocked login') ||
+      actionLower.includes('failed') ||
+      actionLower.includes('verification rejected');
+    if (!isSignInOrFailure || !isAfterClear(log.timestamp)) {
+      continue;
+    }
+    const isFailed =
+      actionLower.includes('failed') ||
+      actionLower.includes('blocked') ||
+      actionLower.includes('rejected') ||
+      log.actorRole === 'unauthenticated';
+    synthesizedFromAudit.push({
+      id: `AUD-AUTH-${log.id}`,
+      email: log.actorEmail,
+      actorName: `${log.actorEmail.split('@')[0] || 'Administrator'} (${
+        log.actorRole === 'unauthenticated'
+          ? 'Unverified'
+          : ADMIN_ROLE_DEFINITIONS[log.actorRole]?.displayName || 'Administrator'
+      })`,
+      status: isFailed ? 'failed' : 'success',
+      authMethod: 'password_vault',
+      deviceIdentifier: 'CrosX Verified Session',
+      deviceType: 'Desktop',
+      ipAddress: log.ipAddress || '0.0.0.0',
+      location: isFailed ? 'CrosX Edge' : 'CrosX Verified',
+      failureReason: isFailed ? log.eventAction : null,
+      timestamp: log.timestamp,
+    });
+  }
+
+  // Fallback 2: Synthesize from currently active verified admin sessions in Redis
+  const synthesizedFromSessions: AuthLoginAttemptRecord[] = [];
+  for (const active of activeSessions) {
+    if (!isAfterClear(active.issuedAt)) continue;
+    const derived = deriveDeviceIdentifier(
+      active.userAgent || 'Enterprise Browser',
+      'password_vault'
+    );
+    const roleLabel =
+      ADMIN_ROLE_DEFINITIONS[active.roleCode]?.displayName || 'Administrator';
+    synthesizedFromSessions.push({
+      id: `SES-AUTH-${active.sessionId}`,
+      email: active.email,
+      actorName: `${active.fullName || active.email} (${roleLabel})`,
+      status: 'success',
+      authMethod: 'password_vault',
+      deviceIdentifier: derived.deviceIdentifier,
+      deviceType: derived.deviceType,
+      ipAddress: active.ipAddress || '0.0.0.0',
+      location: 'CrosX Verified',
+      failureReason: null,
+      timestamp: active.issuedAt,
+    });
+  }
+
+  // Ensure the caller's own active session is visible if it was issued after any manual clear
+  if (
+    synthesizedFromAudit.length === 0 &&
+    synthesizedFromSessions.length === 0 &&
+    isAfterClear(session.issuedAt)
+  ) {
+    synthesizedFromSessions.push({
+      id: `SES-AUTH-${session.sessionId}`,
+      email: session.email,
+      actorName: `${session.fullName} (${session.roleDisplayName})`,
+      status: 'success',
+      authMethod: 'password_vault',
+      deviceIdentifier: 'CrosX Verified Session',
+      deviceType: 'Desktop',
+      ipAddress: 'CrosX Verified',
+      location: 'crosmo.crosx.in',
+      failureReason: null,
+      timestamp: session.issuedAt,
+    });
+  }
+
+  return mergeAuthActivityLogs(
+    synthesizedFromSessions,
+    synthesizedFromAudit,
+    limit
+  );
 }
 
 async function fetchAdminAvatarFromSupabase(
@@ -399,24 +615,47 @@ export async function GET(req: NextRequest) {
 
     const supabaseTelemetry = getSupabaseRuntimeTelemetry();
     const turnstileSecretConfigured = Boolean(resolveTurnstileSecretKey());
+    const canManageAdmins = roleHasPermission(session.roleCode, 'admins:manage');
+    const sessionEmailLower = session.email.toLowerCase();
     const emailQueryParam = req.nextUrl.searchParams.get('email')?.trim();
     const requestedEmail = (
-      session.roleCode === 'super_admin' && emailQueryParam
-        ? emailQueryParam
-        : session.email
+      canManageAdmins && emailQueryParam ? emailQueryParam : sessionEmailLower
     ).toLowerCase();
 
     const [
       biometricAuditLogs,
       registeredSecurityKeys,
-      authActivityLogs,
       avatarUrl,
+      rawActiveSessions,
+      rawAuditLogs,
+      authLogsClearedAt,
     ] = await Promise.all([
       fetchBiometricAuditLogsFromSupabase(requestedEmail),
       fetchRegisteredSecurityKeysFromSupabase(requestedEmail),
-      fetchAuthLoginAttemptsFromSupabase(25),
       fetchAdminAvatarFromSupabase(requestedEmail),
+      listActiveSessionsFromRedis(25),
+      listRecentServerAuditLogs(40),
+      getAuthLogsClearedAtFromRedis(),
     ]);
+
+    const activeSessions = canManageAdmins
+      ? rawActiveSessions
+      : rawActiveSessions.filter(
+          (s) => s.email.toLowerCase() === sessionEmailLower
+        );
+    const auditLogs = canManageAdmins
+      ? rawAuditLogs
+      : rawAuditLogs.filter(
+          (log) => log.actorEmail.toLowerCase() === sessionEmailLower
+        );
+
+    const authActivityLogs = await resolveAuthoritativeAuthActivityLogs(
+      session,
+      activeSessions,
+      auditLogs,
+      authLogsClearedAt,
+      40
+    );
 
     if (req.nextUrl.searchParams.get('scope') === 'biometric_audit') {
       return NextResponse.json({
@@ -427,6 +666,7 @@ export async function GET(req: NextRequest) {
         biometricAuditLogs,
         registeredSecurityKeys,
         authActivityLogs,
+        authLogsClearedAt,
       });
     }
 
@@ -443,49 +683,70 @@ export async function GET(req: NextRequest) {
       lastLoginAt: string | null;
     }[] = [];
 
+    let freshSelfRow: Record<string, unknown> | null = null;
     const supabaseServer = getSupabaseServerClient();
     if (supabaseServer) {
       try {
+        const adminsQuery = supabaseServer
+          .from('admins')
+          .select(
+            'id, email, full_name, role_code, department, account_status, two_factor_enabled, timezone, created_at, last_login_at'
+          );
+        const profilesQuery = supabaseServer.from('admin_profiles').select('*');
+
         const [adminsRes, profilesRes] = await Promise.all([
-          supabaseServer
-            .from('admins')
-            .select(
-              'id, email, full_name, role_code, department, account_status, two_factor_enabled, created_at, last_login_at'
-            )
-            .order('created_at', { ascending: false })
-            .limit(25),
-          supabaseServer
-            .from('admin_profiles')
-            .select('*')
-            .order('created_at', { ascending: false })
-            .limit(25),
+          canManageAdmins
+            ? adminsQuery.order('created_at', { ascending: false }).limit(25)
+            : adminsQuery.eq('email', sessionEmailLower).limit(1),
+          canManageAdmins
+            ? profilesQuery.order('created_at', { ascending: false }).limit(25)
+            : profilesQuery.eq('email', sessionEmailLower).limit(1),
         ]);
 
-        const combinedRows = [
-          ...(Array.isArray(adminsRes.data) ? adminsRes.data : []),
-          ...(Array.isArray(profilesRes.data) ? profilesRes.data : []),
-        ] as Record<string, unknown>[];
+        const adminRows = Array.isArray(adminsRes.data)
+          ? (adminsRes.data as Record<string, unknown>[])
+          : [];
+        const profileRows = Array.isArray(profilesRes.data)
+          ? (profilesRes.data as Record<string, unknown>[])
+          : [];
+        const selfProfRow =
+          profileRows.find(
+            (r) => String(r.email || '').toLowerCase() === sessionEmailLower
+          ) || null;
+        const selfAdminRow =
+          adminRows.find(
+            (r) => String(r.email || '').toLowerCase() === sessionEmailLower
+          ) || null;
+        freshSelfRow = selfProfRow || selfAdminRow;
 
-        for (const row of combinedRows) {
+        const seenEmails = new Set<string>();
+        for (const row of [...adminRows, ...profileRows]) {
           const rowEmail = String(row.email || '').toLowerCase();
-          if (
-            !rowEmail ||
-            provisionedAdmins.some((a) => a.email.toLowerCase() === rowEmail)
-          ) {
+          if (!rowEmail || seenEmails.has(rowEmail)) {
             continue;
           }
+          if (!canManageAdmins && rowEmail !== sessionEmailLower) {
+            continue;
+          }
+          seenEmails.add(rowEmail);
           const rc =
             typeof row.role_code === 'string' &&
             row.role_code in ADMIN_ROLE_DEFINITIONS
               ? (row.role_code as AdminRoleCode)
-              : 'admin';
+              : 'read_only';
           provisionedAdmins.push({
             id: String(row.id || crypto.randomUUID()),
             email: rowEmail,
-            fullName: String(row.full_name || rowEmail || 'Administrator'),
+            fullName: sanitizeUntrustedString(
+              String(row.full_name || rowEmail || 'Administrator'),
+              160
+            ),
             roleCode: rc,
             roleDisplayName: ADMIN_ROLE_DEFINITIONS[rc].displayName,
-            department: String(row.department || 'Operations'),
+            department: sanitizeUntrustedString(
+              String(row.department || 'Operations'),
+              160
+            ),
             accountStatus: String(row.account_status || 'active'),
             twoFactorEnabled: Boolean(row.two_factor_enabled),
             createdAt: String(row.created_at || new Date().toISOString()),
@@ -502,7 +763,7 @@ export async function GET(req: NextRequest) {
 
     if (
       !provisionedAdmins.some(
-        (a) => a.email.toLowerCase() === session.email.toLowerCase()
+        (a) => a.email.toLowerCase() === sessionEmailLower
       )
     ) {
       provisionedAdmins.unshift({
@@ -520,51 +781,30 @@ export async function GET(req: NextRequest) {
     }
 
     let hydratedSession = { ...session };
-    if (supabaseServer) {
-      try {
-        const [{ data: latestProf }, { data: latestAdm }] = await Promise.all([
-          supabaseServer
-            .from('admin_profiles')
-            .select('full_name, department, timezone, two_factor_enabled')
-            .eq('email', session.email.toLowerCase())
-            .maybeSingle(),
-          supabaseServer
-            .from('admins')
-            .select('full_name, department, timezone, two_factor_enabled')
-            .eq('email', session.email.toLowerCase())
-            .maybeSingle(),
-        ]);
-        const freshRow = (latestProf || latestAdm) as Record<string, unknown> | null;
-        if (freshRow) {
-          hydratedSession = {
-            ...hydratedSession,
-            fullName:
-              typeof freshRow.full_name === 'string' && freshRow.full_name.trim()
-                ? freshRow.full_name.trim()
-                : hydratedSession.fullName,
-            department:
-              typeof freshRow.department === 'string' && freshRow.department.trim()
-                ? freshRow.department.trim()
-                : hydratedSession.department,
-            timezone:
-              typeof freshRow.timezone === 'string' && freshRow.timezone.trim()
-                ? freshRow.timezone.trim()
-                : hydratedSession.timezone,
-            twoFactorEnabled:
-              typeof freshRow.two_factor_enabled === 'boolean'
-                ? freshRow.two_factor_enabled
-                : hydratedSession.twoFactorEnabled,
-          };
-        }
-      } catch {
-        // Keep session values if profile lookup fails
-      }
+    if (freshSelfRow) {
+      hydratedSession = {
+        ...hydratedSession,
+        fullName:
+          typeof freshSelfRow.full_name === 'string' &&
+          freshSelfRow.full_name.trim()
+            ? freshSelfRow.full_name.trim()
+            : hydratedSession.fullName,
+        department:
+          typeof freshSelfRow.department === 'string' &&
+          freshSelfRow.department.trim()
+            ? freshSelfRow.department.trim()
+            : hydratedSession.department,
+        timezone:
+          typeof freshSelfRow.timezone === 'string' &&
+          freshSelfRow.timezone.trim()
+            ? freshSelfRow.timezone.trim()
+            : hydratedSession.timezone,
+        twoFactorEnabled:
+          typeof freshSelfRow.two_factor_enabled === 'boolean'
+            ? freshSelfRow.two_factor_enabled
+            : hydratedSession.twoFactorEnabled,
+      };
     }
-
-    const [activeSessions, auditLogs] = await Promise.all([
-      listActiveSessionsFromRedis(25),
-      listRecentServerAuditLogs(40),
-    ]);
 
     return NextResponse.json({
       authenticated: true,
@@ -580,6 +820,7 @@ export async function GET(req: NextRequest) {
       biometricAuditLogs,
       registeredSecurityKeys,
       authActivityLogs,
+      authLogsClearedAt,
     });
   } catch (err) {
     if (err instanceof UpstashConfigurationError) {
@@ -670,9 +911,30 @@ export async function POST(req: NextRequest) {
         );
       }
 
+      const { deviceIdentifier: loginDeviceIdentifier, deviceType: loginDeviceType } =
+        deriveDeviceIdentifier(userAgent, 'password_vault');
+
       // Enforce Upstash @upstash/ratelimit login brute-force protection (5 attempts / 15 min per IP + email)
       const rlCheck = await checkLoginBruteForceLimit(ipAddress, email);
       if (!rlCheck.allowed) {
+        const rateLimitAttempt: AuthLoginAttemptRecord = {
+          id: crypto.randomUUID(),
+          email,
+          actorName: `${email.split('@')[0] || 'Operator'} (Rate Limited)`,
+          status: 'failed',
+          authMethod: 'password_vault',
+          deviceIdentifier: loginDeviceIdentifier,
+          deviceType: loginDeviceType,
+          ipAddress,
+          location: 'CrosX Edge',
+          failureReason: `Rate limit exceeded (${Math.ceil(rlCheck.retryAfterSeconds / 60)}m cooldown)`,
+          timestamp: new Date().toISOString(),
+        };
+        await persistAuthAttemptAndAuditToSupabase(
+          rateLimitAttempt,
+          'unauthenticated',
+          `Blocked login by Upstash rate limiter (${rlCheck.retryAfterSeconds}s remaining)`
+        );
         await recordAudit(
           email,
           'unauthenticated',
@@ -686,6 +948,7 @@ export async function POST(req: NextRequest) {
             ok: false,
             lockedOut: true,
             lockoutRemainingSeconds: rlCheck.retryAfterSeconds,
+            authAttempt: rateLimitAttempt,
             error: `Too many login attempts for ${email}. Try again in ${Math.ceil(rlCheck.retryAfterSeconds / 60)} minute(s).`,
           },
           { status: 429, headers: rlCheck.headers }
@@ -696,6 +959,24 @@ export async function POST(req: NextRequest) {
       if (existingBf?.lockedUntilMs && existingBf.lockedUntilMs > Date.now()) {
         const remainingSec = Math.ceil(
           (existingBf.lockedUntilMs - Date.now()) / 1000
+        );
+        const lockoutAttempt: AuthLoginAttemptRecord = {
+          id: crypto.randomUUID(),
+          email,
+          actorName: `${email.split('@')[0] || 'Operator'} (Locked Out)`,
+          status: 'failed',
+          authMethod: 'password_vault',
+          deviceIdentifier: loginDeviceIdentifier,
+          deviceType: loginDeviceType,
+          ipAddress,
+          location: 'CrosX Edge',
+          failureReason: `Brute-force lockout active (${Math.ceil(remainingSec / 60)}m remaining)`,
+          timestamp: new Date().toISOString(),
+        };
+        await persistAuthAttemptAndAuditToSupabase(
+          lockoutAttempt,
+          'unauthenticated',
+          `Blocked login during active Redis brute-force lockout (${remainingSec}s remaining)`
         );
         await recordAudit(
           email,
@@ -710,6 +991,7 @@ export async function POST(req: NextRequest) {
             ok: false,
             lockedOut: true,
             lockoutRemainingSeconds: remainingSec,
+            authAttempt: lockoutAttempt,
             error: `Account temporarily locked due to repeated failed attempts. Try again in ${Math.ceil(remainingSec / 60)} minute(s).`,
           },
           { status: 429, headers: rlCheck.headers }
@@ -722,6 +1004,25 @@ export async function POST(req: NextRequest) {
         ipAddress
       );
       if (!turnstileCheck.verified) {
+        const turnstileAttempt: AuthLoginAttemptRecord = {
+          id: crypto.randomUUID(),
+          email,
+          actorName: `${email.split('@')[0] || 'Operator'} (Unverified)`,
+          status: 'failed',
+          authMethod: 'password_vault',
+          deviceIdentifier: loginDeviceIdentifier,
+          deviceType: loginDeviceType,
+          ipAddress,
+          location: 'CrosX Edge',
+          failureReason:
+            turnstileCheck.error || 'Security verification challenge failed.',
+          timestamp: new Date().toISOString(),
+        };
+        await persistAuthAttemptAndAuditToSupabase(
+          turnstileAttempt,
+          'unauthenticated',
+          `Security verification rejected: ${turnstileCheck.error}`
+        );
         await recordAudit(
           email,
           'unauthenticated',
@@ -734,6 +1035,7 @@ export async function POST(req: NextRequest) {
           {
             ok: false,
             turnstileFailed: true,
+            authAttempt: turnstileAttempt,
             error:
               turnstileCheck.error ||
               'Security verification challenge failed. Please retry.',
@@ -800,13 +1102,13 @@ export async function POST(req: NextRequest) {
         await saveBruteForceStateToRedis(ipAddress, email, bfEval.nextState);
 
         const failedAttempt: AuthLoginAttemptRecord = {
-          id: `AUTH-${Date.now()}-${Math.floor(100 + Math.random() * 899)}`,
+          id: crypto.randomUUID(),
           email,
           actorName: `${email.split('@')[0] || 'Operator'} (Unverified)`,
           status: 'failed',
           authMethod: 'password_vault',
-          deviceIdentifier: userAgent.slice(0, 72),
-          deviceType: 'Desktop',
+          deviceIdentifier: loginDeviceIdentifier,
+          deviceType: loginDeviceType,
           ipAddress,
           location: 'CrosX Edge',
           failureReason: authFailureDetail,
@@ -834,6 +1136,7 @@ export async function POST(req: NextRequest) {
               ok: false,
               lockedOut: true,
               lockoutRemainingSeconds: bfEval.lockoutRemainingSeconds,
+              authAttempt: failedAttempt,
               error:
                 'Maximum failed login attempts reached. Account locked for 15 minutes.',
             },
@@ -845,6 +1148,7 @@ export async function POST(req: NextRequest) {
           {
             ok: false,
             remainingAttempts: bfEval.remainingAttempts,
+            authAttempt: failedAttempt,
             error: `${authFailureDetail} (${bfEval.remainingAttempts} attempt(s) remaining)`,
           },
           { status: 401, headers: rlCheck.headers }
@@ -884,6 +1188,16 @@ export async function POST(req: NextRequest) {
         );
       }
 
+      const bootstrapSuperAdminEmail = (
+        process.env.CROSX_BOOTSTRAP_SUPER_ADMIN_EMAIL || ''
+      )
+        .trim()
+        .toLowerCase();
+      const isBootstrapAdmin =
+        email === 'admin@as.crosx.in' ||
+        email === 'admin@crosx.in' ||
+        (Boolean(bootstrapSuperAdminEmail) && email === bootstrapSuperAdminEmail);
+
       const resolvedRoleCode: AdminRoleCode =
         typeof profileRow?.role_code === 'string' &&
         profileRow.role_code in ADMIN_ROLE_DEFINITIONS
@@ -891,7 +1205,9 @@ export async function POST(req: NextRequest) {
           : typeof supabaseUserMetadata?.role_code === 'string' &&
               supabaseUserMetadata.role_code in ADMIN_ROLE_DEFINITIONS
             ? (supabaseUserMetadata.role_code as AdminRoleCode)
-            : 'super_admin';
+            : isBootstrapAdmin
+              ? 'super_admin'
+              : 'read_only';
 
       const resolvedFullName =
         (typeof profileRow?.full_name === 'string' && profileRow.full_name) ||
@@ -971,13 +1287,13 @@ export async function POST(req: NextRequest) {
       const signedToken = signSessionPayload(session);
 
       const successAttempt: AuthLoginAttemptRecord = {
-        id: `AUTH-${Date.now()}-${Math.floor(100 + Math.random() * 899)}`,
+        id: crypto.randomUUID(),
         email: session.email,
         actorName: `${session.fullName} (${session.roleDisplayName})`,
         status: 'success',
         authMethod: 'password_vault',
-        deviceIdentifier: userAgent.slice(0, 72),
-        deviceType: 'Desktop',
+        deviceIdentifier: loginDeviceIdentifier,
+        deviceType: loginDeviceType,
         ipAddress,
         location: 'CrosX Verified',
         failureReason: null,
@@ -1005,6 +1321,7 @@ export async function POST(req: NextRequest) {
           session,
           sessionToken: signedToken,
           turnstileVerified: turnstileCheck.verified,
+          authAttempt: successAttempt,
         },
         { headers: rlCheck.headers }
       );
@@ -1505,9 +1822,22 @@ export async function POST(req: NextRequest) {
         try {
           const { data: adminRow } = await supabaseServer
             .from('admins')
-            .select('id, password_hash')
+            .select('id, password_hash, account_status')
             .eq('email', email)
             .maybeSingle();
+          if (
+            adminRow &&
+            typeof adminRow.account_status === 'string' &&
+            adminRow.account_status !== 'active'
+          ) {
+            return NextResponse.json(
+              {
+                ok: false,
+                error: `Administrator account (${email}) is currently ${adminRow.account_status}.`,
+              },
+              { status: 403 }
+            );
+          }
           if (
             adminRow &&
             typeof adminRow.password_hash === 'string' &&
@@ -1591,19 +1921,56 @@ export async function POST(req: NextRequest) {
         );
       }
 
+      const revokedCount = await revokeAllSessionsInRedis(email);
+      const { session: freshSession, ttlSeconds } = await buildVerifiedSession(
+        {
+          id: currentSession.adminId,
+          email: currentSession.email,
+          fullName: currentSession.fullName,
+          roleCode: currentSession.roleCode,
+          department: currentSession.department,
+          timezone: currentSession.timezone,
+          accountStatus: 'active',
+          twoFactorEnabled: currentSession.twoFactorEnabled,
+          totpDemoCode: '',
+          sessionTimeoutMinutes: 60,
+          createdAt: currentSession.issuedAt,
+          lastLoginAt: new Date().toISOString(),
+        },
+        currentSession.authProvider,
+        false,
+        currentSession.mfaVerified,
+        ipAddress,
+        userAgent
+      );
+      const freshToken = signSessionPayload(freshSession);
+      const isSecure = isHttpsRequest(req);
+
       await recordAudit(
         email,
         currentSession.roleCode,
         'security',
-        `Administrator rotated account password cleanly (${email})`,
+        `Administrator rotated account password cleanly (${email}, revoked ${revokedCount} prior session(s))`,
         'admins',
         ipAddress
       );
 
-      return NextResponse.json({
+      const res = NextResponse.json({
         ok: true,
-        message: 'Password updated securely across your CrosX account.',
+        revokedSessions: revokedCount,
+        session: freshSession,
+        sessionToken: freshToken,
+        message: 'Password updated securely and prior sessions rotated.',
       });
+      res.cookies.set(CROSX_SESSION_COOKIE, freshToken, {
+        httpOnly: true,
+        sameSite: isSecure ? 'none' : 'lax',
+        secure: isSecure,
+        path: '/',
+        maxAge: ttlSeconds,
+        partitioned: isSecure,
+      });
+      return res;
     }
 
     // 3D. UPDATE OPERATOR PROFILE ATTRIBUTES (PERSISTED TO STORAGE + AUTH METADATA + ACTIVE SESSION)
@@ -2045,7 +2412,7 @@ export async function POST(req: NextRequest) {
         .reduce((max, r) => Math.max(max, r.signCount), 18);
 
       const newBiometricEvent: BiometricAuditEventRecord = {
-        id: `BIO-${Date.now()}-${Math.floor(100 + Math.random() * 899)}`,
+        id: `BIO-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
         email,
         actorName,
         credentialType,
@@ -2164,7 +2531,7 @@ export async function POST(req: NextRequest) {
 
       const nowIso = new Date().toISOString();
       const newSecurityKey: RegisteredHardwareSecurityKey = {
-        id: `KEY-FIDO-${Date.now()}-${Math.floor(100 + Math.random() * 899)}`,
+        id: `KEY-FIDO-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
         email,
         keyNickname,
         credentialType,
@@ -2181,7 +2548,7 @@ export async function POST(req: NextRequest) {
       };
 
       const registrationAuditEvent: BiometricAuditEventRecord = {
-        id: `BIO-${Date.now()}-${Math.floor(100 + Math.random() * 899)}`,
+        id: `BIO-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
         email,
         actorName,
         credentialType,

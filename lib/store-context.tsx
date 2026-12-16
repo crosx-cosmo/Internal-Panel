@@ -89,6 +89,8 @@ import {
   INITIAL_AUTH_LOGIN_ATTEMPTS,
   appendStoredAuthLoginAttempt,
   getClientSessionHeaders,
+  mergeAuthActivityLogs,
+  readStoredAuthLoginAttempts,
   type AuthLoginAttemptRecord,
 } from './auth-rbac';
 
@@ -462,7 +464,6 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
     sessionTimeoutMinutes: 60,
     avatarUrl: null,
   });
-  const [hydrated, setHydrated] = useState(false);
   const [backendSyncStatus, setBackendSyncStatus] =
     useState<BackendSyncStatus>('loading');
   const [backendSyncError, setBackendSyncError] = useState<string | null>(null);
@@ -587,6 +588,43 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
     }
   };
 
+  const reconcileAuthLogsFromServer = (
+    authData: Record<string, unknown> | null | undefined,
+    persistLocal = false
+  ) => {
+    if (!authData || !authData.authenticated) return;
+    const serverLogs: AuthLoginAttemptRecord[] = Array.isArray(
+      authData.authActivityLogs
+    )
+      ? (authData.authActivityLogs as AuthLoginAttemptRecord[])
+      : [];
+    const clearedAtMs =
+      typeof authData.authLogsClearedAt === 'string'
+        ? Date.parse(authData.authLogsClearedAt)
+        : NaN;
+    const localLogs = readStoredAuthLoginAttempts().filter((item) => {
+      if (!Number.isFinite(clearedAtMs)) return true;
+      const ts = Date.parse(item.timestamp);
+      return Number.isFinite(ts) && ts > clearedAtMs;
+    });
+    const merged = mergeAuthActivityLogs(serverLogs, localLogs, 50);
+    setAuthActivityLogs(merged);
+    if (persistLocal) {
+      try {
+        if (merged.length > 0) {
+          window.localStorage.setItem(
+            AUTH_ACTIVITY_LOGS_STORAGE_KEY,
+            JSON.stringify(merged)
+          );
+        } else if (Number.isFinite(clearedAtMs)) {
+          window.localStorage.removeItem(AUTH_ACTIVITY_LOGS_STORAGE_KEY);
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
+  };
+
   useEffect(() => {
     try {
       // Always open Dashboard first on fresh visit; clear any legacy persisted tab
@@ -638,15 +676,22 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
       if (savedAvatar && savedAvatar.startsWith('data:image/')) {
         setProfile((prev) => ({ ...prev, avatarUrl: savedAvatar }));
       }
+      const storedAuthLogs = readStoredAuthLoginAttempts();
+      if (storedAuthLogs.length > 0) {
+        setAuthActivityLogs((prev) =>
+          mergeAuthActivityLogs(prev, storedAuthLogs, 50)
+        );
+      }
     } catch {
       // ignore storage errors
     }
-    setHydrated(true);
 
     const onCustomAuthUpdate = (e: Event) => {
       const customEvt = e as CustomEvent<AuthLoginAttemptRecord[]>;
       if (Array.isArray(customEvt.detail)) {
-        setAuthActivityLogs(customEvt.detail);
+        setAuthActivityLogs((prev) =>
+          mergeAuthActivityLogs(customEvt.detail, prev, 50)
+        );
       }
     };
 
@@ -720,10 +765,7 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
       })
         .then((res) => (res.ok ? res.json() : null))
         .then((authData) => {
-          if (cancelled || !authData) return;
-          if (Array.isArray(authData.authActivityLogs)) {
-            setAuthActivityLogs(authData.authActivityLogs.slice(0, 30));
-          }
+          if (!cancelled) reconcileAuthLogsFromServer(authData, true);
         })
         .catch(() => {
           // Ignore offline auth fetch
@@ -739,8 +781,6 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pathname]);
-
-  void hydrated;
 
   const syncBackendAction = (
     action: string,
@@ -946,14 +986,24 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
 
   const refreshBackendState: CrosXStoreContextValue['refreshBackendState'] = async () => {
     try {
-      const res = await fetch(`/api/backend/state?t=${Date.now()}`, {
-        cache: 'no-store',
-        headers: getClientSessionHeaders({ 'Cache-Control': 'no-cache' }),
-      });
+      const [res, authRes] = await Promise.all([
+        fetch(`/api/backend/state?t=${Date.now()}`, {
+          cache: 'no-store',
+          headers: getClientSessionHeaders({ 'Cache-Control': 'no-cache' }),
+        }),
+        fetch(`/api/auth?t=${Date.now()}`, {
+          cache: 'no-store',
+          headers: getClientSessionHeaders({ 'Cache-Control': 'no-cache' }),
+        }).catch(() => null),
+      ]);
       if (!res.ok) return false;
       const data = await res.json();
       if (!data?.ok || !data?.snapshot) return false;
       applyAuthoritativeSnapshot(data.snapshot);
+      if (authRes && authRes.ok) {
+        const authData = await authRes.json().catch(() => null);
+        reconcileAuthLogsFromServer(authData, true);
+      }
       setBackendSyncStatus('ready');
       setBackendSyncError(null);
       return true;
@@ -1010,7 +1060,7 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
       .map(([k, v]) => `${k}=${String(v)}`);
 
     const candidateSub: SubmissionRecord = {
-      id: `SUB-${Math.floor(49250 + Math.random() * 700)}`,
+      id: generateClientEntityId('SUB'),
       campaignId: camp?.id || input.campaignId,
       offerId: camp?.offerId || input.campaignId,
       campaignName: camp?.name || input.campaignId,
@@ -1129,8 +1179,9 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
     ids,
     status
   ) => {
+    const idSet = new Set(ids);
     const nextConversions = conversions.map((c) =>
-      ids.includes(c.id) ? { ...c, status } : c
+      idSet.has(c.id) ? { ...c, status } : c
     );
     const nextCamps = reconcileCampaignMetricsFromLedger(
       campaigns,
@@ -1150,7 +1201,8 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
 
   const deleteConversion: CrosXStoreContextValue['deleteConversion'] = (ids) => {
     if (!Array.isArray(ids) || ids.length === 0) return;
-    const nextConversions = conversions.filter((c) => !ids.includes(c.id));
+    const idSet = new Set(ids);
+    const nextConversions = conversions.filter((c) => !idSet.has(c.id));
     const nextCamps = reconcileCampaignMetricsFromLedger(
       campaigns,
       submissions,
@@ -1375,7 +1427,7 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
         ? evaluation.normalizedEvent.conversionStatus
         : 'pending';
       const newConv: ConversionRecord = {
-        id: `CNV-${Math.floor(31050 + Math.random() * 890)}`,
+        id: generateClientEntityId('CNV'),
         conversionId: evaluation.normalizedEvent.txId,
         clickId: evaluation.normalizedEvent.clickId,
         campaignId: camp?.id || evaluation.normalizedEvent.campaignId,
@@ -1656,7 +1708,7 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
   const addIpWhitelist: CrosXStoreContextValue['addIpWhitelist'] = (item) => {
     const newIp: IpWhitelistRecord = {
       ...item,
-      id: `IP-${Math.floor(110 + Math.random() * 890)}`,
+      id: generateClientEntityId('IP'),
       addedDate: new Date().toISOString().slice(0, 10),
     };
     setIpWhitelist((prev) => [newIp, ...prev]);
@@ -1684,7 +1736,7 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
   const addTemplate: CrosXStoreContextValue['addTemplate'] = (tpl) => {
     const newTpl: TemplateRecord = {
       ...tpl,
-      id: `TPL-${Math.floor(405 + Math.random() * 500)}`,
+      id: generateClientEntityId('TPL'),
       usageCount: 0,
       updatedAt: new Date().toISOString().slice(0, 10),
     };
@@ -1816,7 +1868,7 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
 
     const camp = campaigns.find((c) => c.id === input.campaignId);
     const nowIso = new Date().toISOString();
-    const newId = `PAY-${Math.floor(9015 + Math.random() * 880)}`;
+    const newId = generateClientEntityId('PAY');
 
     const newPayment: PaymentRecord = {
       id: newId,
@@ -2056,7 +2108,7 @@ export function CrosXProviders({ children }: { children: React.ReactNode }) {
     });
 
     const camp = campaigns.find((c) => c.id === input.campaignId);
-    const newId = `BIL-${Math.floor(4015 + Math.random() * 880)}`;
+    const newId = generateClientEntityId('BIL');
     const record: BillingTransactionRecord = {
       id: newId,
       invoiceNumber: cleanInv,

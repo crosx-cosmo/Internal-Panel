@@ -287,7 +287,7 @@ export function buildExampleTrackingUrl(
     case 'Browser Pixel':
       return `${cleanBase}/api/tracking/engine?action=pixel&offer_id=${encodeURIComponent(cleanOffer)}&c={c}&event={event}&timestamp={timestamp}`;
     case 'CRM':
-      return `${cleanBase}/api/tracking/engine?action=postback&protocol=CRM&offer_id=${encodeURIComponent(cleanOffer)}&c={c}&x={x}&event={event}&payout={payout}`;
+      return `${cleanBase}/api/tracking/engine?action=postback&protocol=CRM&offer_id=${encodeURIComponent(cleanOffer)}&c={c}&x={x}&event={event}`;
     case 'Offer Code':
       return `${cleanBase}/api/tracking/engine?action=postback&protocol=Offer+Code&offer_id=${encodeURIComponent(cleanOffer)}&code={x}&c={c}&event={event}`;
   }
@@ -417,6 +417,8 @@ export interface CampaignRecord {
   exchangeRateToInr: number;
   /** Mandatory payable event identifier from Step 02 */
   payableEventId: string;
+  /** Optional Lead Event identifier from Step 02 counted toward Dashboard Total Leads (never inflates Revenue) */
+  leadEventId?: string;
   conversionCondition: string;
   /** Legacy compatibility alias for totalCap */
   dailyCap: number;
@@ -430,13 +432,25 @@ export interface CampaignRecord {
   createdAt: string;
 }
 
+function getSecureUint32(): number {
+  if (
+    typeof globalThis.crypto !== 'undefined' &&
+    typeof globalThis.crypto.getRandomValues === 'function'
+  ) {
+    const arr = new Uint32Array(1);
+    globalThis.crypto.getRandomValues(arr);
+    return arr[0];
+  }
+  return ((Date.now() ^ Math.floor(performance.now() * 1000)) >>> 0);
+}
+
 export function generateUniqueOfferId(
   existingOfferIds: string[],
   prefix: string = 'OFR'
 ): string {
   const normalizedSet = new Set(existingOfferIds.map((id) => id.trim().toUpperCase()));
   for (let attempt = 0; attempt < 500; attempt++) {
-    const candidate = `${prefix}-${1000 + Math.floor(Math.random() * 8999)}`;
+    const candidate = `${prefix}-${1000 + (getSecureUint32() % 9000)}`;
     if (!normalizedSet.has(candidate.toUpperCase())) {
       return candidate;
     }
@@ -527,8 +541,10 @@ export interface DashboardKPIs {
   /** Total unique stored user submissions */
   totalSubmissions: number;
   totalClicks: number;
-  /** Total confirmed conversions */
+  /** Total confirmed payable conversions */
   totalConversions: number;
+  /** Total eligible lead events (based on each campaign's configured Lead Event) */
+  totalLeads: number;
   conversionRate: number;
   netMargin: number;
   /** Standardized Earnings Per Click in INR */
@@ -588,6 +604,7 @@ export interface LedgerConversionLike {
   eventType?: string;
   isPayableEvent?: boolean;
   status: string;
+  trackingStatus?: string;
   revenue?: number;
   payout?: number;
   sourceCurrency?: string;
@@ -724,20 +741,109 @@ export function isPayableCampaignEvent(
 }
 
 /**
+ * Checks whether an incoming conversion/milestone event qualifies as the campaign's
+ * configured Lead Event for Dashboard "Total Leads" tracking.
+ * Returns false if the campaign has no Lead Event configured.
+ */
+export function isLeadCampaignEvent(
+  eventIdentifier: string | null | undefined,
+  campaign?: Pick<CampaignRecord, 'leadEventId' | 'conversionEvents'> | null
+): boolean {
+  if (!campaign) return false;
+  const rawLeadId = (campaign.leadEventId || '').trim();
+  if (!rawLeadId || rawLeadId.toLowerCase() === 'none') return false;
+
+  const incomingToken = normalizeAffiliateEventToken(eventIdentifier || '');
+  if (!incomingToken) return false;
+
+  const leadTargetToken = normalizeAffiliateEventToken(rawLeadId);
+  if (!leadTargetToken) return false;
+
+  const leadTokens = new Set<string>([leadTargetToken]);
+  const events = Array.isArray(campaign.conversionEvents)
+    ? campaign.conversionEvents
+    : [];
+  for (const ev of events) {
+    const evIdTok = normalizeAffiliateEventToken(ev.id || '');
+    const evIdentTok = normalizeAffiliateEventToken(ev.identifier || '');
+    const evNameTok = normalizeAffiliateEventToken(ev.name || '');
+    if (
+      (evIdTok && evIdTok === leadTargetToken) ||
+      (evIdentTok && evIdentTok === leadTargetToken) ||
+      (evNameTok && evNameTok === leadTargetToken)
+    ) {
+      if (evIdTok) leadTokens.add(evIdTok);
+      if (evIdentTok) leadTokens.add(evIdentTok);
+      if (evNameTok) leadTokens.add(evNameTok);
+    }
+  }
+
+  return leadTokens.has(incomingToken);
+}
+
+export interface ParsedCompositeClickId {
+  raw: string;
+  baseUpi: string;
+  suffix: string | null;
+  sequence: number | null;
+  isComposite: boolean;
+}
+
+/**
+ * Parses a hybrid human-readable Click ID with optional multi-submission suffix
+ * (e.g. "Amal@ptsbi__2" -> { baseUpi: "amal@ptsbi", suffix: "2", sequence: 2, isComposite: true }).
+ * Plain UPI IDs ("Amal@ptsbi") and opaque tokens return isComposite: false with baseUpi = raw.toLowerCase().
+ */
+export function parseCompositeClickId(
+  rawClickId: string | null | undefined
+): ParsedCompositeClickId {
+  const raw = (rawClickId || '').trim();
+  if (!raw || raw === '—') {
+    return { raw: '', baseUpi: '', suffix: null, sequence: null, isComposite: false };
+  }
+  const match = raw.match(/^(.+?)__([0-9a-zA-Z_-]+)$/);
+  if (match && match[1]) {
+    const baseUpi = match[1].trim().toLowerCase();
+    const suffix = match[2].trim();
+    const sequence = /^\d+$/.test(suffix) ? Number.parseInt(suffix, 10) : null;
+    return { raw, baseUpi, suffix, sequence, isComposite: true };
+  }
+  return { raw, baseUpi: raw.toLowerCase(), suffix: null, sequence: null, isComposite: false };
+}
+
+/**
+ * Builds a deterministic, human-readable composite Click ID for multi-submission tracking
+ * (e.g. buildCompositeClickId("Amal@ptsbi", 2) -> "amal@ptsbi__2").
+ */
+export function buildCompositeClickId(
+  baseUpi: string,
+  sequenceNumber: number
+): string {
+  const cleanBase = parseCompositeClickId(baseUpi).baseUpi || baseUpi.trim().toLowerCase();
+  const seq = Math.max(1, Math.floor(Number(sequenceNumber) || 1));
+  return `${cleanBase}__${seq}`;
+}
+
+/**
  * Extracts a stable, normalized user key for submission deduplication within a campaign.
- * Priority: UPI ID -> UPI Hash -> Click ID -> Email -> Phone/Mobile -> Submission ID.
+ * Preserves distinct composite suffix submissions (e.g. user@upi__1 vs user@upi__2 from different IPs)
+ * while still deduplicating accidental identical repeat submissions.
  */
 export function buildSubmissionDeduplicationKey(
   submission: DeduplicatableSubmissionLike
 ): string {
   const campKey = (submission.campaignId || '').trim().toLowerCase() || '_global';
+  const rawClick = (submission.clickId || '').trim().toLowerCase();
+  const parsedClick = parseCompositeClickId(rawClick);
+  if (parsedClick.isComposite && rawClick) {
+    return `${campKey}::clk:${rawClick}`;
+  }
   const rawUpi = String(submission.userData?.upi_id || '')
     .trim()
     .toLowerCase();
   const rawHash = String(submission.userData?.upi_hash || '')
     .trim()
     .toLowerCase();
-  const rawClick = (submission.clickId || '').trim().toLowerCase();
   const rawEmail = (submission.leadEmail || '').trim().toLowerCase();
   const rawPhone = String(
     submission.userData?.mobile ||
@@ -882,36 +988,42 @@ export function mapConversionsToSubmissionsOneToOne<
     return a.idx - b.idx;
   });
 
-  // O(S) hash indices: exact submissionId lookup + (campaignId/offerId::click/upi) inverted buckets
+  // O(S) hash indices: exact submissionId lookup + exact Click ID buckets + base UPI fallback buckets
   const subById = new Map<string, TSub>();
-  const subsByCampClick = new Map<string, TSub[]>();
-  const pushBucket = (key: string, sub: TSub) => {
-    const list = subsByCampClick.get(key);
+  const subsByExactClick = new Map<string, TSub[]>();
+  const subsByBaseUpi = new Map<string, TSub[]>();
+  const pushBucket = (map: Map<string, TSub[]>, key: string, sub: TSub) => {
+    const list = map.get(key);
     if (list) list.push(sub);
-    else subsByCampClick.set(key, [sub]);
+    else map.set(key, [sub]);
   };
 
   for (const { sub } of subWithTs) {
     subById.set(sub.id, sub);
     const subClick = (sub.clickId || '').trim().toLowerCase();
-    const subUpi = String(sub.userData?.upi_id || '')
-      .trim()
-      .toLowerCase();
-    const subCampKeys = Array.from(
-      new Set(
-        [sub.campaignId, (sub as { offerId?: string }).offerId]
-          .map((v) => String(v || '').trim().toLowerCase())
-          .filter(Boolean)
-      )
-    );
-    for (const ck of subCampKeys) {
+    const parsedSubClick = parseCompositeClickId(subClick);
+    const subUpi = parseCompositeClickId(
+      String(sub.userData?.upi_id || '').trim().toLowerCase()
+    ).baseUpi;
+    const ck1 = (sub.campaignId || '').trim().toLowerCase();
+    const rawOffer = ((sub as { offerId?: string }).offerId || '').trim().toLowerCase();
+    const ck2 = rawOffer && rawOffer !== ck1 ? rawOffer : '';
+    const baseKey = parsedSubClick.baseUpi || subUpi;
+
+    const indexForCamp = (ck: string) => {
+      if (!ck) return;
       if (subClick && subClick !== '—') {
-        pushBucket(`${ck}::${subClick}`, sub);
+        pushBucket(subsByExactClick, `${ck}::${subClick}`, sub);
       }
-      if (subUpi && subUpi !== subClick) {
-        pushBucket(`${ck}::${subUpi}`, sub);
+      if (baseKey && baseKey !== '—') {
+        pushBucket(subsByBaseUpi, `${ck}::${baseKey}`, sub);
       }
-    }
+      if (subUpi && subUpi !== baseKey && subUpi !== '—') {
+        pushBucket(subsByBaseUpi, `${ck}::${subUpi}`, sub);
+      }
+    };
+    indexForCamp(ck1);
+    if (ck2) indexForCamp(ck2);
   }
 
   // Pass 1: O(C) exact explicit submissionId link
@@ -927,26 +1039,21 @@ export function mapConversionsToSubmissionsOneToOne<
     }
   }
 
-  // Pass 2: O(C) amortized 1:1 match by (campaignId or offerId, clickId / UPI) via inverted bucket cursors
-  const bucketCursor = new Map<string, number>();
-  for (let i = 0; i < approvedConversions.length; i++) {
-    const conv = approvedConversions[i];
-    const convKey = getConvKey(conv, i);
-    if (usedConvKeys.has(convKey)) continue;
-    const convClick = (conv.clickId || '').trim().toLowerCase();
-    if (!convClick || convClick === '—') continue;
-
-    const convCampKeys = Array.from(
-      new Set(
-        [conv.campaignId, conv.offerId]
-          .map((v) => String(v || '').trim().toLowerCase())
-          .filter(Boolean)
-      )
-    );
-    for (const ck of convCampKeys) {
-      const bucketKey = `${ck}::${convClick}`;
-      const bucket = subsByCampClick.get(bucketKey);
-      if (!bucket) continue;
+  const matchFromBucketMap = (
+    bucketMap: Map<string, TSub[]>,
+    keySelector: (convClick: string) => string
+  ) => {
+    const bucketCursor = new Map<string, number>();
+    const tryMatchCampKey = (
+      ck: string,
+      lookupToken: string,
+      conv: TConv,
+      convKey: string
+    ): boolean => {
+      if (!ck) return false;
+      const bucketKey = `${ck}::${lookupToken}`;
+      const bucket = bucketMap.get(bucketKey);
+      if (!bucket) return false;
 
       let cursor = bucketCursor.get(bucketKey) ?? 0;
       while (cursor < bucket.length && result.has(bucket[cursor].id)) {
@@ -956,14 +1063,70 @@ export function mapConversionsToSubmissionsOneToOne<
         result.set(bucket[cursor].id, conv);
         usedConvKeys.add(convKey);
         bucketCursor.set(bucketKey, cursor + 1);
-        break;
-      } else {
-        bucketCursor.set(bucketKey, cursor);
+        return true;
+      }
+      bucketCursor.set(bucketKey, cursor);
+      return false;
+    };
+
+    for (let i = 0; i < approvedConversions.length; i++) {
+      const conv = approvedConversions[i];
+      const convKey = getConvKey(conv, i);
+      if (usedConvKeys.has(convKey)) continue;
+      const convClick = (conv.clickId || '').trim().toLowerCase();
+      if (!convClick || convClick === '—') continue;
+      const lookupToken = keySelector(convClick);
+      if (!lookupToken) continue;
+
+      const ck1 = (conv.campaignId || '').trim().toLowerCase();
+      const ck2 = (conv.offerId || '').trim().toLowerCase();
+      if (!tryMatchCampKey(ck1, lookupToken, conv, convKey) && ck2 && ck2 !== ck1) {
+        tryMatchCampKey(ck2, lookupToken, conv, convKey);
       }
     }
-  }
+  };
+
+  // Pass 2A: Exact composite/plain Click ID match first (e.g. Amal@ptsbi__2 -> submission #2)
+  matchFromBucketMap(subsByExactClick, (c) => c);
+  // Pass 2B: Fallback to base UPI for legacy/unsuffixed postbacks
+  matchFromBucketMap(subsByBaseUpi, (c) => parseCompositeClickId(c).baseUpi);
 
   return result;
+}
+
+/**
+ * Fast-path predicate: returns true for every delivered non-rejected conversion event
+ * (payable or non-payable milestone) eligible for Total Conversions counting.
+ */
+export function isDeliveredNonRejectedConversion(
+  conv: Pick<LedgerConversionLike, 'status' | 'trackingStatus'>
+): boolean {
+  const stLower = (conv.status || '').toLowerCase();
+  if (stLower === 'rejected' || stLower === 'chargeback' || stLower === 'failed') {
+    return false;
+  }
+  return (conv.trackingStatus || '').toLowerCase() !== 'failed';
+}
+
+/**
+ * Zero-allocation INR conversion helper for hot ledger aggregation loops.
+ * Fast-paths INR records without spreading exchange-rate tables.
+ */
+export function resolveConversionAmountInr(
+  amount: number | undefined,
+  currency: SupportedCurrency | undefined,
+  exchangeRateOverride: number | undefined,
+  rates: Record<string, number | undefined> = DEFAULT_EXCHANGE_RATES_TO_INR
+): number {
+  const num = Number(amount) || 0;
+  if (num === 0) return 0;
+  const cur = (currency || 'INR') as SupportedCurrency;
+  if (cur === 'INR') return roundPaise(num);
+  const rate =
+    exchangeRateOverride && exchangeRateOverride > 0
+      ? exchangeRateOverride
+      : rates[cur] ?? DEFAULT_EXCHANGE_RATES_TO_INR[cur] ?? 1;
+  return roundPaise(num * rate);
 }
 
 /**
@@ -1009,62 +1172,57 @@ export function reconcileCampaignMetricsFromLedger(
     { count: number; revenueInr: number; payoutInr: number }
   >();
   for (const conv of conversions) {
-    if ((conv.status || '').toLowerCase() !== 'approved') continue;
-    if (conv.isPayableEvent === false) continue;
+    if (!isDeliveredNonRejectedConversion(conv)) continue;
     const canonicalId = resolveCanonicalCampaignId(conv);
     if (!canonicalId) continue;
     const matchedCamp = campaignByKey.get(canonicalId.toLowerCase());
-    if (
-      conv.isPayableEvent !== true &&
-      matchedCamp &&
-      conv.eventType &&
-      !isPayableCampaignEvent(conv.eventType, matchedCamp)
-    ) {
-      continue;
+    let entry = convStatsByCampaign.get(canonicalId);
+    if (!entry) {
+      entry = { count: 0, revenueInr: 0, payoutInr: 0 };
+      convStatsByCampaign.set(canonicalId, entry);
     }
-    const entry = convStatsByCampaign.get(canonicalId) || {
-      count: 0,
-      revenueInr: 0,
-      payoutInr: 0,
-    };
-    const currency = (conv.sourceCurrency || 'INR') as SupportedCurrency;
-    const rateOverride =
-      currency === 'INR'
-        ? 1
-        : conv.exchangeRateToInr && conv.exchangeRateToInr > 0
-          ? conv.exchangeRateToInr
-          : rates[currency];
-    const effectiveRates = rateOverride
-      ? { ...rates, [currency]: rateOverride }
-      : rates;
-    const revInr = convertToINR(Number(conv.revenue) || 0, currency, effectiveRates).amountInInr;
-    const payInr = convertToINR(Number(conv.payout) || 0, currency, effectiveRates).amountInInr;
+
+    // Every delivered non-rejected event counts as +1 Conversion (Install, Register, Account Open, Trade, etc.)
     entry.count += 1;
-    entry.revenueInr = roundPaise(entry.revenueInr + revInr);
-    entry.payoutInr = roundPaise(entry.payoutInr + payInr);
-    convStatsByCampaign.set(canonicalId, entry);
+
+    // Revenue & Payout credit STRICTLY approved Payable Events only
+    const eventCountsAsPayable =
+      (conv.status || '').toLowerCase() === 'approved' &&
+      conv.isPayableEvent !== false &&
+      (conv.isPayableEvent === true ||
+        !matchedCamp ||
+        !conv.eventType ||
+        isPayableCampaignEvent(conv.eventType, matchedCamp));
+
+    if (eventCountsAsPayable) {
+      const currency = (conv.sourceCurrency || 'INR') as SupportedCurrency;
+      entry.revenueInr = roundPaise(
+        entry.revenueInr +
+          resolveConversionAmountInr(conv.revenue, currency, conv.exchangeRateToInr, rates)
+      );
+      entry.payoutInr = roundPaise(
+        entry.payoutInr +
+          resolveConversionAmountInr(conv.payout, currency, conv.exchangeRateToInr, rates)
+      );
+    }
   }
 
   return campaigns.map((camp) => {
     const subCount = subsByCampaign.get(camp.id) || 0;
-    const convStats = convStatsByCampaign.get(camp.id) || {
-      count: 0,
-      revenueInr: 0,
-      payoutInr: 0,
-    };
+    const convStats = convStatsByCampaign.get(camp.id);
     const campRate =
       camp.currency === 'INR'
         ? 1
         : rates[camp.currency] || camp.exchangeRateToInr || 1;
     const reconciledRevenue =
-      campRate > 0 ? roundPaise(convStats.revenueInr / campRate) : 0;
+      convStats && campRate > 0 ? roundPaise(convStats.revenueInr / campRate) : 0;
     const reconciledPayout =
-      campRate > 0 ? roundPaise(convStats.payoutInr / campRate) : 0;
+      convStats && campRate > 0 ? roundPaise(convStats.payoutInr / campRate) : 0;
 
     return {
       ...camp,
       clicks: subCount,
-      conversions: convStats.count,
+      conversions: convStats ? convStats.count : 0,
       revenue: reconciledRevenue,
       payoutTotal: reconciledPayout,
     };
@@ -1096,29 +1254,24 @@ export interface RealSubmissionConversionPoint {
 }
 
 /**
- * Aggregates real deduplicated submissions and real approved conversions into
- * chart buckets based solely on actual record timestamps. Returns exact 0 when
- * a bucket has no records — zero placeholder or synthetic counts.
+ * Aggregates real deduplicated submissions and real delivered conversions into
+ * chart buckets based solely on actual record timestamps. Single-pass timestamp
+ * parsing with stack-safe max calculation (no spread into Math.max).
  */
 export function buildMonthlySubmissionConversionSeries(
   submissions: DeduplicatableSubmissionLike[],
   conversions: LedgerConversionLike[],
   periodMode: 'Monthly' | 'Weekly' | 'Yearly' = 'Monthly',
   referenceDate: Date = new Date(),
-  campaigns?: CampaignRecord[]
+  _campaigns?: CampaignRecord[]
 ): RealSubmissionConversionPoint[] {
   const dedupSubs = deduplicateSubmissions(submissions, conversions);
-  const approvedConvs = conversions.filter((c) => {
-    if ((c.status || '').toLowerCase() !== 'approved') return false;
-    if (c.isPayableEvent === false) return false;
-    if (c.isPayableEvent !== true && campaigns && campaigns.length > 0 && c.eventType) {
-      const matchedCamp = campaigns.find((camp) => isSameCampaignOrOffer(camp, c));
-      if (matchedCamp && !isPayableCampaignEvent(c.eventType, matchedCamp)) {
-        return false;
-      }
+  const deliveredConvs: LedgerConversionLike[] = [];
+  for (let i = 0; i < conversions.length; i++) {
+    if (isDeliveredNonRejectedConversion(conversions[i])) {
+      deliveredConvs.push(conversions[i]);
     }
-    return true;
-  });
+  }
 
   if (periodMode === 'Weekly') {
     const buckets: { key: string; label: string; submissions: number; conversions: number }[] = [];
@@ -1127,9 +1280,8 @@ export function buildMonthlySubmissionConversionSeries(
     for (let offset = 6; offset >= 0; offset--) {
       const d = new Date(base);
       d.setDate(base.getDate() - offset);
-      const key = `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
       buckets.push({
-        key,
+        key: `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`,
         label: `${DAY_LABELS[d.getDay()]} ${d.getDate()}`,
         submissions: 0,
         conversions: 0,
@@ -1143,7 +1295,7 @@ export function buildMonthlySubmissionConversionSeries(
       const b = map.get(`${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`);
       if (b) b.submissions += 1;
     }
-    for (const c of approvedConvs) {
+    for (const c of deliveredConvs) {
       const ms = Date.parse(c.timestamp || '');
       if (!Number.isFinite(ms)) continue;
       const d = new Date(ms);
@@ -1159,56 +1311,60 @@ export function buildMonthlySubmissionConversionSeries(
   }
 
   if (periodMode === 'Yearly') {
-    const yearsSet = new Set<number>();
+    const map = new Map<number, { submissions: number; conversions: number }>();
     const currentYear = referenceDate.getFullYear();
     for (let y = currentYear - 3; y <= currentYear; y++) {
-      yearsSet.add(y);
+      map.set(y, { submissions: 0, conversions: 0 });
     }
-    for (const s of dedupSubs) {
-      const ms = Date.parse(s.timestamp || '');
-      if (Number.isFinite(ms)) yearsSet.add(new Date(ms).getFullYear());
-    }
-    for (const c of approvedConvs) {
-      const ms = Date.parse(c.timestamp || '');
-      if (Number.isFinite(ms)) yearsSet.add(new Date(ms).getFullYear());
-    }
-    const years = Array.from(yearsSet).sort((a, b) => a - b);
-    const map = new Map(
-      years.map((y) => [y, { submissions: 0, conversions: 0 }])
-    );
     for (const s of dedupSubs) {
       const ms = Date.parse(s.timestamp || '');
       if (!Number.isFinite(ms)) continue;
-      const entry = map.get(new Date(ms).getFullYear());
+      const yr = new Date(ms).getFullYear();
+      const entry = map.get(yr);
       if (entry) entry.submissions += 1;
+      else map.set(yr, { submissions: 1, conversions: 0 });
     }
-    for (const c of approvedConvs) {
+    for (const c of deliveredConvs) {
       const ms = Date.parse(c.timestamp || '');
       if (!Number.isFinite(ms)) continue;
-      const entry = map.get(new Date(ms).getFullYear());
+      const yr = new Date(ms).getFullYear();
+      const entry = map.get(yr);
       if (entry) entry.conversions += 1;
+      else map.set(yr, { submissions: 0, conversions: 1 });
     }
-    return years.map((y) => {
-      const e = map.get(y)!;
-      return {
+    return Array.from(map.entries())
+      .sort((a, b) => a[0] - b[0])
+      .map(([y, e]) => ({
         month: String(y),
         submissions: e.submissions,
         conversions: e.conversions,
         total: e.submissions + e.conversions,
-      };
-    });
+      }));
   }
 
-  // Monthly (Jan–Dec of latest active year or current year)
-  let targetYear = referenceDate.getFullYear();
-  const timestamps = [
-    ...dedupSubs.map((s) => Date.parse(s.timestamp || '')),
-    ...approvedConvs.map((c) => Date.parse(c.timestamp || '')),
-  ].filter((ms) => Number.isFinite(ms));
-  if (timestamps.length > 0) {
-    const latestYear = new Date(Math.max(...timestamps)).getFullYear();
-    targetYear = latestYear;
+  // Monthly (Jan–Dec of latest active year or current year) — single parse + stack-safe maxMs
+  const subParsed: { year: number; month: number }[] = [];
+  const convParsed: { year: number; month: number }[] = [];
+  let maxMs = -Infinity;
+
+  for (const s of dedupSubs) {
+    const ms = Date.parse(s.timestamp || '');
+    if (!Number.isFinite(ms)) continue;
+    if (ms > maxMs) maxMs = ms;
+    const d = new Date(ms);
+    subParsed.push({ year: d.getFullYear(), month: d.getMonth() });
   }
+  for (const c of deliveredConvs) {
+    const ms = Date.parse(c.timestamp || '');
+    if (!Number.isFinite(ms)) continue;
+    if (ms > maxMs) maxMs = ms;
+    const d = new Date(ms);
+    convParsed.push({ year: d.getFullYear(), month: d.getMonth() });
+  }
+
+  const targetYear = Number.isFinite(maxMs)
+    ? new Date(maxMs).getFullYear()
+    : referenceDate.getFullYear();
 
   const monthly = MONTH_LABELS.map((month) => ({
     month,
@@ -1217,38 +1373,30 @@ export function buildMonthlySubmissionConversionSeries(
     total: 0,
   }));
 
-  for (const s of dedupSubs) {
-    const ms = Date.parse(s.timestamp || '');
-    if (!Number.isFinite(ms)) continue;
-    const d = new Date(ms);
-    if (d.getFullYear() !== targetYear) continue;
-    monthly[d.getMonth()].submissions += 1;
+  for (const p of subParsed) {
+    if (p.year === targetYear) monthly[p.month].submissions += 1;
+  }
+  for (const p of convParsed) {
+    if (p.year === targetYear) monthly[p.month].conversions += 1;
+  }
+  for (let i = 0; i < monthly.length; i++) {
+    monthly[i].total = monthly[i].submissions + monthly[i].conversions;
   }
 
-  for (const c of approvedConvs) {
-    const ms = Date.parse(c.timestamp || '');
-    if (!Number.isFinite(ms)) continue;
-    const d = new Date(ms);
-    if (d.getFullYear() !== targetYear) continue;
-    monthly[d.getMonth()].conversions += 1;
-  }
-
-  return monthly.map((m) => ({
-    ...m,
-    total: m.submissions + m.conversions,
-  }));
+  return monthly;
 }
 
 export interface CategoryMonthlyRevenueSeries {
   category: string;
   color: string;
   totalRevenueInr: number;
-  points: { monthIndex: number; month: string; value: number }[];
+  totalConversions: number;
+  points: { monthIndex: number; month: string; value: number; conversions: number }[];
 }
 
 /**
- * Aggregates real approved conversion revenue (in INR) by campaign category and month.
- * Zero synthetic wave distributions — only actual conversion timestamps and amounts.
+ * Aggregates real approved conversion revenue (in INR) and delivered conversion counts
+ * by campaign category and month in a single stack-safe pass.
  */
 export function buildMonthlyCategoryRevenueScatter(
   campaigns: CampaignRecord[],
@@ -1257,52 +1405,81 @@ export function buildMonthlyCategoryRevenueScatter(
   palette: string[] = ['#7C6BFF', '#2DD4BF', '#FB923C'],
   referenceDate: Date = new Date()
 ): CategoryMonthlyRevenueSeries[] {
-  const approvedConvs = conversions.filter(
-    (c) => (c.status || '').toLowerCase() === 'approved'
-  );
-  const campById = new Map(campaigns.map((c) => [c.id, c]));
-
-  let targetYear = referenceDate.getFullYear();
-  const convTimestamps = approvedConvs
-    .map((c) => Date.parse(c.timestamp || ''))
-    .filter((ms) => Number.isFinite(ms));
-  if (convTimestamps.length > 0) {
-    targetYear = new Date(Math.max(...convTimestamps)).getFullYear();
+  const campById = new Map<string, CampaignRecord>();
+  for (const c of campaigns) {
+    campById.set(c.id, c);
   }
 
-  const byCategory = new Map<string, number[]>();
-  const totalsByCategory = new Map<string, number>();
+  // Single parse pass for delivered conversions + stack-safe maxMs
+  interface ParsedConv {
+    conv: LedgerConversionLike;
+    category: string;
+    isApproved: boolean;
+    revInr: number;
+    year: number | null;
+    month: number;
+  }
 
-  for (const conv of approvedConvs) {
+  const parsed: ParsedConv[] = [];
+  let maxApprovedMs = -Infinity;
+  let maxAnyMs = -Infinity;
+
+  for (const conv of conversions) {
+    if (!isDeliveredNonRejectedConversion(conv)) continue;
+    const stLower = (conv.status || '').toLowerCase();
+    const isApproved = stLower === 'approved';
     const camp = campById.get(conv.campaignId);
     const category = camp?.category || 'General';
-    const currency = (conv.sourceCurrency || camp?.currency || 'INR') as SupportedCurrency;
-    const rateOverride =
-      currency === 'INR'
-        ? 1
-        : conv.exchangeRateToInr && conv.exchangeRateToInr > 0
-          ? conv.exchangeRateToInr
-          : rates[currency];
-    const effectiveRates = rateOverride
-      ? { ...rates, [currency]: rateOverride }
-      : rates;
-    const revInr = convertToINR(Number(conv.revenue) || 0, currency, effectiveRates).amountInInr;
+    const revInr =
+      isApproved && conv.isPayableEvent !== false
+        ? resolveConversionAmountInr(
+            conv.revenue,
+            (conv.sourceCurrency || camp?.currency || 'INR') as SupportedCurrency,
+            conv.exchangeRateToInr,
+            rates
+          )
+        : 0;
 
-    if (!byCategory.has(category)) {
-      byCategory.set(category, Array(12).fill(0));
-    }
     const ms = Date.parse(conv.timestamp || '');
+    let year: number | null = null;
+    let month = 0;
     if (Number.isFinite(ms)) {
+      if (ms > maxAnyMs) maxAnyMs = ms;
+      if (isApproved && ms > maxApprovedMs) maxApprovedMs = ms;
       const d = new Date(ms);
-      if (d.getFullYear() === targetYear) {
-        const arr = byCategory.get(category)!;
-        arr[d.getMonth()] = roundPaise(arr[d.getMonth()] + revInr);
+      year = d.getFullYear();
+      month = d.getMonth();
+    }
+    parsed.push({ conv, category, isApproved, revInr, year, month });
+  }
+
+  const latestMs = Number.isFinite(maxApprovedMs) ? maxApprovedMs : maxAnyMs;
+  const targetYear = Number.isFinite(latestMs)
+    ? new Date(latestMs).getFullYear()
+    : referenceDate.getFullYear();
+
+  const revByCategory = new Map<string, number[]>();
+  const convByCategory = new Map<string, number[]>();
+  const totalsByCategory = new Map<string, number>();
+
+  for (const item of parsed) {
+    if (!revByCategory.has(item.category)) {
+      revByCategory.set(item.category, Array(12).fill(0));
+      convByCategory.set(item.category, Array(12).fill(0));
+    }
+    if (item.year === targetYear) {
+      convByCategory.get(item.category)![item.month] += 1;
+      if (item.isApproved) {
+        const revArr = revByCategory.get(item.category)!;
+        revArr[item.month] = roundPaise(revArr[item.month] + item.revInr);
       }
     }
-    totalsByCategory.set(
-      category,
-      roundPaise((totalsByCategory.get(category) || 0) + revInr)
-    );
+    if (item.isApproved) {
+      totalsByCategory.set(
+        item.category,
+        roundPaise((totalsByCategory.get(item.category) || 0) + item.revInr)
+      );
+    }
   }
 
   const ranked = Array.from(totalsByCategory.entries())
@@ -1310,16 +1487,25 @@ export function buildMonthlyCategoryRevenueScatter(
     .slice(0, 3);
 
   return ranked.map(([category, totalRevenueInr], idx) => {
-    const monthlyArr = byCategory.get(category) || Array(12).fill(0);
+    const monthlyRev = revByCategory.get(category) || Array(12).fill(0);
+    const monthlyConv = convByCategory.get(category) || Array(12).fill(0);
+    let totalConversions = 0;
+    const points = MONTH_LABELS.map((month, monthIndex) => {
+      const mConv = monthlyConv[monthIndex] || 0;
+      totalConversions += mConv;
+      return {
+        monthIndex,
+        month,
+        value: Math.round(monthlyRev[monthIndex] || 0),
+        conversions: mConv,
+      };
+    });
     return {
       category,
       color: palette[idx % palette.length],
       totalRevenueInr,
-      points: MONTH_LABELS.map((month, monthIndex) => ({
-        monthIndex,
-        month,
-        value: Math.round(monthlyArr[monthIndex] || 0),
-      })),
+      totalConversions,
+      points,
     };
   });
 }
@@ -1334,18 +1520,17 @@ export function calculateDashboardKPIs(
   }
 ): DashboardKPIs {
   const totalCampaigns = campaigns.length;
-  const activeCampaigns = campaigns.filter((c) =>
-    isCampaignScheduleActive(c, options?.referenceDate)
-  ).length;
+  let activeCampaigns = 0;
+  for (const c of campaigns) {
+    if (isCampaignScheduleActive(c, options?.referenceDate)) activeCampaigns += 1;
+  }
 
   let totalRevenueInr = 0;
   let totalClicks = 0;
   let totalConversions = 0;
+  let totalLeads = 0;
   let totalPayoutInr = 0;
 
-  // When live conversion ledger is passed, compute conversions, revenue, and payout
-  // directly from approved PAYABLE conversions so non-payable milestones (like install)
-  // never inflate Revenue, Payout, or EPC.
   if (Array.isArray(options?.conversions)) {
     const campLookup = new Map<string, CampaignRecord>();
     for (const c of campaigns) {
@@ -1353,11 +1538,23 @@ export function calculateDashboardKPIs(
       if (c.offerId) campLookup.set(c.offerId.toLowerCase(), c);
     }
     for (const conv of options.conversions) {
-      if ((conv.status || '').toLowerCase() !== 'approved') continue;
-      if (conv.isPayableEvent === false) continue;
+      if (!isDeliveredNonRejectedConversion(conv)) continue;
+
       const matchedCamp =
         campLookup.get((conv.campaignId || '').toLowerCase()) ||
         (conv.offerId ? campLookup.get(conv.offerId.toLowerCase()) : undefined);
+
+      // Every delivered non-rejected event counts as 1 Conversion (Install, Register, Account Open, Trade, etc.)
+      totalConversions += 1;
+
+      // Lead Event counting (works for both non-payable milestones like Install/Registration and payable events)
+      if (matchedCamp && conv.eventType && isLeadCampaignEvent(conv.eventType, matchedCamp)) {
+        totalLeads += 1;
+      }
+
+      // Revenue & Payout counting (strictly approved payable events only)
+      if ((conv.status || '').toLowerCase() !== 'approved') continue;
+      if (conv.isPayableEvent === false) continue;
       if (
         conv.isPayableEvent !== true &&
         matchedCamp &&
@@ -1367,24 +1564,14 @@ export function calculateDashboardKPIs(
         continue;
       }
       const currency = (conv.sourceCurrency || 'INR') as SupportedCurrency;
-      const rateOverride =
-        currency === 'INR'
-          ? 1
-          : conv.exchangeRateToInr && conv.exchangeRateToInr > 0
-            ? conv.exchangeRateToInr
-            : rates[currency];
-      const effectiveRates = rateOverride
-        ? { ...rates, [currency]: rateOverride }
-        : rates;
       totalRevenueInr = roundPaise(
         totalRevenueInr +
-          convertToINR(Number(conv.revenue) || 0, currency, effectiveRates).amountInInr
+          resolveConversionAmountInr(conv.revenue, currency, conv.exchangeRateToInr, rates)
       );
       totalPayoutInr = roundPaise(
         totalPayoutInr +
-          convertToINR(Number(conv.payout) || 0, currency, effectiveRates).amountInInr
+          resolveConversionAmountInr(conv.payout, currency, conv.exchangeRateToInr, rates)
       );
-      totalConversions += 1;
     }
   } else {
     for (const c of campaigns) {
@@ -1395,12 +1582,10 @@ export function calculateDashboardKPIs(
     }
   }
 
-  // Deduplicate submissions per (campaignId, user) so duplicate submissions are never double-counted
   const uniqueSubmissionCount = Array.isArray(options?.submissions)
     ? deduplicateSubmissions(options.submissions, options.conversions).length
     : 0;
 
-  // Denominator: use deduplicated submissions when submissions ledger is supplied; fallback to clicks for legacy callers
   const denominator = Array.isArray(options?.submissions)
     ? uniqueSubmissionCount
     : totalClicks;
@@ -1424,6 +1609,7 @@ export function calculateDashboardKPIs(
       ? uniqueSubmissionCount
       : totalClicks,
     totalConversions,
+    totalLeads,
     conversionRate,
     netMargin,
     epc,
@@ -1669,34 +1855,59 @@ export function filterRecordsByQueryAndFacets<T extends object>(
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
 
+  // Precompute active facets and date cutoff ONCE outside the filter loop (O(1) per row)
+  const activeFacets: [keyof T, string][] = [];
+  for (const [facetKey, facetVal] of Object.entries(facets)) {
+    if (typeof facetVal === 'string' && facetVal.length > 0 && facetVal !== 'all') {
+      activeFacets.push([facetKey as keyof T, facetVal.toLowerCase()]);
+    }
+  }
+
+  let dateCutoffMs: number | null = null;
+  if (dateKey && datePreset !== 'all') {
+    const maxDays =
+      datePreset === 'today'
+        ? 1.5
+        : datePreset === '7d'
+          ? 7.5
+          : datePreset === '30d'
+            ? 30.5
+            : 90.5;
+    dateCutoffMs = referenceDate.getTime() - maxDays * 86_400_000;
+  }
+
+  if (activeFacets.length === 0 && dateCutoffMs === null && normalizedQuery.length === 0) {
+    return records;
+  }
+
   return records.filter((item) => {
-    for (const [facetKey, facetVal] of Object.entries(facets)) {
-      if (typeof facetVal === 'string' && facetVal.length > 0 && facetVal !== 'all') {
-        const recordVal = String(item[facetKey as keyof T] ?? '').toLowerCase();
-        if (recordVal !== facetVal.toLowerCase()) {
+    for (let i = 0; i < activeFacets.length; i++) {
+      const [facetKey, expectedVal] = activeFacets[i];
+      if (String(item[facetKey] ?? '').toLowerCase() !== expectedVal) {
+        return false;
+      }
+    }
+
+    if (dateKey && dateCutoffMs !== null) {
+      const rawDate = item[dateKey];
+      if (typeof rawDate === 'string') {
+        const itemMs = Date.parse(rawDate);
+        if (Number.isFinite(itemMs) && itemMs < dateCutoffMs) {
           return false;
         }
       }
     }
 
-    if (dateKey && datePreset !== 'all') {
-      const rawDate = item[dateKey];
-      if (typeof rawDate === 'string') {
-        const itemDate = new Date(rawDate);
-        const diffDays = (referenceDate.getTime() - itemDate.getTime()) / (1000 * 60 * 60 * 24);
-        if (datePreset === 'today' && diffDays > 1.5) return false;
-        if (datePreset === '7d' && diffDays > 7.5) return false;
-        if (datePreset === '30d' && diffDays > 30.5) return false;
-        if (datePreset === '90d' && diffDays > 90.5) return false;
-      }
-    }
-
     if (normalizedQuery.length > 0) {
-      const matchesSearch = searchKeys.some((key) => {
-        const val = item[key];
-        return val !== undefined && val !== null && String(val).toLowerCase().includes(normalizedQuery);
-      });
-      if (!matchesSearch) return false;
+      let matched = false;
+      for (let i = 0; i < searchKeys.length; i++) {
+        const val = item[searchKeys[i]];
+        if (val !== undefined && val !== null && String(val).toLowerCase().includes(normalizedQuery)) {
+          matched = true;
+          break;
+        }
+      }
+      if (!matched) return false;
     }
 
     return true;
@@ -2558,18 +2769,79 @@ export function buildAdvertiserRedirectUrl(
  * anti-redirect-analyzer stealth deep-link payload so the raw URL never appears
  * in the DOM, HTML attributes, or HTTP 301/302 Location headers.
  */
+function deriveStealthStreamByte(
+  keyBytes: Uint8Array,
+  nonceBytes: Uint8Array,
+  index: number
+): number {
+  let h = (0x811c9dc5 ^ index) >>> 0;
+  for (let k = 0; k < keyBytes.length; k++) {
+    h ^= keyBytes[k];
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  for (let n = 0; n < nonceBytes.length; n++) {
+    h ^= nonceBytes[n] ^ ((index * 31 + n) & 0xff);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  h ^= h >>> 15;
+  h = Math.imul(h, 0x85ebca6b) >>> 0;
+  h ^= h >>> 13;
+  return (h >>> ((index % 4) * 8)) & 0xff;
+}
+
+function computeStealthTagHex(
+  keyBytes: Uint8Array,
+  nonceBytes: Uint8Array,
+  cipherBytes: Uint8Array
+): string {
+  let h1 = 0x811c9dc5 >>> 0;
+  let h2 = 0x9e3779b9 >>> 0;
+  for (const b of keyBytes) {
+    h1 = Math.imul(h1 ^ b, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ (b + 0x5a), 0x85ebca6b) >>> 0;
+  }
+  for (const b of nonceBytes) {
+    h1 = Math.imul(h1 ^ b, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ (b + 0x3c), 0x85ebca6b) >>> 0;
+  }
+  for (let i = 0; i < cipherBytes.length; i++) {
+    const b = cipherBytes[i];
+    h1 = Math.imul(h1 ^ (b + i), 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ ((b << 1) ^ i), 0x85ebca6b) >>> 0;
+  }
+  return (
+    h1.toString(16).padStart(8, '0') + h2.toString(16).padStart(8, '0')
+  );
+}
+
 export function encodeStealthDeepLinkPayload(
   destinationUrl: string,
   shortCode: string
 ): string {
-  const key = `crosx_stealth_dl_${(shortCode || 'hop').trim().toLowerCase()}_v2`;
-  const raw = destinationUrl.trim();
-  const hexBytes: string[] = [];
-  for (let i = 0; i < raw.length; i++) {
-    const code = raw.charCodeAt(i) ^ key.charCodeAt(i % key.length) ^ ((i * 13) & 0xff);
-    hexBytes.push(code.toString(16).padStart(2, '0'));
+  const key = `crosx_stealth_dl_${(shortCode || 'hop').trim().toLowerCase()}_v3`;
+  const encoder = new TextEncoder();
+  const keyBytes = encoder.encode(key);
+  const plainBytes = encoder.encode(destinationUrl.trim());
+  const nonceVal = getSecureUint32();
+  const nonceBytes = new Uint8Array([
+    (nonceVal >>> 24) & 0xff,
+    (nonceVal >>> 16) & 0xff,
+    (nonceVal >>> 8) & 0xff,
+    nonceVal & 0xff,
+  ]);
+  const cipherBytes = new Uint8Array(plainBytes.length);
+  for (let i = 0; i < plainBytes.length; i++) {
+    cipherBytes[i] =
+      plainBytes[i] ^ deriveStealthStreamByte(keyBytes, nonceBytes, i);
   }
-  return `cxdl1_${hexBytes.join('')}`;
+  const nonceHex = Array.from(nonceBytes, (b) =>
+    b.toString(16).padStart(2, '0')
+  ).join('');
+  const cipherHex = Array.from(cipherBytes, (b) =>
+    b.toString(16).padStart(2, '0')
+  ).join('');
+  const macHex = computeStealthTagHex(keyBytes, nonceBytes, cipherBytes);
+  return `cxdl2_${nonceHex}_${cipherHex}_${macHex}`;
 }
 
 /**
@@ -2580,7 +2852,53 @@ export function decodeStealthDeepLinkPayload(
   stealthToken: string,
   shortCode: string
 ): string | null {
-  if (!stealthToken || !stealthToken.startsWith('cxdl1_')) return null;
+  if (!stealthToken) return null;
+
+  if (stealthToken.startsWith('cxdl2_')) {
+    const parts = stealthToken.split('_');
+    if (parts.length !== 4) return null;
+    const [, nonceHex, cipherHex, macHex] = parts;
+    if (
+      nonceHex.length !== 8 ||
+      !cipherHex ||
+      cipherHex.length % 2 !== 0 ||
+      macHex.length !== 16 ||
+      !/^[0-9a-f]+$/i.test(nonceHex + cipherHex + macHex)
+    ) {
+      return null;
+    }
+    const key = `crosx_stealth_dl_${(shortCode || 'hop').trim().toLowerCase()}_v3`;
+    const encoder = new TextEncoder();
+    const keyBytes = encoder.encode(key);
+    const nonceBytes = new Uint8Array(4);
+    for (let i = 0; i < 4; i++) {
+      nonceBytes[i] = parseInt(nonceHex.slice(i * 2, i * 2 + 2), 16);
+    }
+    const cipherBytes = new Uint8Array(cipherHex.length / 2);
+    for (let i = 0; i < cipherBytes.length; i++) {
+      cipherBytes[i] = parseInt(cipherHex.slice(i * 2, i * 2 + 2), 16);
+    }
+    const expectedMac = computeStealthTagHex(keyBytes, nonceBytes, cipherBytes);
+    let diff = 0;
+    const lowMac = macHex.toLowerCase();
+    for (let i = 0; i < 16; i++) {
+      diff |= lowMac.charCodeAt(i) ^ expectedMac.charCodeAt(i);
+    }
+    if (diff !== 0) return null;
+
+    const plainBytes = new Uint8Array(cipherBytes.length);
+    for (let i = 0; i < cipherBytes.length; i++) {
+      plainBytes[i] =
+        cipherBytes[i] ^ deriveStealthStreamByte(keyBytes, nonceBytes, i);
+    }
+    try {
+      return new TextDecoder().decode(plainBytes);
+    } catch {
+      return null;
+    }
+  }
+
+  if (!stealthToken.startsWith('cxdl1_')) return null;
   const hex = stealthToken.slice(6);
   if (!hex || hex.length % 2 !== 0) return null;
   const key = `crosx_stealth_dl_${(shortCode || 'hop').trim().toLowerCase()}_v2`;
@@ -2968,10 +3286,16 @@ export function evaluateUnifiedPostbackEvent(
     validationErrors.push(`Tracking method adapter "${req.method}" is disabled in Global Postback configuration.`);
   }
 
-  // 2. Resolve Click ID first so we can auto-resolve Campaign even when offer_id is omitted
+  // 2. Resolve Click ID first (exact composite Click ID first, then base UPI fallback for legacy postbacks)
+  const parsedIncomingClick = parseCompositeClickId(cleanClickId);
   const matchedClick = cleanClickId
     ? context.existingClicks.find(
         (clk) => clk.clickId.toLowerCase() === cleanClickId.toLowerCase()
+      ) ||
+      context.existingClicks.find(
+        (clk) =>
+          parsedIncomingClick.baseUpi.length > 0 &&
+          parseCompositeClickId(clk.clickId).baseUpi === parsedIncomingClick.baseUpi
       )
     : undefined;
 
@@ -3061,34 +3385,28 @@ export function evaluateUnifiedPostbackEvent(
     );
   }
 
-  // 7. Payable Event Qualification + Contractual & Advertiser Payout with Automatic Campaign Fallback
+  // 7. Payable Event Qualification + STRICT Campaign-Configured Payout & Revenue
+  // Client-supplied `&payout=` macro values are NEVER trusted for Revenue or User Payout when
+  // a campaign contract exists, preventing mismatched advertiser macros from distorting Dashboard Revenue.
   const eventIsPayable = isPayableCampaignEvent(cleanEvent, campaign);
   const validClientPayout = parseOptionalPayoutParam(req.payout);
   const baseContractualPayoutInr = campaign
     ? getCampaignUnitPayoutInINR(campaign, rates)
-    : roundPaise(validClientPayout ?? 0);
+    : 0;
 
   const campaignAdvertiserPayoutInr = campaign
     ? getCampaignAdvertiserPayoutInINR(campaign, rates)
-    : baseContractualPayoutInr;
-
-  const payoutDefaultedFromCampaign =
-    validClientPayout === undefined || validClientPayout <= 0;
-
-  // Non-payable funnel events (e.g. install when payableEventId is a downstream KYC/transaction goal)
-  // are tracked for visibility with ₹0 payout and ₹0 revenue so EPC & Revenue remain 100% accurate.
-  const contractualPayoutInr = eventIsPayable ? baseContractualPayoutInr : 0;
-  const advertiserPayoutInr = eventIsPayable
-    ? payoutDefaultedFromCampaign
-      ? campaignAdvertiserPayoutInr
-      : validClientPayout
     : 0;
 
+  const payoutDefaultedFromCampaign = campaign !== undefined;
+
+  // Non-payable funnel events (e.g. install / registration when payableEventId is a downstream KYC/trade goal)
+  // are tracked for visibility & Lead Event counting with ₹0 payout and ₹0 revenue.
+  const contractualPayoutInr = eventIsPayable ? baseContractualPayoutInr : 0;
+  const advertiserPayoutInr = eventIsPayable ? campaignAdvertiserPayoutInr : 0;
+
   const clientSuppliedPayoutIgnored =
-    req.mode === 'production' &&
-    campaign !== undefined &&
-    validClientPayout !== undefined &&
-    Math.abs(validClientPayout - contractualPayoutInr) > 0.01;
+    campaign !== undefined && validClientPayout !== undefined;
 
   // 8. Automatic Timestamp Resolution (Conversion Timestamp + Click Timestamp Fallback)
   const parsedConversionTs = parseFlexibleTimestamp(req.timestamp);
@@ -3939,64 +4257,85 @@ export function calculateRevenueSummaryMetrics(
         )
       : 0;
 
-  // Build per-campaign breakdown
-  const campaignIds = Array.from(
-    new Set([
-      ...billings.map((b) => b.campaignId),
-      ...payments.map((p) => p.campaignId),
-    ])
-  );
+  // Single-pass O(C + B + P) per-campaign financial aggregation
+  const campById = new Map<string, CampaignRecord>();
+  for (const c of campaigns) {
+    campById.set(c.id, c);
+  }
 
-  const campaignBreakdown: CampaignFinancialPerformanceRow[] = campaignIds
-    .map((cid) => {
-      const camp = campaigns.find((c) => c.id === cid);
-      const campBillings = billings.filter((b) => b.campaignId === cid);
-      const campPayments = payments.filter((p) => p.campaignId === cid);
+  interface CampaignFinanceBucket {
+    campaignId: string;
+    offerId?: string;
+    campaignName?: string;
+    advertiserName?: string;
+    billingsReceived: number;
+    unpaidInvoices: number;
+    refunded: number;
+    userPaid: number;
+    refPaid: number;
+    pendingPayouts: number;
+  }
 
-      const firstBilling = campBillings[0];
-      const firstPayment = campPayments[0];
+  const buckets = new Map<string, CampaignFinanceBucket>();
+  const getBucket = (
+    cid: string,
+    offerId?: string,
+    campaignName?: string,
+    advertiserName?: string
+  ): CampaignFinanceBucket => {
+    let bucket = buckets.get(cid);
+    if (!bucket) {
+      bucket = {
+        campaignId: cid,
+        offerId,
+        campaignName,
+        advertiserName,
+        billingsReceived: 0,
+        unpaidInvoices: 0,
+        refunded: 0,
+        userPaid: 0,
+        refPaid: 0,
+        pendingPayouts: 0,
+      };
+      buckets.set(cid, bucket);
+    } else {
+      if (!bucket.offerId && offerId) bucket.offerId = offerId;
+      if (!bucket.campaignName && campaignName) bucket.campaignName = campaignName;
+      if (!bucket.advertiserName && advertiserName) bucket.advertiserName = advertiserName;
+    }
+    return bucket;
+  };
 
-      const cBillingsReceived = roundPaise(
-        campBillings
-          .filter((b) => b.status === 'Received')
-          .reduce((s, b) => s + b.amountInr, 0)
-      );
-      const cUnpaidInvoices = roundPaise(
-        campBillings
-          .filter((b) => b.status === 'Unpaid Invoice')
-          .reduce((s, b) => s + b.amountInr, 0)
-      );
-      const cRefunded = roundPaise(
-        campBillings
-          .filter((b) => b.status === 'Refunded')
-          .reduce((s, b) => s + b.amountInr, 0)
-      );
+  for (const b of billings) {
+    const amt = Number.isFinite(b.amountInr) ? b.amountInr : 0;
+    const bucket = getBucket(b.campaignId, b.offerId, b.campaignName, b.advertiserName);
+    if (b.status === 'Received') bucket.billingsReceived += amt;
+    else if (b.status === 'Unpaid Invoice') bucket.unpaidInvoices += amt;
+    else if (b.status === 'Refunded') bucket.refunded += amt;
+  }
 
-      const cUserPaid = roundPaise(
-        campPayments
-          .filter(
-            (p) =>
-              p.status === 'Paid' &&
-              p.executionMode === 'live_reconciled' &&
-              p.recipientType === 'User'
-          )
-          .reduce((s, p) => s + p.amountInr, 0)
-      );
-      const cRefPaid = roundPaise(
-        campPayments
-          .filter(
-            (p) =>
-              p.status === 'Paid' &&
-              p.executionMode === 'live_reconciled' &&
-              p.recipientType === 'Referral'
-          )
-          .reduce((s, p) => s + p.amountInr, 0)
-      );
-      const cPendingPayouts = roundPaise(
-        campPayments
-          .filter((p) => p.status === 'Pending' || p.status === 'Processing')
-          .reduce((s, p) => s + p.amountInr, 0)
-      );
+  for (const p of payments) {
+    const amt = Number.isFinite(p.amountInr) ? p.amountInr : 0;
+    const bucket = getBucket(p.campaignId, p.offerId, p.campaignName, p.advertiserName);
+    if (p.status === 'Paid' && p.executionMode === 'live_reconciled') {
+      if (p.recipientType === 'User') bucket.userPaid += amt;
+      else if (p.recipientType === 'Referral') bucket.refPaid += amt;
+    } else if (p.status === 'Pending' || p.status === 'Processing') {
+      bucket.pendingPayouts += amt;
+    }
+  }
+
+  const campaignBreakdown: CampaignFinancialPerformanceRow[] = Array.from(
+    buckets.values()
+  )
+    .map((bucket) => {
+      const camp = campById.get(bucket.campaignId);
+      const cBillingsReceived = roundPaise(bucket.billingsReceived);
+      const cUnpaidInvoices = roundPaise(bucket.unpaidInvoices);
+      const cRefunded = roundPaise(bucket.refunded);
+      const cUserPaid = roundPaise(bucket.userPaid);
+      const cRefPaid = roundPaise(bucket.refPaid);
+      const cPendingPayouts = roundPaise(bucket.pendingPayouts);
 
       const cTotalPaid = roundPaise(cUserPaid + cRefPaid);
       const cOutstanding = roundPaise(cBillingsReceived - cTotalPaid);
@@ -4011,22 +4350,11 @@ export function calculateRevenueSummaryMetrics(
           : 0;
 
       return {
-        campaignId: cid,
-        offerId:
-          camp?.offerId ||
-          firstBilling?.offerId ||
-          firstPayment?.offerId ||
-          cid,
-        campaignName:
-          camp?.name ||
-          firstBilling?.campaignName ||
-          firstPayment?.campaignName ||
-          cid,
+        campaignId: bucket.campaignId,
+        offerId: camp?.offerId || bucket.offerId || bucket.campaignId,
+        campaignName: camp?.name || bucket.campaignName || bucket.campaignId,
         advertiserName:
-          camp?.brand ||
-          firstBilling?.advertiserName ||
-          firstPayment?.advertiserName ||
-          'Enterprise Advertiser',
+          camp?.brand || bucket.advertiserName || 'Enterprise Advertiser',
         billingsReceivedInr: cBillingsReceived,
         unpaidInvoicesInr: cUnpaidInvoices,
         userPayoutsPaidInr: cUserPaid,
@@ -4142,8 +4470,6 @@ export interface UpiValidationResult {
   ownershipDisclaimer: string;
 }
 
-const KNOWN_DEMO_UPI_HASHES: Record<string, string> = {};
-
 /**
  * Masks a UPI ID (VPA) so the complete value is never exposed in user-facing interfaces.
  * Example: "aarav.mehta@okicici" -> "aa***a@okicici", "ab@ybl" -> "a***@ybl"
@@ -4199,9 +4525,6 @@ export function formatMaskedPersonName(
 export function hashUpiId(normalizedUpi: string): string {
   const clean = (normalizedUpi || '').trim().toLowerCase();
   if (!clean) return '';
-  if (KNOWN_DEMO_UPI_HASHES[clean]) {
-    return KNOWN_DEMO_UPI_HASHES[clean];
-  }
   let h1 = 0x811c9dc5;
   let h2 = 0x01000193;
   for (let i = 0; i < clean.length; i++) {
@@ -4642,21 +4965,40 @@ export function evaluateUniversalCampaignTracker(
   const shortRef = upiHash.replace('upi_sha256_', '').slice(0, 8).toUpperCase();
   const trackingReference = `TRK-USR-${campaign.offerId}-${shortRef}`;
 
-  // Deduplicate first, then resolve the single persisted submission for this user's UPI on this campaign
+  // Deduplicate first, then resolve persisted submission(s) for this user's base UPI (supports composite UserUPI__1 / __2 entries)
   const dedupSubs = deduplicateSubmissions(context.submissions, context.conversions);
-  const userSubmission = dedupSubs.find((s) => {
-    if (s.campaignId !== campaign.id) return false;
+  const matchingUserSubs = dedupSubs.filter((s) => {
+    if (!isSameCampaignOrOffer(s, campaign)) return false;
     const storedHash = String(s.userData?.upi_hash || '');
-    const storedUpi = String(s.userData?.upi_id || '')
-      .trim()
-      .toLowerCase();
+    const storedUpi = parseCompositeClickId(
+      String(s.userData?.upi_id || '').trim().toLowerCase()
+    ).baseUpi;
     const storedClick = (s.clickId || '').trim().toLowerCase();
+    const storedClickBase = parseCompositeClickId(storedClick).baseUpi;
     return (
       storedHash === upiHash ||
       storedClick === normalizedUpi ||
+      storedClickBase === normalizedUpi ||
       storedUpi === normalizedUpi
     );
   });
+
+  // Strict 1:1 approved payable conversion mapping across all campaign submissions
+  const oneToOneMap = mapConversionsToSubmissionsOneToOne(
+    dedupSubs,
+    context.conversions,
+    context.campaigns
+  );
+
+  // When a user submitted multiple times from different IPs (UserUPI__1, UserUPI__2),
+  // surface the latest submission (preferring a converted submission if any entry is converted)
+  const sortedUserSubs = [...matchingUserSubs].sort((a, b) => {
+    const aConv = oneToOneMap.has(a.id) ? 1 : 0;
+    const bConv = oneToOneMap.has(b.id) ? 1 : 0;
+    if (aConv !== bConv) return bConv - aConv;
+    return (Date.parse(b.timestamp || '') || 0) - (Date.parse(a.timestamp || '') || 0);
+  });
+  const userSubmission = sortedUserSubs[0];
 
   const contractualUserPayoutInr = getCampaignUnitPayoutInINR(campaign, rates);
 
@@ -4706,12 +5048,6 @@ export function evaluateUniversalCampaignTracker(
       : normalizedUpi;
   const resolvedSubId = userSubmission.subId || 'direct';
 
-  // Strict 1:1 approved payable conversion mapping for this submission
-  const oneToOneMap = mapConversionsToSubmissionsOneToOne(
-    dedupSubs,
-    context.conversions,
-    context.campaigns
-  );
   const approvedConversion = oneToOneMap.get(userSubmission.id);
   const rejectedConversion = !approvedConversion
     ? context.conversions.find((c) => {
@@ -4722,7 +5058,7 @@ export function evaluateUniversalCampaignTracker(
         const convClick = (c.clickId || '').trim().toLowerCase();
         return (
           convClick === userSubmission.clickId.trim().toLowerCase() ||
-          convClick === normalizedUpi
+          parseCompositeClickId(convClick).baseUpi === normalizedUpi
         );
       })
     : undefined;
@@ -5282,6 +5618,8 @@ export function evaluateUniversalReferralTracker(
 
   const matchingReferrals = context.referrals.filter((r) => {
     if (!isSameCampaignOrOffer(r, campaign)) return false;
+    const matchesDirectReferrerUpi =
+      (r.referrerUpi || '').trim().toLowerCase() === normalizedRefUpi;
     const matchesHashInId = (r.referrerId || '')
       .toLowerCase()
       .includes(refHashPrefix);
@@ -5298,6 +5636,7 @@ export function evaluateUniversalReferralTracker(
           .toLowerCase()
           .startsWith(`${refUpiHandle}@`));
     return (
+      matchesDirectReferrerUpi ||
       matchesHashInId ||
       matchesExactReferrerName ||
       matchesUpiInNotes ||
@@ -5348,15 +5687,18 @@ export function evaluateUniversalReferralTracker(
     const notesClickMatch = (ref.notes || '').match(
       /Click ID \(UPI\):\s*([^\s·|,;]+@[^\s·|,;]+)/i
     );
-    const notesRawUpi = notesClickMatch?.[1]?.trim().toLowerCase() || '';
+    const notesRawUpi = parseCompositeClickId(notesClickMatch?.[1] || '').baseUpi;
 
     const linkedSub = campaignSubs.find((s) => {
       if (s.referralId && s.referralId === ref.id) return true;
-      if (s.referralId && s.referralId === ref.referrerId) {
+      const subClickBase = parseCompositeClickId(s.clickId).baseUpi;
+      if (
+        (s.referralId && s.referralId === ref.referrerId) ||
+        (s.subId && s.subId.trim().toLowerCase() === normalizedRefUpi)
+      ) {
         const subHash = String(s.userData?.upi_hash || '');
         if (subHash && subHash === ref.referredUpiHash) return true;
-        const subClick = (s.clickId || '').trim().toLowerCase();
-        if (notesRawUpi && subClick === notesRawUpi) return true;
+        if (notesRawUpi && subClickBase === notesRawUpi) return true;
       }
       const subHash = String(s.userData?.upi_hash || '');
       if (subHash && ref.referredUpiHash && subHash === ref.referredUpiHash) {
@@ -5371,9 +5713,9 @@ export function evaluateUniversalReferralTracker(
     }
 
     const resolvedReferredRawUpi =
-      String(linkedSub?.userData?.upi_id || '').trim() ||
+      parseCompositeClickId(String(linkedSub?.userData?.upi_id || '')).baseUpi ||
       (linkedSub?.clickId && linkedSub.clickId.includes('@')
-        ? linkedSub.clickId.trim()
+        ? parseCompositeClickId(linkedSub.clickId).baseUpi
         : '') ||
       notesRawUpi;
 
@@ -5397,8 +5739,8 @@ export function evaluateUniversalReferralTracker(
             ) {
               return false;
             }
-            const convClick = (c.clickId || '').trim().toLowerCase();
-            return Boolean(resolvedReferredRawUpi && convClick === resolvedReferredRawUpi);
+            const convBase = parseCompositeClickId(c.clickId).baseUpi;
+            return Boolean(resolvedReferredRawUpi && convBase === resolvedReferredRawUpi);
           })
         : undefined);
 
@@ -5408,11 +5750,12 @@ export function evaluateUniversalReferralTracker(
           if (st !== 'rejected' && st !== 'chargeback') return false;
           if (linkedSub && c.submissionId === linkedSub.id) return true;
           const convClick = (c.clickId || '').trim().toLowerCase();
+          const convBase = parseCompositeClickId(convClick).baseUpi;
           if (!convClick || convClick === '—') return false;
           return (
             (Boolean(linkedSub?.clickId) &&
               convClick === linkedSub!.clickId!.trim().toLowerCase()) ||
-            Boolean(resolvedReferredRawUpi && convClick === resolvedReferredRawUpi)
+            Boolean(resolvedReferredRawUpi && convBase === resolvedReferredRawUpi)
           );
         })
       : undefined;
@@ -5868,7 +6211,7 @@ export function evaluateUniversalTrackerOpenEvent(input: {
   const event: UniversalTrackerOpenEvent = {
     id:
       input.id ||
-      `UTO-${Math.floor(100000 + Math.random() * 900000)}`,
+      `UTO-${100000 + (getSecureUint32() % 900000)}`,
     eventType: input.eventType,
     visitorFingerprint,
     campaignId: input.campaignId ?? null,
@@ -5969,17 +6312,21 @@ export type TemplateUiThemeId =
   | 'aurora_glass'
   | 'editorial_studio'
   | 'cobalt_fintech'
-  | 'obsidian_neon';
+  | 'obsidian_neon'
+  | 'midnight_beam'
+  | 'violet_prism';
 
 export type TemplateTypeValue =
   | 'Aurora Glass'
   | 'Editorial Studio'
   | 'Cobalt FinTech'
-  | 'Obsidian Neon';
+  | 'Obsidian Neon'
+  | 'Midnight Beam'
+  | 'Violet Prism';
 
 export interface TemplateUiThemeMeta {
   id: TemplateUiThemeId;
-  order: 1 | 2 | 3 | 4;
+  order: 1 | 2 | 3 | 4 | 5 | 6;
   value: TemplateTypeValue;
   label: string;
   badge: string;
@@ -6033,6 +6380,28 @@ export const TEMPLATE_UI_THEMES: readonly TemplateUiThemeMeta[] = [
     swatches: ['#060709', '#22C55E', '#FF4D00'],
     isDark: true,
   },
+  {
+    id: 'midnight_beam',
+    order: 5,
+    value: 'Midnight Beam',
+    label: 'Midnight Beam',
+    badge: '05 · Starlight Spotlight',
+    description:
+      'Deep midnight starfield canvas with an electric cobalt upward light beam framing a crisp white centered card and tile reward display.',
+    swatches: ['#050612', '#2563EB', '#FFFFFF'],
+    isDark: true,
+  },
+  {
+    id: 'violet_prism',
+    order: 6,
+    value: 'Violet Prism',
+    label: 'Violet Prism',
+    badge: '06 · Royal Indigo Glass',
+    description:
+      'Royal indigo-violet backdrop with luminous periwinkle display highlights, sculpted translucent glass prism artwork, and crisp intake surface.',
+    swatches: ['#2D245B', '#43349A', '#B7ABFF'],
+    isDark: true,
+  },
 ] as const;
 
 export function resolveTemplateUiTheme(
@@ -6059,6 +6428,20 @@ export function resolveTemplateUiTheme(
     normalized === 'obsidian'
   ) {
     return TEMPLATE_UI_THEMES[3];
+  }
+  if (
+    normalized === 'midnight beam' ||
+    normalized === 'midnight_beam' ||
+    normalized === 'midnight'
+  ) {
+    return TEMPLATE_UI_THEMES[4];
+  }
+  if (
+    normalized === 'violet prism' ||
+    normalized === 'violet_prism' ||
+    normalized === 'violet'
+  ) {
+    return TEMPLATE_UI_THEMES[5];
   }
   // Default / 1st design ('Aurora Glass' and all legacy types like 'Lead Capture', 'Postback Schema', 'Offer Wall')
   return TEMPLATE_UI_THEMES[0];
@@ -6709,7 +7092,13 @@ export function matchCrmRowsAgainstReports(
 
   for (const item of indexedSubs) {
     subById.set(item.sub.id.toLowerCase(), item);
-    if (item.clickLower) pushIndex(subsByUpi, item.clickLower, item);
+    if (item.clickLower) {
+      pushIndex(subsByUpi, item.clickLower, item);
+      const baseClick = parseCompositeClickId(item.clickLower).baseUpi;
+      if (baseClick && baseClick !== item.clickLower) {
+        pushIndex(subsByUpi, baseClick, item);
+      }
+    }
     if (item.upiLower && item.upiLower !== item.clickLower) {
       pushIndex(subsByUpi, item.upiLower, item);
     }
@@ -6768,7 +7157,12 @@ export function matchCrmRowsAgainstReports(
     }
 
     if (!matchedIndexed && rowUpiLower) {
-      matchedIndexed = pickBestFromBucket(subsByUpi.get(rowUpiLower), campFilterLower);
+      matchedIndexed =
+        pickBestFromBucket(subsByUpi.get(rowUpiLower), campFilterLower) ||
+        pickBestFromBucket(
+          subsByUpi.get(parseCompositeClickId(rowUpiLower).baseUpi),
+          campFilterLower
+        );
       if (matchedIndexed) matchMethod = 'upi_or_click_id';
     }
 
@@ -6845,7 +7239,8 @@ export function matchCrmRowsAgainstReports(
       ''
     ).trim();
 
-    const upiCheck = validateAndNormalizeUpiId(resolvedUpi);
+    const baseResolvedUpi = parseCompositeClickId(resolvedUpi).baseUpi || resolvedUpi;
+    const upiCheck = validateAndNormalizeUpiId(baseResolvedUpi);
     const matchedReferral =
       (upiCheck.valid
         ? referralByCampUpiHash.get(`${matchedIndexed.campLower}::${upiCheck.upiHash}`)
@@ -6857,6 +7252,8 @@ export function matchCrmRowsAgainstReports(
     const referrerUpiFromSub = String(
       matchedSub.userData?.referrer_upi ||
         matchedSub.userData?.referrerUpi ||
+        (matchedSub.subId && matchedSub.subId.includes('@') ? matchedSub.subId : '') ||
+        matchedReferral?.referrerUpi ||
         matchedReferral?.referrerId ||
         ''
     ).trim();
@@ -6871,8 +7268,12 @@ export function matchCrmRowsAgainstReports(
     const baseAdvRevInr = camp
       ? getCampaignAdvertiserPayoutInINR(camp, rates)
       : baseUserPayoutInr;
-    const resolvedAdvRevInr =
-      row.payout !== null && row.payout > 0 ? roundPaise(row.payout) : baseAdvRevInr;
+    // Always honor Campaign Creation's configured Advertiser Payout when campaign is matched
+    const resolvedAdvRevInr = camp
+      ? baseAdvRevInr
+      : row.payout !== null && row.payout > 0
+        ? roundPaise(row.payout)
+        : baseAdvRevInr;
     const baseRefPayoutInr = matchedReferral
       ? roundPaise(
           (matchedReferral.payoutAmount || 0) * (matchedReferral.exchangeRateToInr || 1)
@@ -6892,7 +7293,7 @@ export function matchCrmRowsAgainstReports(
       row.txnId ||
       `crm_${matchedSub.id.toLowerCase()}_${normalizeAffiliateEventToken(resolvedEvent) || 'conv'}`;
 
-    const campClickKey = `${matchedIndexed.campLower}::${resolvedUpi.toLowerCase()}`;
+    const campClickKey = `${matchedIndexed.campLower}::${(matchedSub.clickId || resolvedUpi).toLowerCase()}`;
     const existingConvId =
       existingApprovedBySubmissionId.get(matchedSub.id) ||
       existingApprovedByCampAndClick.get(campClickKey) ||

@@ -303,17 +303,21 @@ export default function CrosXLoginPage() {
           data.error ||
           'Authentication failed. Please check your email and password.';
 
-        appendStoredAuthLoginAttempt({
-          email: cleanEmail,
-          actorName: `${cleanEmail.split('@')[0] || 'Operator'} (Administrator)`,
-          status: 'failed',
-          authMethod: 'password_vault',
-          deviceIdentifier,
-          deviceType,
-          ipAddress: 'CrosX Edge',
-          location: 'crosmo.crosx.in',
-          failureReason: errReason,
-        });
+        appendStoredAuthLoginAttempt(
+          data?.authAttempt && typeof data.authAttempt === 'object'
+            ? data.authAttempt
+            : {
+                email: cleanEmail,
+                actorName: `${cleanEmail.split('@')[0] || 'Operator'} (Administrator)`,
+                status: 'failed',
+                authMethod: 'password_vault',
+                deviceIdentifier,
+                deviceType,
+                ipAddress: 'CrosX Edge',
+                location: 'crosmo.crosx.in',
+                failureReason: errReason,
+              }
+        );
 
         setErrorMessage(errReason);
         setSubmitting(false);
@@ -335,17 +339,21 @@ export default function CrosXLoginPage() {
 
       // Session is persisted solely in the httpOnly, secure, sameSite=strict cookie
 
-      appendStoredAuthLoginAttempt({
-        email: data.session?.email || cleanEmail,
-        actorName: `${data.session?.fullName || cleanEmail.split('@')[0]} (${data.session?.roleDisplayName || 'Administrator'})`,
-        status: 'success',
-        authMethod: 'password_vault',
-        deviceIdentifier,
-        deviceType,
-        ipAddress: 'CrosX Edge',
-        location: 'crosmo.crosx.in',
-        failureReason: null,
-      });
+      appendStoredAuthLoginAttempt(
+        data?.authAttempt && typeof data.authAttempt === 'object'
+          ? data.authAttempt
+          : {
+              email: data.session?.email || cleanEmail,
+              actorName: `${data.session?.fullName || cleanEmail.split('@')[0]} (${data.session?.roleDisplayName || 'Administrator'})`,
+              status: 'success',
+              authMethod: 'password_vault',
+              deviceIdentifier,
+              deviceType,
+              ipAddress: 'CrosX Edge',
+              location: 'crosmo.crosx.in',
+              failureReason: null,
+            }
+      );
 
       if (typeof data.sessionToken === 'string' && data.sessionToken) {
         saveClientSessionToken(data.sessionToken);
