@@ -36,7 +36,10 @@ export function resolveTurnstileSiteKey(): string {
     typeof window === 'undefined' ? process.env.TURNSTILE_SITE_KEY || '' : '';
   const envSiteKey = (
     process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY || serverFallback
-  ).trim();
+  )
+    .trim()
+    .replace(/^["']|["']$/g, '')
+    .trim();
   if (envSiteKey.length >= 10 && !envSiteKey.includes('your-turnstile')) {
     return envSiteKey;
   }

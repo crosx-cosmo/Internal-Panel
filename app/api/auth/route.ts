@@ -133,12 +133,13 @@ function isHttpsRequest(req: NextRequest): boolean {
  */
 async function verifyCloudflareTurnstileToken(
   token: string,
-  remoteIp: string
+  _remoteIp?: string
 ): Promise<{
   verified: boolean;
   configured: boolean;
   error?: string;
 }> {
+  void _remoteIp;
   const secretKey = resolveTurnstileSecretKey();
   if (!secretKey) {
     return {
@@ -159,12 +160,11 @@ async function verifyCloudflareTurnstileToken(
   const timeout = setTimeout(() => controller.abort(), 8000);
 
   try {
+    // Omit optional remoteip so mobile dual-stack (IPv4/IPv6), CGNAT, VPN, and
+    // reverse-proxied requests do not fail siteverify due to IP mismatch.
     const formData = new URLSearchParams();
     formData.set('secret', secretKey);
     formData.set('response', token.trim());
-    if (remoteIp && remoteIp !== '0.0.0.0') {
-      formData.set('remoteip', remoteIp);
-    }
 
     const res = await fetch(
       'https://challenges.cloudflare.com/turnstile/v0/siteverify',
@@ -188,10 +188,26 @@ async function verifyCloudflareTurnstileToken(
       };
     }
 
+    const codes = Array.isArray(data?.['error-codes'])
+      ? data['error-codes'].filter((c): c is string => typeof c === 'string')
+      : [];
+    const codeTag = codes.length > 0 ? ` (${codes.join(', ')})` : '';
+    let errorMessage = `Security verification check failed${codeTag}. Please retry the challenge.`;
+    if (codes.includes('invalid-input-secret')) {
+      errorMessage =
+        'Turnstile secret key mismatch (invalid-input-secret). Verify TURNSTILE_SECRET_KEY matches your Site Key.';
+    } else if (codes.includes('timeout-or-duplicate')) {
+      errorMessage =
+        'Security verification expired or already used (timeout-or-duplicate). Wait for Verified status and try again.';
+    } else if (codes.includes('invalid-input-response')) {
+      errorMessage =
+        'Security verification token rejected (invalid-input-response). Retry the challenge or open in Chrome.';
+    }
+
     return {
       verified: false,
       configured: true,
-      error: 'Security verification check failed. Please retry the challenge.',
+      error: errorMessage,
     };
   } catch {
     return {

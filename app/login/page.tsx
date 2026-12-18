@@ -49,6 +49,7 @@ declare global {
           callback?: (token: string) => void;
           'expired-callback'?: () => void;
           'error-callback'?: () => void;
+          'timeout-callback'?: () => void;
         }
       ) => string;
       reset: (widgetId?: string) => void;
@@ -200,6 +201,12 @@ export default function CrosXLoginPage() {
             }
           },
           'error-callback': () => {
+            if (!cancelled) {
+              setTurnstileToken('');
+              setTurnstileStatus('error');
+            }
+          },
+          'timeout-callback': () => {
             if (!cancelled) {
               setTurnstileToken('');
               setTurnstileStatus('error');
@@ -803,21 +810,42 @@ export default function CrosXLoginPage() {
                     <ShieldCheck className="h-3.5 w-3.5 text-[#D92D10]" />
                     <span>Security Verification</span>
                   </span>
-                  <span
-                    className={`font-mono text-[10px] font-medium ${
-                      turnstileStatus === 'verified'
-                        ? 'text-emerald-600'
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`font-mono text-[10px] font-medium ${
+                        turnstileStatus === 'verified'
+                          ? 'text-emerald-600'
+                          : turnstileStatus === 'error'
+                            ? 'text-rose-600'
+                            : 'text-neutral-500'
+                      }`}
+                    >
+                      {turnstileStatus === 'verified'
+                        ? 'Verified'
                         : turnstileStatus === 'error'
-                          ? 'text-rose-600'
-                          : 'text-neutral-500'
-                    }`}
-                  >
-                    {turnstileStatus === 'verified'
-                      ? 'Verified'
-                      : turnstileStatus === 'error'
-                        ? 'Retry Required'
-                        : 'Verifying...'}
-                  </span>
+                          ? 'Retry Required'
+                          : 'Verifying...'}
+                    </span>
+                    {turnstileStatus === 'error' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTurnstileToken('');
+                          setTurnstileStatus('ready');
+                          try {
+                            if (turnstileWidgetIdRef.current && window.turnstile) {
+                              window.turnstile.reset(turnstileWidgetIdRef.current);
+                            }
+                          } catch {
+                            // ignore reset error
+                          }
+                        }}
+                        className="text-[10px] font-semibold text-[#D92D10] hover:underline cursor-pointer"
+                      >
+                        Retry
+                      </button>
+                    )}
+                  </div>
                 </div>
                 <div
                   ref={turnstileContainerRef}

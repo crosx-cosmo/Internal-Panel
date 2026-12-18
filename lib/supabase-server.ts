@@ -29,7 +29,10 @@ export function resolveTurnstileSecretKey(): string {
   if (TURNSTILE_TEMPORARILY_DISABLED) {
     return '';
   }
-  const envSecretKey = (process.env.TURNSTILE_SECRET_KEY || '').trim();
+  const envSecretKey = (process.env.TURNSTILE_SECRET_KEY || '')
+    .trim()
+    .replace(/^["']|["']$/g, '')
+    .trim();
   if (envSecretKey.length >= 10 && !envSecretKey.includes('your-turnstile')) {
     return envSecretKey;
   }
