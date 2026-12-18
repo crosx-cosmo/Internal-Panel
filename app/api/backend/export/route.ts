@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { verifyRequestSession, recordAudit } from '@/lib/session-server';
-import { resolveProxyAwareClientIp } from '@/lib/backend-proxy';
+import {
+  resolveProxyAwareClientIp,
+  verifySessionViaSeparatedBackend,
+} from '@/lib/backend-proxy';
 import { buildBackendOnlyArchive } from '@/lib/backend-bundle';
 import {
   buildRateLimitResponseHeaders,
@@ -26,7 +29,9 @@ export async function GET(req: NextRequest) {
       );
     }
 
-    const session = await verifyRequestSession(req);
+    const session =
+      (await verifyRequestSession(req).catch(() => null)) ??
+      (await verifySessionViaSeparatedBackend(req));
     if (!session) {
       return NextResponse.json(
         {

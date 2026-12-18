@@ -3,6 +3,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { NextRequest, NextResponse } from 'next/server';
 import { normalizeClientIp } from './crosx-logic';
 import type { HydratedPublicCatalog } from './public-catalog-types';
+import type { VerifiedAdminSession } from './auth-rbac';
 
 const HOP_BY_HOP_HEADERS = new Set([
   'connection',
@@ -430,6 +431,72 @@ export async function fetchPublicCatalogFromSeparatedBackend(
     if (!isStrictProxyModeEnabled()) {
       markOriginCooldown(targetBase.origin);
     }
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Verifies the caller's session against the separated Azure VM backend (/api/auth)
+ * for frontend-local routes such as /api/backend/export when local HMAC verification
+ * cannot validate a session issued under the separated backend's CROSX_SESSION_SECRET.
+ */
+export async function verifySessionViaSeparatedBackend(
+  req: Pick<NextRequest, 'headers'>
+): Promise<VerifiedAdminSession | null> {
+  const targetBase = resolveBackendApiBaseUrl();
+  if (!targetBase) return null;
+
+  const cookieHeader = (req.headers.get('cookie') || '').trim();
+  const tokenHeader = (req.headers.get('x-crosx-session-token') || '').trim();
+  if (!cookieHeader && !tokenHeader) return null;
+
+  const basePathPrefix = targetBase.pathname
+    .replace(/\/+$/, '')
+    .replace(/\/api$/i, '');
+  const url = new URL(`${basePathPrefix}/api/auth`, targetBase.origin);
+
+  const headers = new Headers({
+    Accept: 'application/json',
+    'x-crosx-proxied-hop': '1',
+  });
+  if (cookieHeader) headers.set('cookie', cookieHeader);
+  if (tokenHeader) headers.set('x-crosx-session-token', tokenHeader);
+
+  const proxySecret = (process.env.BACKEND_INTERNAL_PROXY_SECRET || '').trim();
+  if (proxySecret) {
+    headers.set('x-crosx-proxy-secret', proxySecret);
+  }
+  const resolvedClient = resolveProxyAwareClientIp(req);
+  if (resolvedClient.ip) {
+    headers.set('x-crosx-proxy-client-ip', resolvedClient.ip);
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5_000);
+  try {
+    const res = await fetch(url.toString(), {
+      method: 'GET',
+      headers,
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      authenticated?: boolean;
+      session?: VerifiedAdminSession | null;
+    };
+    if (
+      data?.authenticated === true &&
+      data.session &&
+      typeof data.session.email === 'string' &&
+      typeof data.session.roleCode === 'string'
+    ) {
+      return data.session;
+    }
+    return null;
+  } catch {
     return null;
   } finally {
     clearTimeout(timer);

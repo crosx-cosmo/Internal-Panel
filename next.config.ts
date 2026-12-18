@@ -27,6 +27,15 @@ export default function nextConfig(phase: string): NextConfig {
     },
     output: isVercel ? undefined : 'standalone',
     productionBrowserSourceMaps: false,
+    outputFileTracingIncludes: {
+      '/api/backend/export': [
+        './backend/**/*',
+        './app/api/**/*.ts',
+        './lib/*.ts',
+        './crosx_supabase_setup.sql',
+        './package.json',
+      ],
+    },
     outputFileTracingExcludes: {
       '*': [
         'node_modules/@img/**',
