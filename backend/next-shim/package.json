@@ -1,0 +1,14 @@
+{
+  "name": "next",
+  "version": "15.5.29-backend-shim",
+  "private": true,
+  "description": "Lightweight NextRequest/NextResponse runtime compatibility layer for CrosX standalone Azure Node.js backend",
+  "main": "./server.ts",
+  "types": "./server.ts",
+  "exports": {
+    "./server": {
+      "types": "./server.ts",
+      "default": "./server.ts"
+    }
+  }
+}

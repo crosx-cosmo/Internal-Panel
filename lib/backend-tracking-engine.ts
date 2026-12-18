@@ -4,6 +4,10 @@ import type { NextRequest } from 'next/server';
 import { getSupabaseServerClient } from './supabase-server';
 import { clearAuthTelemetryInRedis } from './session-server';
 import {
+  fetchPublicCatalogFromSeparatedBackend,
+  resolveProxyAwareClientIp,
+} from './backend-proxy';
+import {
   REDIS_CACHE_KEYS,
   getRedisCache,
   invalidateSupabaseReadCaches,
@@ -1783,35 +1787,11 @@ export function resolveTrackingRequestMetadata(req: NextRequest): {
   browser: string;
   country: string;
 } {
-  const cfIp = req.headers.get('cf-connecting-ip');
-  const xff = req.headers.get('x-forwarded-for');
-  const realIp = req.headers.get('x-real-ip');
-  let ip = '';
-  let ipSource = 'Server Edge Socket';
-
-  const normalizedCf = normalizeClientIp(cfIp);
-  if (normalizedCf) {
-    ip = normalizedCf;
-    ipSource = 'Cloudflare Edge (CF-Connecting-IP · IPv4/IPv6)';
-  }
-  if (!ip && xff) {
-    const normalizedXff = normalizeClientIp(xff);
-    if (normalizedXff) {
-      ip = normalizedXff;
-      ipSource = 'Trusted Reverse Proxy (X-Forwarded-For Hop 0 · IPv4/IPv6)';
-    }
-  }
-  if (!ip && realIp) {
-    const normalizedReal = normalizeClientIp(realIp);
-    if (normalizedReal) {
-      ip = normalizedReal;
-      ipSource = 'Trusted Reverse Proxy (X-Real-IP · IPv4/IPv6)';
-    }
-  }
-  if (!ip) {
-    ip = '185.220.101.42';
-    ipSource = 'Server Edge Node (Default Ingress)';
-  }
+  const resolvedProxy = resolveProxyAwareClientIp(req);
+  const ip = resolvedProxy.ip || '185.220.101.42';
+  const ipSource = resolvedProxy.ip
+    ? resolvedProxy.source
+    : 'Server Edge Node (Default Ingress)';
 
   const userAgent = req.headers.get('user-agent') || 'CrosX-S2S-Engine/2.4';
   let os = 'Linux / Unix';
@@ -4115,6 +4095,11 @@ export async function getPublicCatalogSnapshot(
 export async function getHydratedPublicCatalogForSSR(
   shortCode?: string
 ): Promise<HydratedPublicCatalog> {
+  const remoteCatalog = await fetchPublicCatalogFromSeparatedBackend(shortCode);
+  if (remoteCatalog) {
+    return remoteCatalog;
+  }
+
   const catalog = await getPublicCatalogSnapshot();
   const customReferralLinks: Record<string, CustomReferralShortLinkConfig> = {};
 

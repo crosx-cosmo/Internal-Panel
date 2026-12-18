@@ -55,7 +55,10 @@ import {
   sanitizeUntrustedString,
   verifyAdminPasswordScrypt,
 } from '@/lib/security-shield';
-import { normalizeClientIp } from '@/lib/crosx-logic';
+import {
+  maybeProxyToSeparatedBackend,
+  resolveProxyAwareClientIp,
+} from '@/lib/backend-proxy';
 import {
   UpstashConfigurationError,
   checkLoginBruteForceLimit,
@@ -113,19 +116,11 @@ const AuthPostRequestSchema = z.object({
 });
 
 function getClientIp(req: NextRequest): string {
-  const cfIp = normalizeClientIp(req.headers.get('cf-connecting-ip'));
-  if (cfIp) return cfIp;
-  const forwarded = req.headers.get('x-forwarded-for');
-  if (forwarded) {
-    const firstHop = normalizeClientIp(forwarded.split(',')[0]);
-    if (firstHop) return firstHop;
-  }
-  const realIp = normalizeClientIp(req.headers.get('x-real-ip'));
-  if (realIp) return realIp;
-  return '0.0.0.0';
+  return resolveProxyAwareClientIp(req).ip || '0.0.0.0';
 }
 
 function isHttpsRequest(req: NextRequest): boolean {
+  if (process.env.BACKEND_FORCE_SECURE_COOKIES === 'false') return false;
   if (process.env.NODE_ENV === 'production') return true;
   const proto = req.headers.get('x-forwarded-proto');
   if (proto) return proto.includes('https');
@@ -602,6 +597,9 @@ async function fetchAdminAvatarFromSupabase(
 }
 
 export async function GET(req: NextRequest) {
+  const proxied = await maybeProxyToSeparatedBackend(req);
+  if (proxied) return proxied;
+
   try {
     const session = await verifyRequestSession(req);
     const turnstileSiteKey = resolveTurnstileSiteKey();
@@ -630,12 +628,12 @@ export async function GET(req: NextRequest) {
       rawAuditLogs,
       authLogsClearedAt,
     ] = await Promise.all([
-      fetchBiometricAuditLogsFromSupabase(requestedEmail),
-      fetchRegisteredSecurityKeysFromSupabase(requestedEmail),
-      fetchAdminAvatarFromSupabase(requestedEmail),
-      listActiveSessionsFromRedis(25),
-      listRecentServerAuditLogs(40),
-      getAuthLogsClearedAtFromRedis(),
+      fetchBiometricAuditLogsFromSupabase(requestedEmail).catch(() => []),
+      fetchRegisteredSecurityKeysFromSupabase(requestedEmail).catch(() => []),
+      fetchAdminAvatarFromSupabase(requestedEmail).catch(() => null),
+      listActiveSessionsFromRedis(25).catch(() => []),
+      listRecentServerAuditLogs(40).catch(() => []),
+      getAuthLogsClearedAtFromRedis().catch(() => null),
     ]);
 
     const activeSessions = canManageAdmins
@@ -655,7 +653,7 @@ export async function GET(req: NextRequest) {
       auditLogs,
       authLogsClearedAt,
       40
-    );
+    ).catch(() => []);
 
     if (req.nextUrl.searchParams.get('scope') === 'biometric_audit') {
       return NextResponse.json({
@@ -843,6 +841,9 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
+  const proxied = await maybeProxyToSeparatedBackend(req);
+  if (proxied) return proxied;
+
   const ipAddress = getClientIp(req);
   const userAgent = req.headers.get('user-agent') || 'Enterprise Browser';
 
@@ -1080,7 +1081,7 @@ export async function POST(req: NextRequest) {
           const { data: adminRow } = await supabaseServer
             .from('admins')
             .select('*')
-            .eq('email', email)
+            .ilike('email', email)
             .maybeSingle();
 
           if (

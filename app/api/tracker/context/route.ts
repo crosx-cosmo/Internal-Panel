@@ -3,7 +3,6 @@ import { z } from 'zod';
 import {
   validateAndNormalizeUpiId,
   maskIpAddress,
-  normalizeClientIp,
   isAutomatedOrBotUserAgent,
   buildTrackerVisitorFingerprint,
   encodeCustomReferralShortCode,
@@ -32,6 +31,10 @@ import {
   sanitizeUntrustedString,
   signTrackerSessionHmac,
 } from '@/lib/security-shield';
+import {
+  maybeProxyToSeparatedBackend,
+  resolveProxyAwareClientIp,
+} from '@/lib/backend-proxy';
 import { UpstashConfigurationError } from '@/lib/upstash-redis';
 
 export const runtime = 'nodejs';
@@ -118,43 +121,17 @@ function resolveTrustedServerIp(req: NextRequest): {
   source: string;
   trustedProxyActive: boolean;
 } {
-  const trustedProxy = true;
-  let candidateIp = '';
-  let source = 'Server Edge Socket';
-
-  if (trustedProxy) {
-    const cfIp = normalizeClientIp(req.headers.get('cf-connecting-ip'));
-    if (cfIp) {
-      candidateIp = cfIp;
-      source = 'Trusted Reverse Proxy (CF-Connecting-IP)';
-    }
-    const xff = req.headers.get('x-forwarded-for');
-    if (!candidateIp && xff) {
-      const firstHop = normalizeClientIp(xff.split(',')[0]);
-      if (firstHop) {
-        candidateIp = firstHop;
-        source = 'Trusted Reverse Proxy (X-Forwarded-For Hop 0)';
-      }
-    }
-    if (!candidateIp) {
-      const realIp = normalizeClientIp(req.headers.get('x-real-ip'));
-      if (realIp) {
-        candidateIp = realIp;
-        source = 'Trusted Reverse Proxy (X-Real-IP)';
-      }
-    }
-  }
-
-  if (!candidateIp) {
-    candidateIp = '127.0.0.1';
-    source = 'Server-Resolved Edge Node (Loopback Fallback)';
-  }
+  const resolved = resolveProxyAwareClientIp(req);
+  const candidateIp = resolved.ip || '127.0.0.1';
+  const source = resolved.ip
+    ? resolved.source
+    : 'Server-Resolved Edge Node (Loopback Fallback)';
 
   return {
     resolvedIp: candidateIp,
     maskedIp: maskIpAddress(candidateIp, true),
     source,
-    trustedProxyActive: trustedProxy,
+    trustedProxyActive: true,
   };
 }
 
@@ -188,6 +165,9 @@ function signTrackerToken(payload: string): string {
 }
 
 export async function GET(req: NextRequest) {
+  const proxied = await maybeProxyToSeparatedBackend(req);
+  if (proxied) return proxied;
+
   try {
     const rawUa = req.headers.get('user-agent') || '';
     const ipInfo = resolveTrustedServerIp(req);
@@ -345,6 +325,9 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
+  const proxied = await maybeProxyToSeparatedBackend(req);
+  if (proxied) return proxied;
+
   try {
     const ipInfoForLimit = resolveTrustedServerIp(req);
     const rawBody = await req.json();

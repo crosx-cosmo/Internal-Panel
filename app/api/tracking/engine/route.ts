@@ -19,6 +19,7 @@ import {
   inspectPayloadForMaliciousPatterns,
 } from '@/lib/security-shield';
 import { UpstashConfigurationError } from '@/lib/upstash-redis';
+import { maybeProxyToSeparatedBackend } from '@/lib/backend-proxy';
 import {
   parseOptionalPayoutParam,
   normalizePostbackStatusAlias,
@@ -40,7 +41,10 @@ const PUBLIC_POSTBACK_CORS_HEADERS: Record<string, string> = {
   'Access-Control-Max-Age': '86400',
 };
 
-export async function OPTIONS() {
+export async function OPTIONS(req: NextRequest) {
+  const proxied = await maybeProxyToSeparatedBackend(req);
+  if (proxied) return proxied;
+
   return new NextResponse(null, {
     status: 204,
     headers: PUBLIC_POSTBACK_CORS_HEADERS,
@@ -151,6 +155,9 @@ function normalizeProtocol(raw: string | null | undefined): TrackingMethod {
 }
 
 export async function GET(req: NextRequest) {
+  const proxied = await maybeProxyToSeparatedBackend(req);
+  if (proxied) return proxied;
+
   try {
     const sp = req.nextUrl.searchParams;
     const action = (sp.get('action') || 'postback').trim().toLowerCase();
@@ -519,6 +526,9 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
+  const proxied = await maybeProxyToSeparatedBackend(req);
+  if (proxied) return proxied;
+
   try {
     const contentType = (req.headers.get('content-type') || '').toLowerCase();
     let rawBody: Record<string, unknown>;

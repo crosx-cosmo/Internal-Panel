@@ -7,11 +7,15 @@ const ERROR_BOUNDARY_RELOAD_KEY = 'crosx_error_chunk_reload_at';
 
 function isChunkError(error: Error | null | undefined): boolean {
   if (!error) return false;
+  const msg = error.message || '';
+  const stack = error.stack || '';
   return (
     error.name === 'ChunkLoadError' ||
     /ChunkLoadError|Loading chunk [\w-]+ failed|Failed to fetch dynamically imported module|CSS_CHUNK_LOAD_FAILED/i.test(
-      error.message || ''
-    )
+      msg
+    ) ||
+    (/Cannot read properties of undefined \(reading 'split'\)/i.test(msg) &&
+      /encodeURIPath|__webpack_require__\.u/i.test(stack))
   );
 }
 

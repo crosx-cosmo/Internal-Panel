@@ -11,6 +11,7 @@ import {
   UpstashConfigurationError,
   checkUpstashRateLimit,
 } from '@/lib/upstash-redis';
+import { maybeProxyToSeparatedBackend } from '@/lib/backend-proxy';
 
 export const runtime = 'nodejs';
 export const maxDuration = 30;
@@ -41,6 +42,9 @@ const SubmissionValidateSchema = z
   .passthrough();
 
 export async function POST(req: NextRequest) {
+  const proxied = await maybeProxyToSeparatedBackend(req);
+  if (proxied) return proxied;
+
   try {
     const meta = resolveTrackingRequestMetadata(req);
     const rl = await checkUpstashRateLimit('api_v1', meta.ip);

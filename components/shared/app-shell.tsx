@@ -273,18 +273,32 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   // Verify signed session with server on mount
   useEffect(() => {
     let active = true;
-    fetch('/api/auth', {
-      cache: 'no-store',
-      headers: getClientSessionHeaders(),
-    })
-      .then((res) => res.json())
-      .then((data) => {
+    const verifySession = async (attempt = 0): Promise<void> => {
+      try {
+        const res = await fetch('/api/auth', {
+          cache: 'no-store',
+          headers: getClientSessionHeaders(),
+        });
+        const data = await res.json().catch(() => null);
         if (!active) return;
-        if (!data?.authenticated || !data?.session) {
+
+        if (res.status === 401 || data?.authenticated === false) {
           saveClientSessionToken(null);
           router.replace('/login');
           return;
         }
+
+        if (!res.ok || !data?.authenticated || !data?.session) {
+          if (attempt < 1) {
+            await new Promise((r) => setTimeout(r, 750));
+            if (active) return verifySession(attempt + 1);
+            return;
+          }
+          saveClientSessionToken(null);
+          router.replace('/login');
+          return;
+        }
+
         const ses = data.session as VerifiedAdminSession;
         setVerifiedSession(ses);
         updateProfileRef.current({
@@ -299,12 +313,19 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             : {}),
         });
         setAuthChecking(false);
-      })
-      .catch(() => {
+      } catch {
+        if (attempt < 1 && active) {
+          await new Promise((r) => setTimeout(r, 750));
+          if (active) return verifySession(attempt + 1);
+          return;
+        }
         if (active) {
           router.replace('/login');
         }
-      });
+      }
+    };
+
+    void verifySession(0);
     return () => {
       active = false;
     };

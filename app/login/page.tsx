@@ -31,6 +31,7 @@ import {
   saveClientSessionToken,
 } from '@/lib/auth-rbac';
 import {
+  TURNSTILE_TEMPORARILY_DISABLED,
   getSupabaseBrowserClient,
   resolveTurnstileSiteKey,
 } from '@/lib/supabase';
@@ -136,10 +137,15 @@ export default function CrosXLoginPage() {
       cache: 'no-store',
       headers: getClientSessionHeaders(),
     })
-      .then((res) => res.json())
-      .then((data) => {
-        if (!active) return;
+      .then(async (res) => {
+        const data = await res.json().catch(() => null);
+        if (!active || !data) return;
+        if (!res.ok && typeof data?.error === 'string' && data.error) {
+          setErrorMessage(data.error);
+          return;
+        }
         if (
+          !TURNSTILE_TEMPORARILY_DISABLED &&
           typeof data?.turnstileSiteKey === 'string' &&
           data.turnstileSiteKey.trim().length >= 10
         ) {

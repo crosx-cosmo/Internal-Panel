@@ -1,5 +1,6 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import {
+  TURNSTILE_TEMPORARILY_DISABLED,
   resolveSupabaseAnonKey,
   resolveSupabaseUrl,
   resolveTurnstileSiteKey,
@@ -24,6 +25,9 @@ export function resolveTurnstileSecretKey(): string {
     throw new Error(
       'SECURITY VIOLATION: TURNSTILE_SECRET_KEY must never be accessed in browser code.'
     );
+  }
+  if (TURNSTILE_TEMPORARILY_DISABLED) {
+    return '';
   }
   const envSecretKey = (process.env.TURNSTILE_SECRET_KEY || '').trim();
   if (envSecretKey.length >= 10 && !envSecretKey.includes('your-turnstile')) {

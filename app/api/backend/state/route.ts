@@ -31,6 +31,11 @@ import { UpstashConfigurationError } from '@/lib/upstash-redis';
 import { isSameOriginMutationRequest } from '@/lib/edge-security';
 import { maskWebhookSecret } from '@/lib/webhook-dispatcher';
 import type { TrackingMethod } from '@/lib/crosx-logic';
+import {
+  getConfiguredAllowedOrigins,
+  maybeProxyToSeparatedBackend,
+  verifyTrustedInternalProxyHeader,
+} from '@/lib/backend-proxy';
 
 export const runtime = 'nodejs';
 export const maxDuration = 30;
@@ -104,6 +109,8 @@ function verifyMutationOriginOrHeader(req: NextRequest): boolean {
     referer: req.headers.get('referer'),
     host: req.headers.get('host'),
     forwardedHost: req.headers.get('x-forwarded-host'),
+    trustedProxy: verifyTrustedInternalProxyHeader(req.headers),
+    allowedOrigins: getConfiguredAllowedOrigins(),
     requestedWith: req.headers.get('x-requested-with'),
     hasBearerOrApiKey: Boolean(
       req.headers.get('authorization') || req.headers.get('x-api-key')
@@ -146,6 +153,9 @@ function sanitizeSnapshotForRole(
 }
 
 export async function GET(req: NextRequest) {
+  const proxied = await maybeProxyToSeparatedBackend(req);
+  if (proxied) return proxied;
+
   try {
     const session = await verifyRequestSession(req);
     if (!session) {
@@ -197,6 +207,9 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
+  const proxied = await maybeProxyToSeparatedBackend(req);
+  if (proxied) return proxied;
+
   try {
     if (!verifyMutationOriginOrHeader(req)) {
       return NextResponse.json(

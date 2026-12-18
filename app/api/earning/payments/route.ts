@@ -22,6 +22,7 @@ import {
   UpstashConfigurationError,
   getUpstashRedis,
 } from '@/lib/upstash-redis';
+import { maybeProxyToSeparatedBackend } from '@/lib/backend-proxy';
 
 export const runtime = 'nodejs';
 export const maxDuration = 30;
@@ -60,6 +61,9 @@ function getGatewayConfiguration() {
 }
 
 export async function GET(req: NextRequest) {
+  const proxied = await maybeProxyToSeparatedBackend(req);
+  if (proxied) return proxied;
+
   try {
     const session = await verifyRequestSession(req);
     if (!session) {
@@ -95,6 +99,9 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
+  const proxied = await maybeProxyToSeparatedBackend(req);
+  if (proxied) return proxied;
+
   try {
     const meta = resolveTrackingRequestMetadata(req);
     const rl = await enforceUpstashDistributedRateLimit(

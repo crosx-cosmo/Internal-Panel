@@ -26,6 +26,7 @@ import {
   parsePasswordRecoveryUrlParams,
 } from '@/lib/auth-rbac';
 import {
+  TURNSTILE_TEMPORARILY_DISABLED,
   getSupabaseBrowserClient,
   resolveTurnstileSiteKey,
 } from '@/lib/supabase';
@@ -118,6 +119,7 @@ export default function ResetPasswordPage() {
       .then((data) => {
         if (!active) return;
         if (
+          !TURNSTILE_TEMPORARILY_DISABLED &&
           typeof data?.turnstileSiteKey === 'string' &&
           data.turnstileSiteKey.trim().length >= 10
         ) {

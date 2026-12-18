@@ -40,6 +40,7 @@ const IGNORED_DIRS = new Set([
   'coverage',
   '.aistudio',
   'scripts',
+  'dist',
 ]);
 
 // Files touched automatically by `next dev`, TypeScript language server, or ESLint

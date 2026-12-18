@@ -9,6 +9,7 @@ import {
   UpstashConfigurationError,
   checkUpstashRateLimit,
 } from '@/lib/upstash-redis';
+import { maybeProxyToSeparatedBackend } from '@/lib/backend-proxy';
 
 const GeminiBriefSchema = z.object({
   prompt: z.string().trim().min(1, 'Prompt is required.').max(8000, 'Prompt exceeds maximum allowed length.'),
@@ -16,6 +17,9 @@ const GeminiBriefSchema = z.object({
 });
 
 export async function POST(req: NextRequest) {
+  const proxied = await maybeProxyToSeparatedBackend(req);
+  if (proxied) return proxied;
+
   try {
     const session = await verifyRequestSession(req);
     if (!session) {

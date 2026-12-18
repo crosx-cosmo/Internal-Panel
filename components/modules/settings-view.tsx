@@ -15,8 +15,12 @@ import {
   ChevronDown,
   AlertTriangle,
   ShieldAlert,
+  Server,
+  Download,
+  CheckCircle2,
 } from 'lucide-react';
 import { useCrosXStore } from '@/lib/store-context';
+import { getClientSessionHeaders } from '@/lib/auth-rbac';
 import type { DatabaseClearCategory } from '@/lib/mock-data';
 import type { SupportedCurrency } from '@/lib/crosx-logic';
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '@/components/ui/card';
@@ -107,6 +111,7 @@ export function SettingsView() {
   >([]);
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
   const [isClearingDb, setIsClearingDb] = useState(false);
+  const [isExportingBackend, setIsExportingBackend] = useState(false);
 
   const categoryRecordCounts: Record<DatabaseClearCategory, number> = {
     postback:
@@ -146,6 +151,53 @@ export function SettingsView() {
     toast.success('System preferences and INR exchange rates saved and applied');
   };
 
+  const handleDownloadAzureBackendZip = async () => {
+    setIsExportingBackend(true);
+    try {
+      const res = await fetch('/api/backend/export', {
+        method: 'GET',
+        headers: {
+          ...getClientSessionHeaders(),
+          Accept: 'application/zip',
+        },
+        credentials: 'include',
+        cache: 'no-store',
+      });
+
+      if (!res.ok) {
+        const errPayload = (await res.json().catch(() => null)) as {
+          error?: string;
+        } | null;
+        toast.error(
+          errPayload?.error ||
+            'Super Admin authentication required to export the backend ZIP.'
+        );
+        return;
+      }
+
+      const blob = await res.blob();
+      const disposition = res.headers.get('content-disposition') || '';
+      const nameMatch = disposition.match(/filename="?([^"]+)"?/i);
+      const fileName = nameMatch?.[1] || 'crosx-backend-azure.zip';
+
+      const objectUrl = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = objectUrl;
+      anchor.download = fileName;
+      anchor.rel = 'noopener';
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
+
+      toast.success(`Downloaded ${fileName} (backend-only Azure VM package)`);
+    } catch {
+      toast.error('Failed to download standalone backend ZIP archive.');
+    } finally {
+      setIsExportingBackend(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -180,6 +232,10 @@ export function SettingsView() {
           <TabsTrigger value="database" className="gap-1.5">
             <Database className="h-3.5 w-3.5" />
             <span>Database Records</span>
+          </TabsTrigger>
+          <TabsTrigger value="azure-backend" className="gap-1.5">
+            <Server className="h-3.5 w-3.5" />
+            <span>Azure Backend</span>
           </TabsTrigger>
         </TabsList>
 
@@ -614,6 +670,75 @@ export function SettingsView() {
                     {isClearingDb
                       ? 'Clearing Database...'
                       : 'Clear Selected Database Records'}
+                  </span>
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        {/* 5. SEPARATED AZURE BACKEND EXPORT */}
+        <TabsContent value="azure-backend">
+          <Card>
+            <CardHeader>
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#E03609]/10 text-[#E03609] dark:text-[#FB7A24]">
+                  <Server className="h-4.5 w-4.5" />
+                </div>
+                <div>
+                  <CardTitle>Separated Node.js Backend (Azure VM Bundle)</CardTitle>
+                  <CardDescription>
+                    Download a standalone backend-only ZIP containing all existing API routes, Global Postback engine, authentication, and Azure VM scripts—with zero frontend UI or live secrets bundled.
+                  </CardDescription>
+                </div>
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-5 max-w-2xl">
+              <div className="rounded-2xl border border-[#EDE8E0] bg-[#FAF7F2] p-4 space-y-2.5 text-xs dark:border-neutral-800 dark:bg-[#14100E]">
+                <div className="font-semibold text-[#111111] dark:text-white flex items-center gap-2">
+                  <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                  <span>Zero-Interruption Existing Route & Postback Compatibility</span>
+                </div>
+                <p className="leading-relaxed text-[#71717A] dark:text-neutral-400">
+                  Every existing endpoint—including <code className="font-mono text-[#111111] dark:text-neutral-200">/api/tracking/engine</code>, <code className="font-mono text-[#111111] dark:text-neutral-200">/api/tracker/context</code>, <code className="font-mono text-[#111111] dark:text-neutral-200">/api/auth</code>, <code className="font-mono text-[#111111] dark:text-neutral-200">/api/backend/state</code>, <code className="font-mono text-[#111111] dark:text-neutral-200">/api/v1/*</code>, and outbound webhooks—stays identical so running campaigns continue without disruption.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 text-xs">
+                <div className="rounded-2xl border border-[#EDE8E0] bg-white p-3.5 dark:border-neutral-800 dark:bg-neutral-900/50">
+                  <div className="font-semibold text-[#111111] dark:text-white">
+                    Included on Azure VM ZIP
+                  </div>
+                  <p className="mt-1 text-[11px] leading-relaxed text-[#71717A] dark:text-neutral-400">
+                    Standalone Node HTTP server, all 10 existing API routes, encryption/RBAC modules, PM2 ecosystem config, Nginx proxy template, and <code className="font-mono">deploy-azure-vm.sh</code>.
+                  </p>
+                </div>
+                <div className="rounded-2xl border border-[#EDE8E0] bg-white p-3.5 dark:border-neutral-800 dark:bg-neutral-900/50">
+                  <div className="font-semibold text-[#111111] dark:text-white">
+                    Switchover Environment Variables
+                  </div>
+                  <p className="mt-1 text-[11px] leading-relaxed text-[#71717A] dark:text-neutral-400">
+                    Set <code className="font-mono">BACKEND_API_URL</code> and <code className="font-mono">BACKEND_INTERNAL_PROXY_SECRET</code> on this frontend to forward traffic cleanly to your Azure VM.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-black/[0.06] dark:border-white/[0.08]">
+                <span className="text-xs text-[#71717A] dark:text-neutral-400">
+                  Super Admin authorization verified server-side. Uses clean <code className="font-mono">.env.example</code> template without exporting live secrets.
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  data-testid="download-azure-backend-zip-btn"
+                  disabled={isExportingBackend}
+                  onClick={handleDownloadAzureBackendZip}
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>
+                    {isExportingBackend
+                      ? 'Building Backend ZIP...'
+                      : 'Download Backend-Only ZIP'}
                   </span>
                 </Button>
               </div>

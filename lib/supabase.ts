@@ -1,7 +1,9 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
 export function resolveSupabaseUrl(): string {
-  const envUrl = (process.env.NEXT_PUBLIC_SUPABASE_URL || '').trim();
+  const serverFallback =
+    typeof window === 'undefined' ? process.env.SUPABASE_URL || '' : '';
+  const envUrl = (process.env.NEXT_PUBLIC_SUPABASE_URL || serverFallback).trim();
   if (
     envUrl.startsWith('https://') &&
     !envUrl.includes('your-project-ref') &&
@@ -13,15 +15,28 @@ export function resolveSupabaseUrl(): string {
 }
 
 export function resolveSupabaseAnonKey(): string {
-  const envAnon = (process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '').trim();
+  const serverFallback =
+    typeof window === 'undefined' ? process.env.SUPABASE_ANON_KEY || '' : '';
+  const envAnon = (
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || serverFallback
+  ).trim();
   if (envAnon.length > 20 && !envAnon.includes('your-supabase-anon')) {
     return envAnon;
   }
   return '';
 }
 
+export const TURNSTILE_TEMPORARILY_DISABLED = false;
+
 export function resolveTurnstileSiteKey(): string {
-  const envSiteKey = (process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY || '').trim();
+  if (TURNSTILE_TEMPORARILY_DISABLED) {
+    return '';
+  }
+  const serverFallback =
+    typeof window === 'undefined' ? process.env.TURNSTILE_SITE_KEY || '' : '';
+  const envSiteKey = (
+    process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY || serverFallback
+  ).trim();
   if (envSiteKey.length >= 10 && !envSiteKey.includes('your-turnstile')) {
     return envSiteKey;
   }

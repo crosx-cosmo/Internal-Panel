@@ -8,7 +8,8 @@
     "vercel-build": "NODE_ENV=production next build",
     "start": "NODE_ENV=production next start",
     "lint": "eslint .",
-    "clean": "next clean"
+    "clean": "next clean",
+    "export:backend": "npx tsx scripts/export-backend-zip.mjs"
   },
   "dependencies": {
     "@google/genai": "^2.32.0",

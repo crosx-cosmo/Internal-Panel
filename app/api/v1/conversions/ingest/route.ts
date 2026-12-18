@@ -11,6 +11,7 @@ import {
   checkUpstashRateLimit,
 } from '@/lib/upstash-redis';
 import type { TrackingMethod } from '@/lib/crosx-logic';
+import { maybeProxyToSeparatedBackend } from '@/lib/backend-proxy';
 
 export const runtime = 'nodejs';
 export const maxDuration = 30;
@@ -44,6 +45,9 @@ const ConversionIngestSchema = z
   .passthrough();
 
 export async function POST(req: NextRequest) {
+  const proxied = await maybeProxyToSeparatedBackend(req);
+  if (proxied) return proxied;
+
   try {
     const meta = resolveTrackingRequestMetadata(req);
     const rl = await checkUpstashRateLimit('api_v1', meta.ip);

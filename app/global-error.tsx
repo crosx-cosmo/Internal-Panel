@@ -11,9 +11,13 @@ export default function GlobalError({
 }) {
   const isChunk =
     error?.name === 'ChunkLoadError' ||
-    /ChunkLoadError|Loading chunk [\w-]+ failed|Failed to fetch dynamically imported module/i.test(
+    /ChunkLoadError|Loading chunk [\w-]+ failed|Failed to fetch dynamically imported module|CSS_CHUNK_LOAD_FAILED/i.test(
       error?.message || ''
-    );
+    ) ||
+    (/Cannot read properties of undefined \(reading 'split'\)/i.test(
+      error?.message || ''
+    ) &&
+      /encodeURIPath|__webpack_require__\.u/i.test(error?.stack || ''));
 
   return (
     <html lang="en">

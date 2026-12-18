@@ -196,6 +196,8 @@ export interface SameOriginMutationCheckInput {
   referer?: string | null;
   host?: string | null;
   forwardedHost?: string | null;
+  trustedProxy?: boolean;
+  allowedOrigins?: string[];
   requestedWith?: string | null;
   hasBearerOrApiKey?: boolean;
   hasSessionHeader?: boolean;
@@ -222,7 +224,24 @@ export function isSameOriginMutationRequest(
     return false;
   }
 
-  const rawHost = (input.forwardedHost || input.host || '').trim();
+  if (Array.isArray(input.allowedOrigins) && input.allowedOrigins.length > 0) {
+    const normalizedOrigin = parsedOrigin.origin.toLowerCase();
+    const normalizedOriginHost = parsedOrigin.host.toLowerCase();
+    for (const candidate of input.allowedOrigins) {
+      const cleanCandidate = String(candidate || '').trim().toLowerCase();
+      if (!cleanCandidate) continue;
+      if (
+        cleanCandidate === normalizedOrigin ||
+        cleanCandidate === normalizedOriginHost
+      ) {
+        return true;
+      }
+    }
+  }
+
+  const trustedForwardedHost =
+    input.trustedProxy === false ? '' : (input.forwardedHost || '').trim();
+  const rawHost = (trustedForwardedHost || input.host || '').trim();
   if (!rawHost) {
     return requestedWith === 'crosx-internal-client';
   }

@@ -15,6 +15,11 @@ import {
   maskWebhookSecret,
   type OutboundWebhookEventType,
 } from '@/lib/webhook-dispatcher';
+import {
+  getConfiguredAllowedOrigins,
+  maybeProxyToSeparatedBackend,
+  verifyTrustedInternalProxyHeader,
+} from '@/lib/backend-proxy';
 
 export const runtime = 'nodejs';
 export const maxDuration = 30;
@@ -68,6 +73,9 @@ async function authorizeWebhookAdmin(
 }
 
 export async function GET(req: NextRequest) {
+  const proxied = await maybeProxyToSeparatedBackend(req);
+  if (proxied) return proxied;
+
   try {
     const auth = await authorizeWebhookAdmin(req);
     if (!auth.ok) {
@@ -119,12 +127,17 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
+  const proxied = await maybeProxyToSeparatedBackend(req);
+  if (proxied) return proxied;
+
   try {
     const originAllowed = isSameOriginMutationRequest({
       origin: req.headers.get('origin'),
       referer: req.headers.get('referer'),
       host: req.headers.get('host'),
       forwardedHost: req.headers.get('x-forwarded-host'),
+      trustedProxy: verifyTrustedInternalProxyHeader(req.headers),
+      allowedOrigins: getConfiguredAllowedOrigins(),
       requestedWith: req.headers.get('x-requested-with'),
       hasBearerOrApiKey: Boolean(
         req.headers.get('authorization') || req.headers.get('x-api-key')

@@ -94,26 +94,8 @@ import {
   type AuthLoginAttemptRecord,
 } from './auth-rbac';
 
-export type NavSectionId =
-  | 'dashboard'
-  | 'campaign-create'
-  | 'campaign-all'
-  | 'reports-submission'
-  | 'reports-click'
-  | 'reports-conversion'
-  | 'reports-crm'
-  | 'management-referral'
-  | 'management-tracker'
-  | 'earning-payments'
-  | 'earning-revenue'
-  | 'postback-global'
-  | 'postback-webhooks'
-  | 'postback-ip'
-  | 'template-create'
-  | 'template-all'
-  | 'profile'
-  | 'api'
-  | 'settings';
+import type { NavSectionId } from './auth-rbac';
+export type { NavSectionId } from './auth-rbac';
 
 export interface UserProfile {
   fullName: string;

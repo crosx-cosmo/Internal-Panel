@@ -7,7 +7,6 @@ export default function nextConfig(phase: string): NextConfig {
 
   return {
     distDir: isDevServer ? '.next-dev' : '.next',
-    deploymentId: isDevServer ? `dev-${Date.now()}` : undefined,
     poweredByHeader: false,
     reactStrictMode: true,
     eslint: {
